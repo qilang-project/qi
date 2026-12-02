@@ -485,7 +485,13 @@ impl<'ctx> 后端<'ctx> {
     /// 进合成函数（闭包 dtor / trampoline / qi.release.*）前调：摘下当前位置并返回。
     /// 与 [`调试_归位`] 成对使用 —— 见模块头「位置管理」。
     pub(super) fn 调试_暂离(&self) -> Option<DILocation<'ctx>> {
-        if self.调试.is_none() {
+        let d = self.调试.as_ref()?;
+        // 当前函数没有 DISubprogram（内嵌标准库函数、合成函数）时 builder 上本就没有位置。
+        // 这时不能去问 builder：inkwell 走的是 LLVMGetCurrentDebugLocation，
+        // 空位置会被包成一个空元组 `!{}` 返回 Some，归位时装回去，
+        // 后面每条指令都带 `!dbg !{}`，verifier 报 invalid !dbg metadata attachment。
+        if d.当前作用域.is_none() {
+            self.builder.unset_current_debug_location();
             return None;
         }
         let 旧 = self.builder.get_current_debug_location();
