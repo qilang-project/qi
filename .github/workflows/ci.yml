@@ -133,10 +133,11 @@ jobs:
           & "$prefix\bin\llvm-config.exe" --version
           # conda 的 LLVM 按动态 zstd 编的，llvm-config --system-libs 报 zstd.dll.lib。
           # 照办的话 qi.exe 运行时离不开 conda 的 zstd.dll，发出去的包用户一跑就缺 DLL。
-          # 把静态库顶到这个名字上，zstd 直接编进 qi.exe。
+          # zlib 同理（llvm-config 报 z.lib，是 zlib.dll 的导入库）。把静态库顶到这两个名字上，直接编进 qi.exe。
           # （xml2.lib 是 libxml2 的导入库，但只有 LLVMWindowsManifest 用它，inkwell 不碰，
           #  链接器不会为没引用到的符号记 DLL 依赖 —— 下面 Check 那步会兜底。）
           Copy-Item "$prefix\lib\zstd_static.lib" "$prefix\lib\zstd.dll.lib" -Force
+          Copy-Item "$prefix\lib\zlibstatic.lib" "$prefix\lib\z.lib" -Force
           echo "LLVM_SYS_231_PREFIX=$prefix" | Out-File -FilePath $env:GITHUB_ENV -Append
           # 链接与验收要用到同一套 LLVM 的 clang / llvm-lib / llvm-dwarfdump。
           # 放到 PATH **最前面**：runner 自带的 clang 版本不定，dwarfdump 更是可能没有。

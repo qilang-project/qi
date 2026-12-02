@@ -104,8 +104,9 @@ jobs:
         run: |
           $prefix = Join-Path $env:MAMBA_ROOT_PREFIX "envs\llvm\Library"
           & "$prefix\bin\llvm-config.exe" --version
-          # 静态 zstd 顶替动态 zstd 的导入库名，免得 qi.exe 运行时要 conda 的 zstd.dll（详见 ci.yml）
+          # 静态 zstd / zlib 顶替动态库的导入库名，免得 qi.exe 运行时要 conda 的 zstd.dll（详见 ci.yml）
           Copy-Item "$prefix\lib\zstd_static.lib" "$prefix\lib\zstd.dll.lib" -Force
+          Copy-Item "$prefix\lib\zlibstatic.lib" "$prefix\lib\z.lib" -Force
           echo "LLVM_SYS_231_PREFIX=$prefix" | Out-File -FilePath $env:GITHUB_ENV -Append
 
       - name: Build
