@@ -95,7 +95,7 @@ jobs:
         with:
           environment-name: llvm
           create-args: >-
-            llvmdev=23.1.6 clang=23.1.6 llvm-tools=23.1.6 zlib zstd
+            llvmdev=23.1.6 clang=23.1.6 llvm-tools=23.1.6 zlib zstd zstd-static
           init-shell: none
 
       - name: Point llvm-sys at conda LLVM (Windows)
@@ -104,10 +104,22 @@ jobs:
         run: |
           $prefix = Join-Path $env:MAMBA_ROOT_PREFIX "envs\llvm\Library"
           & "$prefix\bin\llvm-config.exe" --version
+          # 静态 zstd 顶替动态 zstd 的导入库名，免得 qi.exe 运行时要 conda 的 zstd.dll（详见 ci.yml）
+          Copy-Item "$prefix\lib\zstd_static.lib" "$prefix\lib\zstd.dll.lib" -Force
           echo "LLVM_SYS_231_PREFIX=$prefix" | Out-File -FilePath $env:GITHUB_ENV -Append
 
       - name: Build
         run: cargo build --release --target ${{ matrix.target }}
+
+      - name: Check qi.exe has no conda DLL dependencies (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $llvm = Join-Path $env:MAMBA_ROOT_PREFIX "envs\llvm\Library\bin\llvm-readobj.exe"
+          $deps = & $llvm --coff-imports "target\${{ matrix.target }}\release\qi.exe" | Select-String '^\s*Name: ' | ForEach-Object { ($_ -split ':\s*',2)[1].Trim() }
+          $deps
+          $bad = $deps | Where-Object { $_ -match '(?i)zstd|xml2|iconv|zlib|LLVM|clang|lzma' }
+          if ($bad) { Write-Error "qi.exe 依赖了 conda 环境里的 DLL：$($bad -join ', ')"; exit 1 }
 
       # 编译产物要链接的运行时归档(无 LLVM,独立仓)——没有它用户装了编译器也编不了程序
       - name: Build qi-runtime
