@@ -59,15 +59,15 @@ PREFIX ?= /usr/local
 # 上限 2GB）—— 放到 target 里，cargo clean 一并清掉。显式设了就听外面的。
 export QI_CACHE_DIR ?= $(TARGET_DIR)/qi-build-cache
 
-# ── LLVM 版本：必须是 21 ────────────────────────────────────────
+# ── LLVM 版本：必须是 23 ────────────────────────────────────────
 #
-# llvm-sys 的 crate 名（llvm-sys 211）钉的是 LLVM 21.1。装了别的大版本时
+# llvm-sys 的 crate 名（llvm-sys 231）钉的是 LLVM 23.1。装了别的大版本时
 # **它不会拒绝构建**，只会在生成 IR 时发出这一版的 intrinsic 签名，然后：
 #
 #   LLVM 模块校验失败: Intrinsic has incorrect return type! ptr @llvm.coro.end
 #
 # 于是 `make ci` 挂掉 17 条协程/调试信息断言，看起来像真 bug，实际上只是
-# 本机装了 LLVM 22。这个错误信息里没有一个字提到版本。
+# 本机装的大版本和 llvm-sys 不一致（当年是 21 vs 22）。这个错误信息里没有一个字提到版本。
 #
 # 更坑的是 homebrew：`llvm@21` 和 `llvm@22` 是**同一个 llvm formula 的别名**，
 # 升级到 22 之后两个别名都被指向 22.1.8 —— `/opt/homebrew/opt/llvm@21`
@@ -79,29 +79,29 @@ export QI_CACHE_DIR ?= $(TARGET_DIR)/qi-build-cache
 #   ln -sfn /opt/homebrew/Cellar/z3/4.16.0/lib/libz3.dylib \
 #           /opt/homebrew/opt/z3/lib/libz3.4.15.dylib
 #
-# 显式设了 LLVM_SYS_211_PREFIX 就用它（CI 就是这么干的），不去猜。
-ifeq ($(origin LLVM_SYS_211_PREFIX), undefined)
-  LLVM21 := $(firstword $(wildcard /opt/homebrew/Cellar/llvm/21.*) \
-                        $(wildcard /opt/homebrew/Cellar/llvm@21/21.*) \
-                        $(wildcard /usr/lib/llvm-21) \
-                        $(wildcard /usr/local/opt/llvm@21))
-  ifneq ($(LLVM21),)
-    export LLVM_SYS_211_PREFIX := $(LLVM21)
+# 显式设了 LLVM_SYS_231_PREFIX 就用它（CI 就是这么干的），不去猜。
+ifeq ($(origin LLVM_SYS_231_PREFIX), undefined)
+  LLVM23 := $(firstword $(wildcard /opt/homebrew/Cellar/llvm/23.*) \
+                        $(wildcard /opt/homebrew/Cellar/llvm@23/23.*) \
+                        $(wildcard /usr/lib/llvm-23) \
+                        $(wildcard /usr/local/opt/llvm@23))
+  ifneq ($(LLVM23),)
+    export LLVM_SYS_231_PREFIX := $(LLVM23)
   endif
 endif
 
 # 版本对不上就**当场停下**，别让它跑到 17 条看不懂的断言失败那儿去。
 check-llvm:
-	@if [ -n "$$LLVM_SYS_211_PREFIX" ]; then cfg="$$LLVM_SYS_211_PREFIX/bin/llvm-config"; \
+	@if [ -n "$$LLVM_SYS_231_PREFIX" ]; then cfg="$$LLVM_SYS_231_PREFIX/bin/llvm-config"; \
 	  else cfg=llvm-config; fi; \
 	  v=$$("$$cfg" --version 2>/dev/null); \
 	  case "$$v" in \
-	    21.*) echo "LLVM $${v}  ($${LLVM_SYS_211_PREFIX:-PATH})" ;; \
-	    "") echo "找不到 llvm-config。装 LLVM 21，或设 LLVM_SYS_211_PREFIX"; exit 1 ;; \
-	    *) echo "LLVM 版本不对：找到 $${v}，要 21.x"; \
-	       echo "  设 LLVM_SYS_211_PREFIX 指向 21，比如："; \
-	       echo "    export LLVM_SYS_211_PREFIX=/opt/homebrew/Cellar/llvm/21.1.6"; \
-	       echo "  （注意 /opt/homebrew/opt/llvm@21 可能是指向 22 的别名，不可信）"; \
+	    23.*) echo "LLVM $${v}  ($${LLVM_SYS_231_PREFIX:-PATH})" ;; \
+	    "") echo "找不到 llvm-config。装 LLVM 23，或设 LLVM_SYS_231_PREFIX"; exit 1 ;; \
+	    *) echo "LLVM 版本不对：找到 $${v}，要 23.x"; \
+	       echo "  设 LLVM_SYS_231_PREFIX 指向 23，比如："; \
+	       echo "    export LLVM_SYS_231_PREFIX=/opt/homebrew/Cellar/llvm/23.1.6"; \
+	       echo "  （注意 /opt/homebrew/opt/llvm@NN 这类别名可能指向别的大版本，不可信）"; \
 	       exit 1 ;; \
 	  esac
 

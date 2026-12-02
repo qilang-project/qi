@@ -34,27 +34,27 @@ jobs:
             target
           key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
 
-      # inkwell needs LLVM 21. macOS ships clang; on Linux install via apt.
-      - name: Install LLVM 21 (Linux)
+      # inkwell needs LLVM 23. macOS ships clang; on Linux install via apt.
+      - name: Install LLVM 23 (Linux)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y cmake build-essential lsb-release wget software-properties-common gnupg libssl-dev libsqlite3-dev pkg-config
           wget https://apt.llvm.org/llvm.sh
           chmod +x llvm.sh
-          for i in 1 2 3; do sudo timeout 900 ./llvm.sh 21 && break; [ $i = 3 ] && exit 1; sleep 20; done
-          sudo apt-get install -y libpolly-21-dev libzstd-dev libxml2-dev
-          echo "LLVM_SYS_211_PREFIX=/usr/lib/llvm-21" >> $GITHUB_ENV
-          # qi 生成的是不透明指针(ptr) IR；装 clang-17 专供编译 .ll（独立工具，与构建 qi 用的 LLVM 21 无关），
+          for i in 1 2 3; do sudo timeout 900 ./llvm.sh 23 && break; [ $i = 3 ] && exit 1; sleep 20; done
+          sudo apt-get install -y libpolly-23-dev libzstd-dev libxml2-dev
+          echo "LLVM_SYS_231_PREFIX=/usr/lib/llvm-23" >> $GITHUB_ENV
+          # qi 生成的是不透明指针(ptr) IR；装 clang-17 专供编译 .ll（独立工具，与构建 qi 用的 LLVM 23 无关），
           # 把 `clang` 指向它。
           for i in 1 2 3; do sudo timeout 900 ./llvm.sh 17 && break; [ $i = 3 ] && exit 1; sleep 20; done
           sudo update-alternatives --install /usr/bin/clang clang /usr/bin/clang-17 200
 
-      - name: Install LLVM 21 (macOS)
+      - name: Install LLVM 23 (macOS)
         if: runner.os == 'macOS'
         run: |
-          brew install llvm@21
-          echo "LLVM_SYS_211_PREFIX=$(brew --prefix llvm@21)" >> $GITHUB_ENV
+          brew install llvm@23
+          echo "LLVM_SYS_231_PREFIX=$(brew --prefix llvm@23)" >> $GITHUB_ENV
 
       # 被测依赖：qi-runtime 提供示例链接用的归档（独立仓）。
       # 克隆到 ../ 是因为 qi-runtime 自己按 ../qi-gui 找 GUI 的 manifest；
@@ -113,18 +113,25 @@ jobs:
             target
           key: windows-cargo-${{ hashFiles('**/Cargo.lock') }}
 
-      # 官方 clang+llvm msvc 包(含 llvm-config.exe 与静态库)——choco 的官方安装器
-      # 缺 llvm-config/静态库,llvm-sys 探测必败(此前 15.x 同因烂掉)。
-      - name: Install LLVM 21 (Windows)
+      # LLVM 23 的 Windows 静态库走 conda-forge（llvmdev：MSVC 编、带 llvm-config.exe）。
+      # 以前用的 PLC-lang 包只出到 21.1.7；官方 clang+llvm msvc 包有两个死穴：
+      # 内嵌 rpmalloc（与 ucrt 的 malloc/free LNK2005 冲突）+ 部分 target 库链接不全
+      # （LLVMInitializeMips* LNK2019）。choco 的官方安装器则缺 llvm-config/静态库。
+      - name: Install LLVM 23 (Windows, conda-forge)
+        uses: mamba-org/setup-micromamba@v2
+        with:
+          environment-name: llvm
+          create-args: >-
+            llvmdev=23.1.6 clang=23.1.6 llvm-tools=23.1.6 zlib zstd
+          init-shell: none
+          cache-environment: true
+
+      - name: Point llvm-sys at conda LLVM
         shell: pwsh
         run: |
-          # PLC-lang 的 LLVM Windows 包 —— 专为 llvm-sys/inkwell CI 打造。
-          # 官方 clang+llvm msvc 包有两个死穴:内嵌 rpmalloc(与 ucrt 的 malloc/free
-          # LNK2005 冲突)+ 部分 target 库链接不全(LLVMInitializeMips* LNK2019)。
-          curl.exe -L -o llvm.7z https://github.com/PLC-lang/llvm-package-windows/releases/download/v21.1.7/LLVM-21.1.7-win64.7z
-          7z x llvm.7z -oC:\LLVM21
-          $prefix = if (Test-Path "C:\LLVM21\bin") { "C:\LLVM21" } else { (Get-ChildItem C:\LLVM21 -Directory | Select-Object -First 1).FullName }
-          echo "LLVM_SYS_211_PREFIX=$prefix" | Out-File -FilePath $env:GITHUB_ENV -Append
+          $prefix = Join-Path $env:MAMBA_ROOT_PREFIX "envs\llvm\Library"
+          & "$prefix\bin\llvm-config.exe" --version
+          echo "LLVM_SYS_231_PREFIX=$prefix" | Out-File -FilePath $env:GITHUB_ENV -Append
           # 链接与验收要用到同一套 LLVM 的 clang / llvm-lib / llvm-dwarfdump。
           # 放到 PATH **最前面**：runner 自带的 clang 版本不定，dwarfdump 更是可能没有。
           echo "$prefix\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
@@ -240,7 +247,7 @@ jobs:
       # pkg-config）、xvfb（虚拟显示）、libxkbcommon-x11-0（winit 在 X11 上运行时
       # dlopen 它，桌面系统都有，精简的 runner 上没有 —— 缺了是 panic 不是报错）、
       # 一款小的 CJK 字体（不装也能画，只是字是方块）
-      - name: Install LLVM 21 + GUI 依赖 (Linux)
+      - name: Install LLVM 23 + GUI 依赖 (Linux)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
@@ -248,17 +255,17 @@ jobs:
             libasound2-dev xvfb libxkbcommon-x11-0 fonts-wqy-microhei
           wget https://apt.llvm.org/llvm.sh
           chmod +x llvm.sh
-          for i in 1 2 3; do sudo timeout 900 ./llvm.sh 21 && break; [ $i = 3 ] && exit 1; sleep 20; done
-          sudo apt-get install -y libpolly-21-dev libzstd-dev libxml2-dev
-          echo "LLVM_SYS_211_PREFIX=/usr/lib/llvm-21" >> $GITHUB_ENV
+          for i in 1 2 3; do sudo timeout 900 ./llvm.sh 23 && break; [ $i = 3 ] && exit 1; sleep 20; done
+          sudo apt-get install -y libpolly-23-dev libzstd-dev libxml2-dev
+          echo "LLVM_SYS_231_PREFIX=/usr/lib/llvm-23" >> $GITHUB_ENV
           for i in 1 2 3; do sudo timeout 900 ./llvm.sh 17 && break; [ $i = 3 ] && exit 1; sleep 20; done
           sudo update-alternatives --install /usr/bin/clang clang /usr/bin/clang-17 200
 
-      - name: Install LLVM 21 (macOS)
+      - name: Install LLVM 23 (macOS)
         if: runner.os == 'macOS'
         run: |
-          brew install llvm@21
-          echo "LLVM_SYS_211_PREFIX=$(brew --prefix llvm@21)" >> $GITHUB_ENV
+          brew install llvm@23
+          echo "LLVM_SYS_231_PREFIX=$(brew --prefix llvm@23)" >> $GITHUB_ENV
 
       # GUI 版运行时要 qi-gui 的源码真编进去，所以 qi-gui 也跟 main（跟 runtime 一样：
       # CI 要的是最新对最新）。上面 Build + Test 钉的老 tag 只够 cargo 读 manifest。
@@ -300,15 +307,15 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
-      - name: Install LLVM 21
+      - name: Install LLVM 23
         run: |
           sudo apt-get update
           sudo apt-get install -y cmake build-essential lsb-release wget software-properties-common gnupg libssl-dev libsqlite3-dev pkg-config
           wget https://apt.llvm.org/llvm.sh
           chmod +x llvm.sh
-          for i in 1 2 3; do sudo timeout 900 ./llvm.sh 21 && break; [ $i = 3 ] && exit 1; sleep 20; done
-          sudo apt-get install -y libpolly-21-dev libzstd-dev libxml2-dev
-          echo "LLVM_SYS_211_PREFIX=/usr/lib/llvm-21" >> $GITHUB_ENV
+          for i in 1 2 3; do sudo timeout 900 ./llvm.sh 23 && break; [ $i = 3 ] && exit 1; sleep 20; done
+          sudo apt-get install -y libpolly-23-dev libzstd-dev libxml2-dev
+          echo "LLVM_SYS_231_PREFIX=/usr/lib/llvm-23" >> $GITHUB_ENV
       - run: cargo clippy --lib  # 报告不阻塞：既有 ~600 lint 债务(多为 FFI 裸指针等故意模式)，待逐步清理后再收紧回 -D warnings
 
   # 格式检查**只在这一处**跑。Build + Test 那边用浮动 @stable，

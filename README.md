@@ -11,7 +11,7 @@
 ## 特性
 
 - ✅ **100% 中文关键字支持** - 完全使用中文编程
-- ✅ **LLVM 代码生成** - 基于 LLVM 21 编译为原生可执行文件
+- ✅ **LLVM 代码生成** - 基于 LLVM 23 编译为原生可执行文件
 - ✅ **轻量协程** - 类似 Go 的并发模型，一个线程池跑成千上万个协程
 - ✅ **通道通信** - 支持带缓冲和无缓冲通道
 - ✅ **Select 多路复用** - 协程间通信的选择语句
@@ -50,7 +50,7 @@ curl -fsSL https://raw.githubusercontent.com/qilang-project/qi/main/scripts/inst
 curl -fsSL .../install.sh | INSTALL_DIR=$HOME/bin bash
 ```
 
-**从源码构建**（需要 LLVM 21）：
+**从源码构建**（需要 LLVM 23）：
 
 ```bash
 git clone https://github.com/qilang-project/qi.git
@@ -59,8 +59,8 @@ cargo build --release
 # 二进制在 ./target/release/qi
 ```
 
-Linux 装 LLVM 21：`wget https://apt.llvm.org/llvm.sh && chmod +x llvm.sh && sudo ./llvm.sh 21`
-macOS：`brew install llvm@21 && export LLVM_SYS_211_PREFIX=$(brew --prefix llvm@21)`
+Linux 装 LLVM 23：`wget https://apt.llvm.org/llvm.sh && chmod +x llvm.sh && sudo ./llvm.sh 23`
+macOS：`brew install llvm@23 && export LLVM_SYS_231_PREFIX=$(brew --prefix llvm@23)`
 
 ### 第一个程序
 

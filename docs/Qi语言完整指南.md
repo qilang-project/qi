@@ -197,8 +197,8 @@ qi run 你好世界.qi
 
 ### 环境要求
 
-- Rust 1.75+
-- LLVM 21.x（用于代码生成）
+- Rust 1.95+
+- LLVM 23.x（用于代码生成）
 - Clang（用于链接）
 - macOS / Linux / Windows
 
