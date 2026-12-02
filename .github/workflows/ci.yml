@@ -122,7 +122,7 @@ jobs:
         with:
           environment-name: llvm
           create-args: >-
-            llvmdev=23.1.6 clang=23.1.6 llvm-tools=23.1.6 zlib zstd zstd-static
+            llvmdev=23.1.6 clang=23.1.6 llvm-tools=23.1.6 zlib zstd zstd-static libxml2-devel
           init-shell: none
           cache-environment: true
 
