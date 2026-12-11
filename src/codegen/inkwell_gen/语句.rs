@@ -48,7 +48,8 @@ impl<'ctx> 后端<'ctx> {
                     match &vd.initializer {
                         Some(init)
                             if self.识别构造子调用(init).is_some()
-                                || self.是泛型定型表达式(init) =>
+                                || self.是泛型定型表达式(init)
+                                || matches!(&**init, AstNode::匹配表达式(_)) =>
                         {
                             Some(
                                 self.生成带期望(init, 注解已知)?
@@ -101,7 +102,8 @@ impl<'ctx> 后端<'ctx> {
                     // 选项/结果/未来 的自动构造（走 构造初值 分支，vt 非标量）与
                     // FFI 整数句柄传参（那是形参协调，不经此处）。
                     if 注解已知.is_some() {
-                        let 期望聚合 = matches!(类型, Qi类型::数组(_) | Qi类型::结构体(_));
+                        let 期望聚合 =
+                            matches!(类型, Qi类型::数组(_) | Qi类型::字典(_) | Qi类型::结构体(_));
                         let 实为标量 = matches!(vt, Qi类型::整数 | Qi类型::浮点数 | Qi类型::布尔);
                         if 期望聚合 && 实为标量 {
                             return Err(format!(
@@ -188,7 +190,10 @@ impl<'ctx> 后端<'ctx> {
                             // 发送即转移：BORROWED 先 retain（future 持有一份，
                             // future 本体不回收 → 该对象泄漏，宁泄漏不悬垂）。
                             if self.弧开()
-                                && matches!(vt, Qi类型::结构体(_) | Qi类型::数组(_))
+                                && matches!(
+                                    vt,
+                                    Qi类型::结构体(_) | Qi类型::数组(_) | Qi类型::字典(_)
+                                )
                                 && !self.表达式拥有RC(expr, vt)
                             {
                                 self.弧retain任意(v, vt);
@@ -334,7 +339,12 @@ impl<'ctx> 后端<'ctx> {
 
             AstNode::选择表达式(s) => self.生成选择(s, func),
 
-            AstNode::匹配表达式(m) => self.生成匹配(m).map(|_| ()),
+            AstNode::匹配表达式(m) => {
+                if let Some((v, t)) = self.生成匹配(m)? {
+                    self.弧消费后释放2(v, t, node);
+                }
+                Ok(())
+            }
 
             AstNode::块语句(bs) => self.生成块(&bs.statements, func),
 
@@ -884,6 +894,7 @@ impl<'ctx> 后端<'ctx> {
                 | Qi类型::装箱枚举(_)
                 | Qi类型::函数值(_)
                 | Qi类型::数组(_)
+                | Qi类型::字典(_)
                 | Qi类型::通道(_)
                 | Qi类型::未来(_)
         );

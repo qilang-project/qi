@@ -31,6 +31,8 @@ pub enum Qi类型 {
     函数值(u32),
     /// 数组（连续堆分配，按指针传递）。参数是元素类型。
     数组(元素类型),
+    /// 泛型字典 `字典<K, V>`（RC 对象指针）。u32 是 (键元素类型, 值元素类型) 在驻留表中的编号。
+    字典(u32),
     /// 通道<T>（运行时通道句柄指针）。参数是元素类型 —— 收发两端据它做
     /// i64 位模式装/还原（浮点 bitcast、字符串/结构体 ptr↔int、布尔 zext/trunc）。
     /// 非 RC（句柄本体不回收，与旧行为一致）。
@@ -57,12 +59,21 @@ pub enum 元素类型 {
     /// 所以不能直接 Box 递归，改成全局驻留表。以前这里退化成 整数：取出来的
     /// 内层数组是个 i64，再对它取下标就在 into_pointer_value 处 panic。
     Nested(u32),
+    /// 嵌套字典元素（`数组<字典<K, V>>` / `字典<K, 字典<K2, V2>>`）：u32 同 `Qi类型::字典(u32)`。
+    Dict(u32),
 }
 
 /// 嵌套数组的内层元素类型驻留表（进程级，只增不减；同一元素类型永远同一编号）。
 /// 编号不进任何符号名，跨模块/并行 codegen 不需要稳定。
 fn nested_element_table() -> &'static std::sync::Mutex<Vec<元素类型>> {
     static TABLE: std::sync::OnceLock<std::sync::Mutex<Vec<元素类型>>> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| std::sync::Mutex::new(Vec::new()))
+}
+
+/// 泛型字典 `(键元素类型, 值元素类型)` 驻留表，保持 `Qi类型`/`元素类型` 为 `Copy`。
+fn dict_type_table() -> &'static std::sync::Mutex<Vec<(元素类型, 元素类型)>> {
+    static TABLE: std::sync::OnceLock<std::sync::Mutex<Vec<(元素类型, 元素类型)>>> =
+        std::sync::OnceLock::new();
     TABLE.get_or_init(|| std::sync::Mutex::new(Vec::new()))
 }
 
@@ -76,6 +87,7 @@ impl 元素类型 {
             元素类型::指针 => Qi类型::字符串,
             元素类型::结构体(i) => Qi类型::结构体(i),
             元素类型::Nested(inner) => Qi类型::数组(元素类型::inner_of(inner)),
+            元素类型::Dict(id) => Qi类型::字典(id),
         }
     }
 
@@ -110,6 +122,7 @@ impl 元素类型 {
             Qi类型::结构体(i) => 元素类型::结构体(i),
             Qi类型::字符串 | Qi类型::函数值(_) => 元素类型::指针,
             Qi类型::数组(inner) => 元素类型::nested(inner),
+            Qi类型::字典(id) => 元素类型::Dict(id),
             _ => 元素类型::整数,
         }
     }
@@ -172,6 +185,30 @@ impl Qi类型 {
         }
     }
 
+    /// 驻留并构造 `Qi类型::字典(id)`。
+    pub fn 字典类型(key: 元素类型, val: 元素类型) -> Qi类型 {
+        let mut table = dict_type_table().lock().unwrap_or_else(|e| e.into_inner());
+        let id = match table.iter().position(|existing| *existing == (key, val)) {
+            Some(i) => i,
+            None => {
+                table.push((key, val));
+                table.len() - 1
+            }
+        };
+        Qi类型::字典(id as u32)
+    }
+
+    /// 是否泛型字典，返回其 `(键元素类型, 值元素类型)`。
+    pub fn 字典键值(&self) -> Option<(元素类型, 元素类型)> {
+        match self {
+            Qi类型::字典(id) => {
+                let table = dict_type_table().lock().unwrap_or_else(|e| e.into_inner());
+                table.get(*id as usize).copied()
+            }
+            _ => None,
+        }
+    }
+
     /// 是否未来，返回其内部值类型。
     pub fn 未来内部(&self) -> Option<元素类型> {
         match self {
@@ -205,6 +242,7 @@ impl<'ctx> 后端<'ctx> {
             | Qi类型::装箱枚举(_)
             | Qi类型::函数值(_)
             | Qi类型::数组(_)
+            | Qi类型::字典(_)
             | Qi类型::通道(_)
             | Qi类型::未来(_) => self.ctx.ptr_type(AddressSpace::default()).into(),
             Qi类型::空 => return None,

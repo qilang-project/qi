@@ -36,6 +36,7 @@ pub(super) fn 是RC类型(t: Qi类型) -> bool {
         Qi类型::字符串
             | Qi类型::结构体(_)
             | Qi类型::数组(_)
+            | Qi类型::字典(_)
             | Qi类型::函数值(_)
             | Qi类型::装箱枚举(_)
     )
@@ -75,7 +76,7 @@ impl<'ctx> 后端<'ctx> {
     }
 
     /// 拿 retain/free 声明（声明运行时 已注册，这里兜底幂等）。
-    fn 弧函数(&mut self, name: &str) -> FunctionValue<'ctx> {
+    pub(super) fn 弧函数(&mut self, name: &str) -> FunctionValue<'ctx> {
         match self.module.get_function(name) {
             Some(f) => f,
             None => {
@@ -162,6 +163,12 @@ impl<'ctx> 后端<'ctx> {
                     .builder
                     .build_call(f, &[v.into_pointer_value().into()], "");
             }
+            Qi类型::字典(_) => {
+                let f = self.弧函数("qi_dict_retain");
+                let _ = self
+                    .builder
+                    .build_call(f, &[v.into_pointer_value().into()], "");
+            }
             Qi类型::函数值(_) => {
                 let f = self.弧函数("qi_closure_retain");
                 let _ = self
@@ -190,6 +197,12 @@ impl<'ctx> 后端<'ctx> {
             }
             Qi类型::数组(e) => {
                 let f = self.弧函数(&数组释放名(e));
+                let _ = self
+                    .builder
+                    .build_call(f, &[v.into_pointer_value().into()], "");
+            }
+            Qi类型::字典(_) => {
+                let f = self.弧函数("qi_dict_release");
                 let _ = self
                     .builder
                     .build_call(f, &[v.into_pointer_value().into()], "");
@@ -380,6 +393,13 @@ impl<'ctx> 后端<'ctx> {
                         return 元素.标量() == Qi类型::字符串;
                     }
                 }
+                // `d.获取(k, 默认)`：返回 OWNED(+1) 字符串
+                if let Some((_, ve)) = 推断表达式类型(&mc.object, &self.符号).字典键值()
+                {
+                    if mc.method_name == "获取" {
+                        return ve.标量() == Qi类型::字符串;
+                    }
+                }
                 // 1) 结构体方法（返回约定 +1）；函数值字段以方法语法调用（fat call）同约定
                 let recv = 推断表达式类型(&mc.object, &self.符号);
                 if let Some(idx) = recv.结构体索引() {
@@ -445,6 +465,8 @@ impl<'ctx> 后端<'ctx> {
             AstNode::等待表达式(_) => true,
             // 通道接收：发送即转移 —— 发端 retain/转移的那 +1 随值移交接收方
             AstNode::通道接收表达式(_) => true,
+            // 匹配表达式：各分支 RC 返回值统一在分支内 retain/转移，PHI 结果恒 OWNED(+1)
+            AstNode::匹配表达式(_) => true,
             // 其余（字面量 / 标识符 / 字段 / 数组元素 / 赋值值 …）→ BORROWED
             _ => false,
         }
@@ -540,9 +562,11 @@ impl<'ctx> 后端<'ctx> {
     pub(super) fn 表达式拥有RC(&self, node: &AstNode, t: Qi类型) -> bool {
         match t {
             Qi类型::字符串 => self.表达式拥有字符串(node),
-            Qi类型::结构体(_) | Qi类型::数组(_) | Qi类型::函数值(_) | Qi类型::装箱枚举(_) => {
-                self.表达式拥有对象(node)
-            }
+            Qi类型::结构体(_)
+            | Qi类型::数组(_)
+            | Qi类型::字典(_)
+            | Qi类型::函数值(_)
+            | Qi类型::装箱枚举(_) => self.表达式拥有对象(node),
             _ => false,
         }
     }
@@ -606,12 +630,16 @@ impl<'ctx> 后端<'ctx> {
             AstNode::数组字面量表达式(_) => true,
             // `数组<T>(n)` / `数组<T>()`：qi_obj_alloc rc=1 新本体 → OWNED
             AstNode::数组创建表达式(_) => true,
+            // `新建 字典<K, V> { ... }`：qi_dict_new rc=1 新本体 → OWNED
+            AstNode::字典创建表达式(_) => true,
             // 闭包字面量：qi_closure_create rc=1 交出
             AstNode::闭包表达式(_) => true,
             // `等待 fut`：take 语义，future 内那份 +1 移交（见 表达式拥有字符串 同款注释）
             AstNode::等待表达式(_) => true,
             // 通道接收：发送即转移，+1 随值移交接收方
             AstNode::通道接收表达式(_) => true,
+            // 匹配表达式：各分支 RC 返回值统一为 OWNED(+1)
+            AstNode::匹配表达式(_) => true,
             // 顶层函数名当值：镜像 生成表达式 的标识符分发 —— 变量/全局优先
             // （load → BORROWED），都不是且确是已登记函数 → 每次新建 fat obj（OWNED）
             AstNode::标识符表达式(id) => {
@@ -639,6 +667,15 @@ impl<'ctx> 后端<'ctx> {
                     if mc.method_name == "弹出" {
                         return 是对象类型(元素.标量());
                     }
+                }
+                // `d.键()` / `d.值()` 返回新分配 OWNED 数组；`d.获取(k, 默认)` 返回 OWNED 值
+                if let Some((_, ve)) = 推断表达式类型(&mc.object, &self.符号).字典键值()
+                {
+                    return match mc.method_name.as_str() {
+                        "键" | "值" => true,
+                        "获取" => 是对象类型(ve.标量()),
+                        _ => false,
+                    };
                 }
                 // 未来:: 静态方法 → future 指针，非对象
                 if matches!(mc.object.as_ref(), AstNode::标识符表达式(id) if id.name == "未来")
@@ -1044,7 +1081,7 @@ impl<'ctx> 后端<'ctx> {
 }
 
 /// 结构体类型 idx 的释放函数符号名。
-fn 结构体释放名(idx: u32) -> String {
+pub(super) fn 结构体释放名(idx: u32) -> String {
     format!("qi.release.s{}", idx)
 }
 
@@ -1052,10 +1089,12 @@ fn 结构体释放名(idx: u32) -> String {
 ///   标量元素 → arr.v（只回收本体）
 ///   指针元素（类型不明）→ arr.p（逐槽 qi_rc_release_any 动态释放）
 ///   结构体元素（E2 类型化）→ arr.s<idx>（逐槽 qi.release.s<idx> 级联）
-fn 数组释放名(e: 元素类型) -> String {
+pub(super) fn 数组释放名(e: 元素类型) -> String {
     match e {
-        // 嵌套数组元素走动态释放（qi_rc_release_any 认得数组对象）
-        元素类型::指针 | 元素类型::Nested(_) => "qi.release.arr.p".to_string(),
+        // 嵌套数组 / 字典元素走动态释放（qi_rc_release_any 认得数组与字典对象）
+        元素类型::指针 | 元素类型::Nested(_) | 元素类型::Dict(_) => {
+            "qi.release.arr.p".to_string()
+        }
         元素类型::结构体(i) => format!("qi.release.arr.s{}", i),
         _ => "qi.release.arr.v".to_string(),
     }
@@ -1077,6 +1116,10 @@ enum 数组元素释放 {
 fn 是对象类型(t: Qi类型) -> bool {
     matches!(
         t,
-        Qi类型::结构体(_) | Qi类型::数组(_) | Qi类型::函数值(_) | Qi类型::装箱枚举(_)
+        Qi类型::结构体(_)
+            | Qi类型::数组(_)
+            | Qi类型::字典(_)
+            | Qi类型::函数值(_)
+            | Qi类型::装箱枚举(_)
     )
 }

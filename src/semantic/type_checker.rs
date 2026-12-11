@@ -90,6 +90,16 @@ impl TypeChecker {
                 self.check(&cre.length)?;
                 Ok(cre.element_type.clone())
             }
+            AstNode::字典创建表达式(cre) => {
+                for (k, v) in &cre.entries {
+                    self.check(k)?;
+                    self.check(v)?;
+                }
+                Ok(TypeNode::字典类型(crate::parser::ast::DictionaryType {
+                    key_type: Box::new(cre.key_type.clone()),
+                    value_type: Box::new(cre.value_type.clone()),
+                }))
+            }
             // 区间只出现在 对于 循环目标位置：起止各自检查，本身无值
             AstNode::区间表达式(range) => {
                 self.check(&range.start)?;

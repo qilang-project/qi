@@ -1,20 +1,21 @@
-//! 匹配（match）表达式降级 —— 基础实现：按分支顺序生成 if-else 链。
+//! 匹配（match）表达式降级 —— 支持语句语义与值表达式语义（PHI 合并）。
 //!
 //! 支持的分支模式：
 //!   - 字面量：整数 / 浮点 / 布尔 / 字符 / 字符串（字符串用 qi_runtime_string_compare == 0）
 //!   - 或模式：`1 | 2 | 3`（各子模式条件 OR）
 //!   - 守卫：`模式 如果 条件 =>`（模式命中后再测守卫，不中落入下一分支）
 //!   - 通配符 `_` 与 变量绑定（兜底分支；变量绑定把目标值绑进分支体作用域）
+//!   - 枚举变体解构（含穷尽性检查）
 //!
-//! 不支持的模式（结构体 / 枚举变体 / 元组 / 数组 / 范围）一律**编译报错** ——
-//! 宁报错不静默不执行。不做穷尽性检查：全分支不中时整个 匹配 无副作用落空。
-//!
-//! 语句语义：匹配整体不产生值（返回 Ok(None)），当作值用会在调用处报“无值”。
+//! 值语义：若所有汇入 end_bb 的分支均产生兼容类型的值，则通过 PHI 节点返回合并值
+//! （ARC 下对 RC 类型保证返回 OWNED +1）；若有分支无值或类型不兼容（语句式匹配），
+//! 则释放各分支临时 OWNED RC 值并返回 Ok(None)。
 
 use super::后端;
 use super::类型::Qi类型;
-use crate::parser::ast::{LiteralValue, MatchExpression, MatchPattern};
-use inkwell::values::{BasicValueEnum, IntValue, PointerValue};
+use crate::parser::ast::{AstNode, LiteralValue, MatchExpression, MatchPattern};
+use inkwell::basic_block::BasicBlock;
+use inkwell::values::{BasicValueEnum, FunctionValue, IntValue, PointerValue};
 use inkwell::{FloatPredicate, IntPredicate};
 use std::collections::HashSet;
 
@@ -55,6 +56,8 @@ impl<'ctx> 后端<'ctx> {
         // 两者皆无 ⇒ end 不可达 ⇒ 发 unreachable，函数尾不再强制补一条返回。
         let mut 落空可达 = true;
         let mut 有分支汇入 = false;
+        let mut 有空分支 = false;
+        let mut 分支值: Vec<(BasicValueEnum<'ctx>, Qi类型, BasicBlock<'ctx>)> = Vec::new();
 
         for (i, arm) in m.arms.iter().enumerate() {
             let body_bb = self
@@ -111,7 +114,7 @@ impl<'ctx> 后端<'ctx> {
                 self.builder.position_at_end(guard_ok);
             }
 
-            let r = self.生成块(&arm.body, func);
+            let r = self.生成匹配分支体(&arm.body, func);
             if let Some((name, old)) = 旧绑定 {
                 match old {
                     Some(o) => {
@@ -122,9 +125,15 @@ impl<'ctx> 后端<'ctx> {
                     }
                 }
             }
-            r?;
+            let 分支结果 = r?;
             if !self.当前块已终结() {
                 有分支汇入 = true;
+                if let Some(cur_bb) = self.builder.get_insert_block() {
+                    match 分支结果 {
+                        Some((av, at)) => 分支值.push((av, at, cur_bb)),
+                        None => 有空分支 = true,
+                    }
+                }
             }
             self.跳转若未终结(end_bb)?;
 
@@ -136,10 +145,17 @@ impl<'ctx> 后端<'ctx> {
             self.builder.position_at_end(next_bb);
         }
 
-        // 所有分支不中（或兜底分支之后的不可达链）→ 落到 end
-        self.builder
-            .build_unconditional_branch(end_bb)
-            .map_err(|e| e.to_string())?;
+        // 所有分支不中（或兜底分支之后的不可达链）→ 落到 end（不可达时发 unreachable，避免虚假 PHI 前驱）
+        let fallthrough_bb = self.builder.get_insert_block();
+        if 落空可达 {
+            self.builder
+                .build_unconditional_branch(end_bb)
+                .map_err(|e| e.to_string())?;
+        } else {
+            self.builder
+                .build_unreachable()
+                .map_err(|e| e.to_string())?;
+        }
         self.builder.position_at_end(end_bb);
 
         if !落空可达 && !有分支汇入 {
@@ -151,10 +167,13 @@ impl<'ctx> 后端<'ctx> {
             return Ok(None);
         }
 
+        let 合并结果 =
+            self.合并匹配分支值(分支值, 有空分支, 落空可达, fallthrough_bb, end_bb)?;
+
         // ARC：目标值若是结构上新建的 OWNED RC 临时（如函数调用返回的串）→ 释放。
         // 变量 / 字面量（BORROWED / immortal）不动。
         self.弧消费后释放2(v, vt, &m.value);
-        Ok(None)
+        Ok(合并结果)
     }
 
     /// 枚举 匹配降级：tag 比较 if-else 链 + 载荷解构（BORROWED 借用，retain/release 平衡）。
@@ -266,8 +285,11 @@ impl<'ctx> 后端<'ctx> {
         };
 
         let end_bb = self.ctx.append_basic_block(func, "match.end");
-        let mut 落空可达 = true;
+        // 枚举匹配经上方穷尽性校验已保证全覆盖，落空路径不可达。
+        let 落空可达 = false;
         let mut 有分支汇入 = false;
+        let mut 有空分支 = false;
+        let mut 分支值: Vec<(BasicValueEnum<'ctx>, Qi类型, BasicBlock<'ctx>)> = Vec::new();
 
         for (i, arm) in m.arms.iter().enumerate() {
             let body_bb = self
@@ -417,8 +439,9 @@ impl<'ctx> 后端<'ctx> {
                 self.builder.position_at_end(guard_ok);
             }
 
-            let r = self.生成块(&arm.body, func);
-            // fall-through（体未终结）：平衡释放 RC 绑定（+1 归还）
+            let r = self.生成匹配分支体(&arm.body, func);
+            // fall-through（体未终结）：平衡释放 RC 绑定（+1 归还）；
+            // 注意 生成匹配分支体 已对返回的 BORROWED RC 值完成 retain(+1)，此处释放安全。
             if r.is_ok() && !self.当前块已终结() {
                 for (slot, t) in &rc槽 {
                     let ptrt = self.ctx.ptr_type(inkwell::AddressSpace::default());
@@ -440,21 +463,25 @@ impl<'ctx> 后端<'ctx> {
                     }
                 }
             }
-            r?;
+            let 分支结果 = r?;
             if !self.当前块已终结() {
                 有分支汇入 = true;
+                if let Some(cur_bb) = self.builder.get_insert_block() {
+                    match 分支结果 {
+                        Some((av, at)) => 分支值.push((av, at, cur_bb)),
+                        None => 有空分支 = true,
+                    }
+                }
             }
             self.跳转若未终结(end_bb)?;
 
-            if 兜底 && arm.guard.is_none() {
-                落空可达 = false;
-            }
             self.builder.position_at_end(next_bb);
         }
 
-        // 所有分支不中（或兜底后不可达链）→ 落到 end
+        // 枚举匹配穷尽：末 next_bb 不可达
+        let fallthrough_bb = self.builder.get_insert_block();
         self.builder
-            .build_unconditional_branch(end_bb)
+            .build_unreachable()
             .map_err(|e| e.to_string())?;
         self.builder.position_at_end(end_bb);
 
@@ -465,9 +492,159 @@ impl<'ctx> 后端<'ctx> {
             return Ok(None);
         }
 
+        let 合并结果 =
+            self.合并匹配分支值(分支值, 有空分支, 落空可达, fallthrough_bb, end_bb)?;
+
         // ARC：scrutinee 若是 OWNED 临时（如就地构造的装箱枚举）→ 释放
         self.弧消费后释放2(v, vt, &m.value);
-        Ok(None)
+        Ok(合并结果)
+    }
+
+    /// 执行单个匹配分支体，并提取尾表达式的值（若末尾是 `表达式语句` 且块未终结）。
+    /// ARC 纪律：若产出的是 BORROWED RC 值，在此立即 retain 为 OWNED(+1)，
+    /// 保证无论后续释放枚举载荷绑定还是 PHI 合并，分支产出的 RC 值统一为 OWNED(+1)。
+    fn 生成匹配分支体(
+        &mut self,
+        stmts: &[AstNode],
+        func: FunctionValue<'ctx>,
+    ) -> Result<Option<(BasicValueEnum<'ctx>, Qi类型)>, String> {
+        self.符号.进入作用域();
+        self.作用域遮蔽栈.push(Vec::new());
+        if stmts.is_empty() {
+            self.弹作用域帧();
+            self.符号.退出作用域();
+            return Ok(None);
+        }
+        for s in &stmts[..stmts.len() - 1] {
+            let r = self.生成语句(s, func);
+            if r.is_err() {
+                self.弹作用域帧();
+                self.符号.退出作用域();
+                return r.map(|_| None);
+            }
+            if self.当前块已终结() {
+                self.弹作用域帧();
+                self.符号.退出作用域();
+                return Ok(None);
+            }
+        }
+        let last = &stmts[stmts.len() - 1];
+        let res = match last {
+            AstNode::表达式语句(es) => match self.生成表达式(&es.expression) {
+                Ok(Some((v, t))) => {
+                    if !self.当前块已终结()
+                        && self.弧开()
+                        && super::所有权::是RC类型(t)
+                        && v.is_pointer_value()
+                        && !self.表达式拥有RC(&es.expression, t)
+                    {
+                        self.弧retain任意(v, t);
+                    }
+                    Ok(Some((v, t)))
+                }
+                Ok(None) => Ok(None),
+                Err(e) => Err(e),
+            },
+            _ => self.生成语句(last, func).map(|_| None),
+        };
+        self.弹作用域帧();
+        self.符号.退出作用域();
+        res
+    }
+
+    /// 合并所有非终结分支的值为 end_bb 的 PHI 节点；若含空分支或分支类型不兼容，
+    /// 则视作语句式匹配：在各分支跳转前释放已持有的 OWNED RC 值并返回 Ok(None)。
+    fn 合并匹配分支值(
+        &mut self,
+        分支值: Vec<(BasicValueEnum<'ctx>, Qi类型, BasicBlock<'ctx>)>,
+        有空分支: bool,
+        落空可达: bool,
+        fallthrough_bb: Option<BasicBlock<'ctx>>,
+        end_bb: BasicBlock<'ctx>,
+    ) -> Result<Option<(BasicValueEnum<'ctx>, Qi类型)>, String> {
+        let 清理已产出rc =
+            |this: &mut Self, items: &[(BasicValueEnum<'ctx>, Qi类型, BasicBlock<'ctx>)]| {
+                if !this.弧开() {
+                    return;
+                }
+                for &(av, at, bb) in items {
+                    if super::所有权::是RC类型(at) && av.is_pointer_value() {
+                        if let Some(term) = bb.get_terminator() {
+                            this.builder.position_before(&term);
+                            this.弧release任意(av, at);
+                        }
+                    }
+                }
+                this.builder.position_at_end(end_bb);
+            };
+
+        if 有空分支 || 分支值.is_empty() {
+            清理已产出rc(self, &分支值);
+            return Ok(None);
+        }
+
+        let mut 目标 = 分支值[0].1;
+        let mut 兼容 = true;
+        for &(_, t, _) in &分支值[1..] {
+            if t == 目标 {
+                continue;
+            }
+            match (目标, t) {
+                (Qi类型::整数, Qi类型::浮点数) | (Qi类型::浮点数, Qi类型::整数) =>
+                {
+                    目标 = Qi类型::浮点数;
+                }
+                (Qi类型::布尔, Qi类型::整数) | (Qi类型::整数, Qi类型::布尔) => {
+                    目标 = Qi类型::整数;
+                }
+                (Qi类型::布尔, Qi类型::浮点数) | (Qi类型::浮点数, Qi类型::布尔) =>
+                {
+                    目标 = Qi类型::浮点数;
+                }
+                _ => {
+                    兼容 = false;
+                    break;
+                }
+            }
+        }
+        let Some(目标llvm) = self.llvm基础类型(目标) else {
+            清理已产出rc(self, &分支值);
+            return Ok(None);
+        };
+        if !兼容 {
+            清理已产出rc(self, &分支值);
+            return Ok(None);
+        }
+
+        let mut 协调后: Vec<(BasicValueEnum<'ctx>, BasicBlock<'ctx>)> =
+            Vec::with_capacity(分支值.len());
+        for (av, at, bb) in 分支值 {
+            let v = if at != 目标 {
+                if let Some(term) = bb.get_terminator() {
+                    self.builder.position_before(&term);
+                }
+                self.协调到类型(av, at, 目标)?
+            } else {
+                av
+            };
+            协调后.push((v, bb));
+        }
+
+        self.builder.position_at_end(end_bb);
+        let phi = self
+            .builder
+            .build_phi(目标llvm, "match.val")
+            .map_err(|e| e.to_string())?;
+        for (av, bb) in &协调后 {
+            phi.add_incoming(&[(av, *bb)]);
+        }
+        if 落空可达 {
+            if let Some(ft_bb) = fallthrough_bb {
+                let zero = 目标llvm.const_zero();
+                phi.add_incoming(&[(&zero, ft_bb)]);
+            }
+        }
+        Ok(Some((phi.as_basic_value(), 目标)))
     }
 
     /// 单个模式 → i1 命中条件（仅字面量 / 或模式；兜底模式恒真；其余报错）。

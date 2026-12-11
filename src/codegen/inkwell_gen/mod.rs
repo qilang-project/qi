@@ -43,6 +43,8 @@ mod 反射;
 mod 声明;
 #[path = "外部.rs"]
 mod 外部;
+#[path = "字典.rs"]
+mod 字典;
 #[path = "导入.rs"]
 mod 导入;
 #[path = "导出.rs"]
@@ -619,6 +621,61 @@ impl<'ctx> 后端<'ctx> {
                 .fn_type(&[ptrt.into(), ptrt.into()], false),
             None,
         );
+
+        // 语言级泛型 字典<K, V> 运行时（RC 对象，QI_DICT_MAGIC）
+        self.module.add_function(
+            "qi_dict_new",
+            ptrt.fn_type(&[i64t.into(), i64t.into(), ptrt.into()], false),
+            None,
+        );
+        self.module.add_function(
+            "qi_dict_retain",
+            self.ctx.void_type().fn_type(&[ptrt.into()], false),
+            None,
+        );
+        self.module.add_function(
+            "qi_dict_release",
+            self.ctx.void_type().fn_type(&[ptrt.into()], false),
+            None,
+        );
+        self.module.add_function(
+            "qi_dict_set",
+            self.ctx
+                .void_type()
+                .fn_type(&[ptrt.into(), i64t.into(), i64t.into()], false),
+            None,
+        );
+        self.module.add_function(
+            "qi_dict_get",
+            i64t.fn_type(&[ptrt.into(), i64t.into(), i64t.into()], false),
+            None,
+        );
+        self.module.add_function(
+            "qi_dict_get_str",
+            ptrt.fn_type(&[ptrt.into(), i64t.into()], false),
+            None,
+        );
+        self.module.add_function(
+            "qi_dict_has",
+            i64t.fn_type(&[ptrt.into(), i64t.into()], false),
+            None,
+        );
+        self.module.add_function(
+            "qi_dict_remove",
+            i64t.fn_type(&[ptrt.into(), i64t.into()], false),
+            None,
+        );
+        self.module
+            .add_function("qi_dict_len", i64t.fn_type(&[ptrt.into()], false), None);
+        self.module.add_function(
+            "qi_dict_clear",
+            self.ctx.void_type().fn_type(&[ptrt.into()], false),
+            None,
+        );
+        self.module
+            .add_function("qi_dict_keys", ptrt.fn_type(&[ptrt.into()], false), None);
+        self.module
+            .add_function("qi_dict_values", ptrt.fn_type(&[ptrt.into()], false), None);
 
         // 剖析器（QI_PROF=1 专用）：仅在开启时声明原型 —— 关时无这三行 declare，
         // 保证未开启时整个模块 IR 与无此功能逐字节一致（真·零开销）。

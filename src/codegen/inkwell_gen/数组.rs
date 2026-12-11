@@ -166,6 +166,9 @@ impl<'ctx> 后端<'ctx> {
         let (av, at) = self
             .生成表达式(&acc.array)?
             .ok_or_else(|| "数组表达式无值".to_string())?;
+        if let Some((ke, ve)) = at.字典键值() {
+            return self.生成字典读取(av.into_pointer_value(), ke, ve, &acc.index);
+        }
         reject_non_indexable(at)?;
         let 元素 = at.数组元素().unwrap_or(元素类型::整数);
         let base = as_array_pointer(av)?;
@@ -198,21 +201,14 @@ impl<'ctx> 后端<'ctx> {
         acc: &ArrayAccessExpression,
         value: &AstNode,
     ) -> Result<(BasicValueEnum<'ctx>, Qi类型), String> {
-        // 链式下标赋值 甲[i][j] = x：内层确知是数组（`数组<数组<T>>` 取出来的）
-        // 时就是「取出内层数组 → 原地写槽」，与 变量 行 = 甲[i]; 行[j] = x 等价。
-        // 内层类型不明时仍给人话错误，而不是悄悄写错内存。
-        if matches!(acc.array.as_ref(), AstNode::数组访问表达式(_))
-            && 推断表达式类型(&acc.array, &self.符号).数组元素().is_none()
-        {
-            return Err(
-                "暂不支持链式下标赋值（如 甲[i][j] = 值）。请先取出内层数组再赋值：\
-                 变量 行 = 甲[i]; 行[j] = 值;"
-                    .to_string(),
-            );
-        }
+        // 链式下标赋值 甲[i][j] = x / 甲[i][j][k] = x / 字典[k] = x：先求值内层表达式得到真实类型，
+        // 若是字典或数组则原地写槽，否则由下面的 reject_non_indexable / as_array_pointer 报错。
         let (av, at) = self
             .生成表达式(&acc.array)?
             .ok_or_else(|| "数组表达式无值".to_string())?;
+        if let Some((ke, ve)) = at.字典键值() {
+            return self.生成字典赋值(av.into_pointer_value(), ke, ve, &acc.index, value);
+        }
         reject_non_indexable(at)?;
         let 元素 = at.数组元素().unwrap_or(元素类型::整数);
         let base = as_array_pointer(av)?;
@@ -267,7 +263,7 @@ impl<'ctx> 后端<'ctx> {
         match e {
             元素类型::浮点数 => self.ctx.f64_type().into(),
             元素类型::布尔 => self.ctx.bool_type().into(),
-            元素类型::指针 | 元素类型::结构体(_) | 元素类型::Nested(_) => {
+            元素类型::指针 | 元素类型::结构体(_) | 元素类型::Nested(_) | 元素类型::Dict(_) => {
                 self.ctx.ptr_type(inkwell::AddressSpace::default()).into()
             }
             元素类型::整数 => self.ctx.i64_type().into(),
@@ -328,7 +324,7 @@ fn reject_non_indexable(t: Qi类型) -> Result<(), String> {
         ""
     };
     Err(format!(
-        "{}不能用下标 [ ] 取值或赋值（只有数组可以）{}",
+        "{}不能用下标 [ ] 取值或赋值（只有数组或字典可以）{}",
         kind, hint
     ))
 }

@@ -12,6 +12,7 @@ pub mod build_cache;
 pub mod cli;
 pub mod codegen;
 pub mod error;
+pub mod formatter;
 pub mod lexer;
 pub mod package;
 pub mod parser;

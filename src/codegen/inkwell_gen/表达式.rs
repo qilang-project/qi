@@ -221,19 +221,30 @@ impl<'ctx> 后端<'ctx> {
                         }
                     }
                 }
-                // 数组 .长度 属性
-                if fa.field == "长度" && 推断表达式类型(&fa.object, &self.符号).数组元素().is_some()
-                {
-                    let (av, _) = self
-                        .生成表达式(&fa.object)?
-                        .ok_or_else(|| "数组表达式无值".to_string())?;
-                    return self.生成数组长度(av.into_pointer_value()).map(Some);
+                // 数组 / 字典 .长度 属性
+                if fa.field == "长度" {
+                    let obj_ty = 推断表达式类型(&fa.object, &self.符号);
+                    if obj_ty.数组元素().is_some() {
+                        let (av, _) = self
+                            .生成表达式(&fa.object)?
+                            .ok_or_else(|| "数组表达式无值".to_string())?;
+                        return self.生成数组长度(av.into_pointer_value()).map(Some);
+                    }
+                    if obj_ty.字典键值().is_some() {
+                        let (dv, dt) = self
+                            .生成表达式(&fa.object)?
+                            .ok_or_else(|| "字典表达式无值".to_string())?;
+                        let res = self.生成字典长度(dv.into_pointer_value())?;
+                        self.弧消费后释放2(dv, dt, &fa.object);
+                        return Ok(Some(res));
+                    }
                 }
                 self.生成字段访问(&fa.object, &fa.field).map(Some)
             }
 
             AstNode::数组字面量表达式(arr) => self.生成数组字面量(arr).map(Some),
             AstNode::数组创建表达式(cre) => self.生成数组创建(cre).map(Some),
+            AstNode::字典创建表达式(cre) => self.生成字典创建(cre).map(Some),
             AstNode::数组访问表达式(acc) => self.生成数组访问(acc).map(Some),
 
             // 取地址：局部/全局变量 → 其 alloca 指针（按 字符串/ptr 语义暴露）
@@ -308,6 +319,12 @@ impl<'ctx> 后端<'ctx> {
                 // 0.5) 可增长数组：`甲.添加(x)` / `甲.弹出()`
                 if let Some(v) =
                     self.尝试数组方法(&mc.object, &mc.method_name, &mc.arguments)?
+                {
+                    return Ok(v);
+                }
+                // 0.6) 泛型字典：`d.包含(k)` / `d.删除(k)` / `d.清空()` / `d.键()` / `d.值()` / `d.获取(k, 默认)`
+                if let Some(v) =
+                    self.尝试字典方法(&mc.object, &mc.method_name, &mc.arguments)?
                 {
                     return Ok(v);
                 }
@@ -948,6 +965,7 @@ impl<'ctx> 后端<'ctx> {
                 | Qi类型::装箱枚举(_)
                 | Qi类型::函数值(_)
                 | Qi类型::数组(_)
+                | Qi类型::字典(_)
                 | Qi类型::通道(_)
                 | Qi类型::未来(_)
         );
@@ -1063,6 +1081,7 @@ impl<'ctx> 后端<'ctx> {
             Qi类型::结构体(_) => Err("结构体不能直接拼接为字符串".to_string()),
             Qi类型::函数值(_) => Err("函数值不能拼接为字符串".to_string()),
             Qi类型::数组(_) => Err("数组不能直接拼接为字符串".to_string()),
+            Qi类型::字典(_) => Err("字典不能直接拼接为字符串".to_string()),
             Qi类型::通道(_) => Err("通道不能拼接为字符串".to_string()),
             Qi类型::未来(_) => Err("未来不能直接拼接为字符串（先 等待）".to_string()),
             Qi类型::枚举(_) | Qi类型::装箱枚举(_) => {
@@ -3236,9 +3255,11 @@ impl<'ctx> 后端<'ctx> {
                 .unwrap_or(false);
             let 可释放 = match vt {
                 Qi类型::字符串 => self.表达式拥有字符串(a),
-                Qi类型::结构体(_) | Qi类型::数组(_) | Qi类型::函数值(_) | Qi类型::装箱枚举(_) => {
-                    形参rc && self.表达式拥有RC(a, vt)
-                }
+                Qi类型::结构体(_)
+                | Qi类型::数组(_)
+                | Qi类型::字典(_)
+                | Qi类型::函数值(_)
+                | Qi类型::装箱枚举(_) => 形参rc && self.表达式拥有RC(a, vt),
                 _ => false,
             };
             if self.弧开() && v.is_pointer_value() && 可释放 {
@@ -3675,6 +3696,7 @@ impl<'ctx> 后端<'ctx> {
                 Qi类型::结构体(_) => return Err("不能直接打印结构体".to_string()),
                 Qi类型::函数值(_) => return Err("不能直接打印函数值".to_string()),
                 Qi类型::数组(_) => return Err("不能直接打印数组".to_string()),
+                Qi类型::字典(_) => return Err("不能直接打印字典".to_string()),
                 Qi类型::通道(_) => return Err("不能直接打印通道".to_string()),
                 Qi类型::未来(_) => return Err("不能直接打印未来（先 等待）".to_string()),
                 Qi类型::空 => return Err("不能打印空值".to_string()),

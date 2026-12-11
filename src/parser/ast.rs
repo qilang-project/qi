@@ -63,6 +63,7 @@ pub enum AstNode {
     字段访问表达式(FieldAccessExpression),
     方法调用表达式(MethodCallExpression),
     数组创建表达式(ArrayCreateExpression),
+    字典创建表达式(DictCreateExpression),
     通道创建表达式(ChannelCreateExpression),
     通道发送表达式(ChannelSendExpression),
     通道接收表达式(ChannelReceiveExpression),
@@ -701,6 +702,15 @@ pub struct ArrayCreateExpression {
     pub span: Span,
 }
 
+/// 泛型字典构造（`新建 字典<K, V>()` / `新建 字典<K, V> {}` / `新建 字典<K, V> { k => v, ... }`）
+#[derive(Debug, Clone)]
+pub struct DictCreateExpression {
+    pub key_type: TypeNode,
+    pub value_type: TypeNode,
+    pub entries: Vec<(AstNode, AstNode)>,
+    pub span: Span,
+}
+
 /// Channel create expression (e.g., 通道<类型>())
 #[derive(Debug, Clone)]
 pub struct ChannelCreateExpression {
@@ -1207,9 +1217,57 @@ pub fn generic_type_node_from_name(name: String, mut args: Vec<TypeNode>) -> Typ
                 err_type: Box::new(err),
             })
         }
+        ("字典", 2) => {
+            let value_type = args.remove(1);
+            TypeNode::字典类型(DictionaryType {
+                key_type: Box::new(args.remove(0)),
+                value_type: Box::new(value_type),
+            })
+        }
         _ => TypeNode::泛型类型(GenericType {
             base_type: name,
             type_arguments: args,
         }),
+    }
+}
+
+/// `新建 名<T...> {}`：当 `名 == "字典"` 且恰好 2 个类型实参时构造空泛型字典，否则构造空泛型结构体。
+pub fn generic_empty_brace_expr(name: String, mut targs: Vec<TypeNode>, span: Span) -> AstNode {
+    if name == "字典" && targs.len() == 2 {
+        let value_type = targs.remove(1);
+        AstNode::字典创建表达式(DictCreateExpression {
+            key_type: targs.remove(0),
+            value_type,
+            entries: vec![],
+            span,
+        })
+    } else {
+        AstNode::结构体实例化表达式(StructLiteralExpression {
+            struct_name: name,
+            type_arguments: targs,
+            fields: vec![],
+            spread_base: None,
+            span,
+        })
+    }
+}
+
+/// `新建 名<K, V> { k => v, ... }` / `新建 名<K, V>()`：仅用于泛型字典构造。
+pub fn generic_dict_create_expr(
+    name: String,
+    mut targs: Vec<TypeNode>,
+    entries: Vec<(AstNode, AstNode)>,
+    span: Span,
+) -> Result<AstNode, &'static str> {
+    if name == "字典" && targs.len() == 2 {
+        let value_type = targs.remove(1);
+        Ok(AstNode::字典创建表达式(DictCreateExpression {
+            key_type: targs.remove(0),
+            value_type,
+            entries,
+            span,
+        }))
+    } else {
+        Err("只有 字典<键类型, 值类型> 支持该构造语法")
     }
 }

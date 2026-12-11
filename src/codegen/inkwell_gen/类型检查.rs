@@ -806,6 +806,7 @@ impl 符号表 {
                 .unwrap_or_else(|| format!("枚举{}", i)),
             Qi类型::函数值(i) => format!("函数{}", i),
             Qi类型::数组(_) => "数组".to_string(),
+            Qi类型::字典(_) => "字典".to_string(),
             Qi类型::通道(_) => "通道".to_string(),
             Qi类型::未来(_) => "未来".to_string(),
             Qi类型::未知 => "未知".to_string(),
@@ -1080,6 +1081,12 @@ impl 符号表 {
             TypeNode::基础类型(crate::parser::ast::BasicType::数组) => {
                 Qi类型::数组(super::类型::元素类型::整数)
             }
+            // 字典<K, V>：键值元素类型定型 → 字典(id)
+            TypeNode::字典类型(dt) => {
+                let k = super::类型::元素类型::从标量(self.解析类型(&dt.key_type));
+                let v = super::类型::元素类型::从标量(self.解析类型(&dt.value_type));
+                Qi类型::字典类型(k, v)
+            }
             // 通道<T>：句柄指针 + 元素类型（收发两端据元素类型做 i64 位模式装/还原）
             TypeNode::通道类型(ct) => {
                 let 元素 = super::类型::元素类型::从标量(self.解析类型(&ct.element_type));
@@ -1135,6 +1142,12 @@ fn 注解元素类型(
         TypeNode::泛型类型(_) => 元素类型::指针,
         // 嵌套数组 `数组<数组<T>>`：递归解析内层元素
         TypeNode::数组类型(at) => 元素类型::nested(注解元素类型(&at.element_type, 表)),
+        // 嵌套字典 `数组<字典<K, V>>` / `字典<K, 字典<K2, V2>>`
+        TypeNode::字典类型(dt) => {
+            let k = 注解元素类型(&dt.key_type, 表);
+            let v = 注解元素类型(&dt.value_type, 表);
+            元素类型::从标量(Qi类型::字典类型(k, v))
+        }
         _ => 元素类型::从标量(Qi类型::从注解(t)),
     }
 }
@@ -1293,6 +1306,10 @@ pub fn 推断表达式类型(node: &AstNode, 表: &符号表) -> Qi类型 {
                 }
             }
             let obj = 推断表达式类型(&fa.object, 表);
+            if fa.field == "长度" && (obj.数组元素().is_some() || obj.字典键值().is_some())
+            {
+                return Qi类型::整数;
+            }
             if let Some(idx) = obj.结构体索引() {
                 if let Some(info) = 表.结构体信息(idx) {
                     if let Some((_, ft)) = info.查字段(&fa.field) {
@@ -1324,6 +1341,17 @@ pub fn 推断表达式类型(node: &AstNode, 表: &符号表) -> Qi类型 {
                 match mc.method_name.as_str() {
                     "弹出" => return 元素.标量(),
                     "添加" => return Qi类型::空,
+                    _ => {}
+                }
+            }
+            // 泛型字典的内建方法
+            if let Some((ke, ve)) = recv.字典键值() {
+                match mc.method_name.as_str() {
+                    "包含" | "存在" | "删除" => return Qi类型::布尔,
+                    "清空" => return Qi类型::空,
+                    "键" => return Qi类型::数组(ke),
+                    "值" => return Qi类型::数组(ve),
+                    "获取" => return ve.标量(),
                     _ => {}
                 }
             }
@@ -1387,8 +1415,16 @@ pub fn 推断表达式类型(node: &AstNode, 表: &符号表) -> Qi类型 {
             };
             Qi类型::数组(elem)
         }
+        AstNode::字典创建表达式(cre) => {
+            let k = 注解元素类型(&cre.key_type, 表);
+            let v = 注解元素类型(&cre.value_type, 表);
+            Qi类型::字典类型(k, v)
+        }
         AstNode::数组访问表达式(acc) => {
             let arr = 推断表达式类型(&acc.array, 表);
+            if let Some((_, ve)) = arr.字典键值() {
+                return ve.标量();
+            }
             arr.数组元素().map(|e| e.标量()).unwrap_or(Qi类型::整数)
         }
         // 通道创建 → 通道(元素类型)；通道接收 → 元素标量类型
@@ -1404,6 +1440,26 @@ pub fn 推断表达式类型(node: &AstNode, 表: &符号表) -> Qi类型 {
         AstNode::等待表达式(a) => {
             let ft = 推断表达式类型(&a.expression, 表);
             ft.未来内部().map(|e| e.标量()).unwrap_or(Qi类型::整数)
+        }
+        // 匹配表达式 → 从分支尾表达式推断结果类型（整数+浮点混用提升为浮点）
+        AstNode::匹配表达式(m) => {
+            let mut 结果 = Qi类型::未知;
+            for arm in &m.arms {
+                if let Some(AstNode::表达式语句(es)) = arm.body.last() {
+                    let t = 推断表达式类型(&es.expression, 表);
+                    if t == Qi类型::未知 || t == Qi类型::空 {
+                        continue;
+                    }
+                    if 结果 == Qi类型::未知 {
+                        结果 = t;
+                    } else if (结果 == Qi类型::整数 && t == Qi类型::浮点数)
+                        || (结果 == Qi类型::浮点数 && t == Qi类型::整数)
+                    {
+                        结果 = Qi类型::浮点数;
+                    }
+                }
+            }
+            结果
         }
         _ => Qi类型::未知,
     }

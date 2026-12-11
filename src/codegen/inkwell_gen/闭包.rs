@@ -476,7 +476,7 @@ impl<'ctx> 后端<'ctx> {
                 .unwrap_or(false);
             let 可释放 = match at {
                 Qi类型::字符串 => self.表达式拥有字符串(a),
-                Qi类型::结构体(_) | Qi类型::数组(_) | Qi类型::函数值(_) => {
+                Qi类型::结构体(_) | Qi类型::数组(_) | Qi类型::字典(_) | Qi类型::函数值(_) => {
                     形参rc && self.表达式拥有RC(a, at)
                 }
                 _ => false,
@@ -998,6 +998,12 @@ impl<'ctx> 后端<'ctx> {
             AstNode::数组创建表达式(a) => {
                 self.收集自由标识符(&a.length, 参数, 本地, out, 已见)
             }
+            AstNode::字典创建表达式(d) => {
+                for (k, v) in &d.entries {
+                    self.收集自由标识符(k, 参数, 本地, out, 已见);
+                    self.收集自由标识符(v, 参数, 本地, out, 已见);
+                }
+            }
             AstNode::区间表达式(r) => {
                 self.收集自由标识符(&r.start, 参数, 本地, out, 已见);
                 self.收集自由标识符(&r.end, 参数, 本地, out, 已见);
@@ -1096,6 +1102,7 @@ fn 指针语义(t: Qi类型) -> bool {
             | Qi类型::结构体(_)
             | Qi类型::函数值(_)
             | Qi类型::数组(_)
+            | Qi类型::字典(_)
             | Qi类型::装箱枚举(_)
             | Qi类型::通道(_)
             | Qi类型::未来(_)

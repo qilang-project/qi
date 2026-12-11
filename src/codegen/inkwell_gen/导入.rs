@@ -463,7 +463,10 @@ impl<'ctx> 后端<'ctx> {
                 弧待释放.push(v);
             }
             if self.弧开()
-                && matches!(vt, Qi类型::结构体(_) | Qi类型::数组(_) | Qi类型::函数值(_))
+                && matches!(
+                    vt,
+                    Qi类型::结构体(_) | Qi类型::数组(_) | Qi类型::字典(_) | Qi类型::函数值(_)
+                )
                 && v.is_pointer_value()
             {
                 if 借用读对象 {

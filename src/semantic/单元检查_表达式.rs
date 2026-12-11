@@ -47,6 +47,22 @@ impl 单元检查器 {
                     _ => None,
                 }
             }
+            AstNode::字典创建表达式(dc) => {
+                for (k, v) in &dc.entries {
+                    self.推断表达式(k);
+                    self.推断表达式(v);
+                }
+                let k = self
+                    .解析类型(&dc.key_type)
+                    .unwrap_or_else(|| dc.key_type.clone());
+                let v = self
+                    .解析类型(&dc.value_type)
+                    .unwrap_or_else(|| dc.value_type.clone());
+                Some(TypeNode::字典类型(DictionaryType {
+                    key_type: Box::new(k),
+                    value_type: Box::new(v),
+                }))
+            }
             AstNode::数组字面量表达式(al) => {
                 let mut 元素型: 推断 = None;
                 let mut 一致 = true;
@@ -185,18 +201,29 @@ impl 单元检查器 {
             }
             AstNode::匹配表达式(m) => {
                 self.推断表达式(&m.value);
+                let mut 结果: 推断 = None;
                 for arm in &m.arms {
                     self.进作用域();
                     self.绑定模式(&arm.pattern);
                     if let Some(g) = &arm.guard {
                         self.推断表达式(g);
                     }
-                    for st in &arm.body {
+                    let len = arm.body.len();
+                    for (i, st) in arm.body.iter().enumerate() {
+                        if i + 1 == len {
+                            if let AstNode::表达式语句(es) = st {
+                                let t = self.推断表达式(&es.expression);
+                                if 结果.is_none() {
+                                    结果 = t;
+                                }
+                                continue;
+                            }
+                        }
                         self.走语句(st);
                     }
                     self.出作用域();
                 }
-                None // 匹配的值类型（各臂合一）→ 未知
+                结果
             }
             AstNode::格式字符串表达式(f) => {
                 // 洞内表达式走正常检查，但只保留「未定义变量/未定义函数」
@@ -636,6 +663,24 @@ impl 单元检查器 {
             self.推断表达式(a);
         }
         match 对象型 {
+            Some(TypeNode::字典类型(d)) => match method {
+                "包含" | "存在" | "删除" => Some(TypeNode::基础类型(BasicType::布尔)),
+                "清空" => Some(TypeNode::基础类型(BasicType::空)),
+                "键" => self.解析类型(&d.key_type).map(|k| {
+                    TypeNode::数组类型(ArrayType {
+                        element_type: Box::new(k),
+                        size: None,
+                    })
+                }),
+                "值" => self.解析类型(&d.value_type).map(|v| {
+                    TypeNode::数组类型(ArrayType {
+                        element_type: Box::new(v),
+                        size: None,
+                    })
+                }),
+                "获取" => self.解析类型(&d.value_type),
+                _ => None,
+            },
             Some(TypeNode::自定义类型(名)) => {
                 match self.类型方法.get(&(名, method.to_string())) {
                     Some(重载集) => {
@@ -767,6 +812,9 @@ impl 单元检查器 {
         }
         let 对象型 = self.推断表达式(&fa.object);
         match 对象型 {
+            Some(TypeNode::字典类型(_)) if fa.field == "长度" => {
+                Some(TypeNode::基础类型(BasicType::整数))
+            }
             Some(TypeNode::自定义类型(名)) => {
                 if let Some(info) = self.结构体表.get(&名) {
                     // 字段集封闭（无嵌入、非泛型）时才做字段名检查

@@ -478,8 +478,20 @@ impl<'ctx> 后端<'ctx> {
             .生成器
             .create_debug_location(ctx, 行, 1, 作用域.as_debug_info_scope(), None);
         // 挂在当前块末尾：调用点刚 alloca+store 完，dbg.declare 紧随其后。
-        d.生成器
-            .insert_declare_at_end(槽, Some(变量), None, loc, 块);
+        // LLVM 19+ 中 LLVMDIBuilderInsertDeclareAtEnd 返回的是 DbgRecord 而非 Instruction，
+        // inkwell 0.11 的 insert_declare_at_end 会把它强转成 InstructionValue 并触发 debug_assert。
+        // 这里直接调用 llvm-sys 并丢弃返回值（我们不需要它），同时避开 debug 构建 panic。
+        let expr = d.生成器.create_expression(vec![]);
+        unsafe {
+            inkwell::llvm_sys::debuginfo::LLVMDIBuilderInsertDeclareRecordAtEnd(
+                d.生成器.as_mut_ptr(),
+                inkwell::values::AsValueRef::as_value_ref(&槽),
+                变量.as_mut_ptr(),
+                expr.as_mut_ptr(),
+                loc.as_mut_ptr(),
+                块.as_mut_ptr(),
+            );
+        }
     }
 
     /// 进合成函数（闭包 dtor / trampoline / qi.release.*）前调：摘下当前位置并返回。

@@ -1476,11 +1476,37 @@ impl Cli {
     async fn format_files(
         &self,
         files: Vec<PathBuf>,
-        _inplace: bool,
+        inplace: bool,
         _config: crate::config::CompilerConfig,
     ) -> Result<(), CliError> {
-        // TODO: Implement code formatting
-        println!("格式化文件: {:?}", files);
+        let fmt_config = if PathBuf::from(".qifmt.toml").exists() {
+            crate::formatter::FormatConfig::from_file(std::path::Path::new(".qifmt.toml"))
+                .unwrap_or_default()
+        } else {
+            crate::formatter::FormatConfig::default()
+        };
+        let formatter = crate::formatter::Formatter::with_config(fmt_config);
+
+        for file in files {
+            let source = std::fs::read_to_string(&file)?;
+            let formatted = formatter.format_file(&source).map_err(|e| {
+                CliError::Io(std::io::Error::other(format!(
+                    "格式化 {} 失败: {}",
+                    file.display(),
+                    e
+                )))
+            })?;
+            if inplace {
+                if formatted != source {
+                    std::fs::write(&file, &formatted)?;
+                    println!("已格式化: {}", file.display());
+                } else {
+                    println!("无需修改: {}", file.display());
+                }
+            } else {
+                print!("{}", formatted);
+            }
+        }
 
         Ok(())
     }

@@ -140,6 +140,10 @@ impl<'ctx> 后端<'ctx> {
                 .unwrap_or_else(|| "枚举".to_string()),
             Qi类型::函数值(_) => "函数".to_string(),
             Qi类型::数组(e) => format!("数组<{}>", self.元素显示名(e)),
+            Qi类型::字典(_) => match t.字典键值() {
+                Some((k, v)) => format!("字典<{}, {}>", self.元素显示名(k), self.元素显示名(v)),
+                None => "字典".to_string(),
+            },
             Qi类型::通道(e) => format!("通道<{}>", self.元素显示名(e)),
             Qi类型::未来(e) => format!("未来<{}>", self.元素显示名(e)),
             Qi类型::未知 => "未知".to_string(),

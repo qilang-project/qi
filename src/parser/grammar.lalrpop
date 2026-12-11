@@ -159,15 +159,10 @@ Statement: AstNode = {
         expression: Box::new(e),
         span: Span::new(sp_l, sp_r),
     }),
-    // 匹配 statement (like 如果/当: bare block is a statement).
-    // Trailing ; optional -- keeps the old `匹配 x {...};` form compatible.
-    // NOTE: MatchExpression was moved out of Atom (expression position):
-    // keeping it there made `匹配 x {...}` at statement start genuinely
-    // ambiguous (reduce-reduce vs Expr ";"). Codegen never produced a value
-    // for match-as-expression, so no working program is affected.
+    // 匹配语句（无尾分号）：如 如果/当，裸块可作语句；
+    // 带尾分号 `匹配 x { ... };` 由上面的 `<e:Expr> ";"` 经 Precedence1(MatchExpression) 承接，
+    // 两者前瞻集完全不相交（Statement 不能以 `;` 开头），零 LALR 冲突。
     <m:MatchExpression> => m,
-    <m:MatchExpression> ";" => m,
-    <m:MatchExpression> "；" => m,
     <sp_l:@L> // Select statement must be separate to avoid conflicts with expressions
     "选择" "{" <cases:SelectCaseList> <default_case:DefaultCase?> "}" <sp_r:@R> => {
         // 超时分支以 SelectCase 形式混在 cases 里（情况 超时(ms): …），
@@ -1350,6 +1345,7 @@ Precedence1: AstNode = {
         value: Box::new(value),
         span: Span::new(sp_l, sp_r),
     }),
+    MatchExpression,
     Precedence2,
 };
 
@@ -1816,13 +1812,19 @@ Atom: AstNode = {
         spread_base: None,
         span: Span::new(sp_l, sp_r),
     }),
-    <sp_l:@L> "新建" <name:Identifier> "<" <targs:Comma<Type>> ">" "{" "}" <sp_r:@R> => AstNode::结构体实例化表达式(StructLiteralExpression {
-        struct_name: name,
-        type_arguments: targs,
-        fields: vec![],
-        spread_base: None,
-        span: Span::new(sp_l, sp_r),
-    }),
+    <sp_l:@L> "新建" <name:Identifier> "<" <targs:Comma<Type>> ">" "{" "}" <sp_r:@R> =>
+        generic_empty_brace_expr(name, targs, Span::new(sp_l, sp_r)),
+    <sp_l:@L> // 泛型字典字面量：新建 字典<K, V> { 键 => 值, ... }
+    "新建" <name:Identifier> "<" <targs:Comma<Type>> ">" "{" <entries:DictEntryList> "}" <sp_r:@R> =>?
+        generic_dict_create_expr(name, targs, entries, Span::new(sp_l, sp_r))
+            .map_err(|error| lalrpop_util::ParseError::User { error }),
+    <sp_l:@L> // 泛型字典空构造：新建 字典<K, V>() / 新建 字典<K, V>（）
+    "新建" <name:Identifier> "<" <targs:Comma<Type>> ">" "(" ")" <sp_r:@R> =>?
+        generic_dict_create_expr(name, targs, vec![], Span::new(sp_l, sp_r))
+            .map_err(|error| lalrpop_util::ParseError::User { error }),
+    <sp_l:@L> "新建" <name:Identifier> "<" <targs:Comma<Type>> ">" "（" "）" <sp_r:@R> =>?
+        generic_dict_create_expr(name, targs, vec![], Span::new(sp_l, sp_r))
+            .map_err(|error| lalrpop_util::ParseError::User { error }),
     <sp_l:@L> "新建" <name:Identifier> "{" "}" <sp_r:@R> => AstNode::结构体实例化表达式(StructLiteralExpression {
         struct_name: name,
         type_arguments: vec![],
@@ -1988,6 +1990,32 @@ MatchExpression: AstNode = {
 
 MatchArmList: Vec<MatchArm> = {
     <arms:MatchArm+> => arms,
+    <mut arms:MatchArm*> <last:MatchArmNoSep> => {
+        arms.push(last);
+        arms
+    },
+};
+
+MatchArmNoSep: MatchArm = {
+    <sp_l:@L> // 末分支可省略尾部逗号/分号：`匹配 x { 1 => 10, _ => 20 }`
+    <pattern:MatchPattern> "=>" <expr:Expr> <sp_r:@R> => MatchArm {
+        pattern,
+        guard: None,
+        body: vec![AstNode::表达式语句(ExpressionStatement {
+            expression: Box::new(expr),
+            span: Span::new(sp_l, sp_r),
+        })],
+        span: Span::new(sp_l, sp_r),
+    },
+    <sp_l:@L> <pattern:MatchPattern> "如果" <guard:Expr> "=>" <expr:Expr> <sp_r:@R> => MatchArm {
+        pattern,
+        guard: Some(Box::new(guard)),
+        body: vec![AstNode::表达式语句(ExpressionStatement {
+            expression: Box::new(expr),
+            span: Span::new(sp_l, sp_r),
+        })],
+        span: Span::new(sp_l, sp_r),
+    },
 };
 
 MatchArm: MatchArm = {
@@ -1998,8 +2026,20 @@ MatchArm: MatchArm = {
         body,
         span: Span::new(sp_l, sp_r),
     },
+    <sp_l:@L> <pattern:MatchPattern> "=>" <body:Block> "," <sp_r:@R> => MatchArm {
+        pattern,
+        guard: None,
+        body,
+        span: Span::new(sp_l, sp_r),
+    },
     <sp_l:@L> // 模式 如果 守卫条件 => { 语句块 }
     <pattern:MatchPattern> "如果" <guard:Expr> "=>" <body:Block> <sp_r:@R> => MatchArm {
+        pattern,
+        guard: Some(Box::new(guard)),
+        body,
+        span: Span::new(sp_l, sp_r),
+    },
+    <sp_l:@L> <pattern:MatchPattern> "如果" <guard:Expr> "=>" <body:Block> "," <sp_r:@R> => MatchArm {
         pattern,
         guard: Some(Box::new(guard)),
         body,
@@ -2029,6 +2069,34 @@ MatchArm: MatchArm = {
     <pattern:MatchPattern> "=>" <expr:Expr> "," <sp_r:@R> => MatchArm {
         pattern,
         guard: None,
+        body: vec![AstNode::表达式语句(ExpressionStatement {
+            expression: Box::new(expr),
+            span: Span::new(sp_l, sp_r),
+        })],
+        span: Span::new(sp_l, sp_r),
+    },
+    <sp_l:@L> // 带守卫的单表达式分支
+    <pattern:MatchPattern> "如果" <guard:Expr> "=>" <expr:Expr> ";" <sp_r:@R> => MatchArm {
+        pattern,
+        guard: Some(Box::new(guard)),
+        body: vec![AstNode::表达式语句(ExpressionStatement {
+            expression: Box::new(expr),
+            span: Span::new(sp_l, sp_r),
+        })],
+        span: Span::new(sp_l, sp_r),
+    },
+    <sp_l:@L> <pattern:MatchPattern> "如果" <guard:Expr> "=>" <expr:Expr> "；" <sp_r:@R> => MatchArm {
+        pattern,
+        guard: Some(Box::new(guard)),
+        body: vec![AstNode::表达式语句(ExpressionStatement {
+            expression: Box::new(expr),
+            span: Span::new(sp_l, sp_r),
+        })],
+        span: Span::new(sp_l, sp_r),
+    },
+    <sp_l:@L> <pattern:MatchPattern> "如果" <guard:Expr> "=>" <expr:Expr> "," <sp_r:@R> => MatchArm {
+        pattern,
+        guard: Some(Box::new(guard)),
         body: vec![AstNode::表达式语句(ExpressionStatement {
             expression: Box::new(expr),
             span: Span::new(sp_l, sp_r),
@@ -2192,6 +2260,14 @@ StructFieldValue: StructFieldValue = {
         value: Box::new(value),
         span: Span::new(sp_l, sp_r),
     },
+};
+
+DictEntryList: Vec<(AstNode, AstNode)> = {
+    <entries:Comma<DictEntry>> => entries,
+};
+
+DictEntry: (AstNode, AstNode) = {
+    <k:Expr> "=>" <v:Expr> => (k, v),
 };
 
 ParameterWithVariadic: Vec<ParameterWithVariadic> = {
