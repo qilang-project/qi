@@ -124,9 +124,23 @@ pub struct FunctionDeclaration {
     pub visibility: Visibility,
     pub is_inline: bool, // 是否为内联函数
     /// 异步函数标志：编译器把 body 转状态机，等待 表达式是真 yield 点。
-    /// 仅当返回类型是 未来<T> 时有意义。详见 docs/编译器异步状态机里程碑.md
+    /// `异步 函数 f() : T` 自动等价于 `未来<T>`；已写 `未来<T>` 不重复包裹；无返回类型包成 `未来<空>`。
     pub is_async: bool,
     pub span: Span,
+}
+
+/// 若声明带 `异步` 关键字，将返回类型自动包成 `未来<T>`（已为 `未来<T>` 则保持原样；无返回类型包为 `未来<空>`）。
+pub fn wrap_async_return(is_async: bool, return_type: Option<TypeNode>) -> Option<TypeNode> {
+    if !is_async {
+        return return_type;
+    }
+    match return_type {
+        Some(t @ TypeNode::未来类型(_)) => Some(t),
+        Some(t) => Some(TypeNode::未来类型(Box::new(t))),
+        None => Some(TypeNode::未来类型(Box::new(TypeNode::基础类型(
+            BasicType::空,
+        )))),
+    }
 }
 
 /// 外部 C 函数声明块：`外部 "库名" { 函数 名(...): 类型; ... }`。

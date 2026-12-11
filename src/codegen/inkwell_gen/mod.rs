@@ -217,6 +217,9 @@ struct 后端<'ctx> {
     /// `返回` 语句在 ret 前按当前深度补 qi_exc_pop × N，防 longjmp 到已失效帧。
     /// 每个函数体/方法体/闭包体/入口独立清零（帧栈按函数平衡）。
     try深度: u32,
+    /// 当前正在生成的函数体是否含 `尝试`：有则在函数体生成后把局部 alloca 访问标 volatile，
+    /// 避免 LLVM mem2reg 跨 setjmp 提升局部导致 catch 块读回旧值。
+    本函数用过尝试: bool,
     /// `询问<T>` 脱糖时给临时变量起唯一名字的计数器（防同函数内多次调用/循环里名字打架）。
     询问计数: u32,
     /// 循环栈：(继续目标块, 跳出目标块)。当/对于 进循环体前压栈、出体后弹栈；
@@ -300,6 +303,7 @@ impl<'ctx> 后端<'ctx> {
                 .map(|v| !(v == "0" || v.eq_ignore_ascii_case("false")))
                 .unwrap_or(true),
             try深度: 0,
+            本函数用过尝试: false,
             询问计数: 0,
             循环栈: Vec::new(),
             // 剖析默认关（QI_PROF 未设或为 0/false）：零注入、IR 与无此功能一致。
@@ -693,6 +697,7 @@ impl<'ctx> 后端<'ctx> {
         self.符号.进入作用域();
         self.当前返回类型 = Qi类型::空;
         self.try深度 = 0; // E4
+        self.本函数用过尝试 = false;
         self.在入口中 = true; // main 返回 i32：bare `返回` 要 ret i32 0
 
         // 剖析：main（入口）序言计时。atexit 报告在进程退出、main 返回之后打印。
@@ -729,6 +734,9 @@ impl<'ctx> 后端<'ctx> {
             self.builder
                 .build_return(Some(&i32t.const_int(0, false)))
                 .map_err(|e| e.to_string())?;
+        }
+        if self.本函数用过尝试 {
+            self.保护setjmp局部(main_fn);
         }
         // 位置是粘性的：不清会漏进后面合成的闭包体 / 释放函数（它们没有
         // DISubprogram），verifier 报 wrong subprogram。

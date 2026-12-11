@@ -15,7 +15,12 @@ use inkwell::values::{BasicMetadataValueEnum, BasicValueEnum, FunctionValue};
 /// 方法符号名：接收者结构体的声明包 + 类型名 + 方法名 + 元数，走统一 mangle。
 /// 带包 —— 跨包同名结构体（Web::应用 vs CLI::应用）的同名方法符号不冲突；
 /// 带元数 —— 同一接收器上同名方法按参数个数重载时符号不撞（与 包内符号名 一致）。
-fn 方法符号(pkg: Option<&str>, receiver_type: &str, method: &str, 元数: usize) -> String {
+pub(super) fn 方法符号(
+    pkg: Option<&str>,
+    receiver_type: &str,
+    method: &str,
+    元数: usize,
+) -> String {
     match pkg {
         Some(p) => {
             super::mangle_function_name(&format!("{}${}_{}#{}", p, receiver_type, method, 元数))
@@ -44,7 +49,7 @@ impl<'ctx> 后端<'ctx> {
     }
 
     /// 解析方法接收者结构体：索引 + 声明包（符号名用）。解析不到 → 编译报错。
-    fn 解析方法接收者(
+    pub(super) fn 解析方法接收者(
         &self,
         m: &MethodDeclaration,
     ) -> Result<(u32, Option<String>), String> {
@@ -121,6 +126,9 @@ impl<'ctx> 后端<'ctx> {
             &m.method_name,
             m.parameters.len(),
         );
+        if self.协程函数集.contains(&sym) {
+            return self.生成协程方法体(m);
+        }
         let func = self
             .module
             .get_function(&sym)
@@ -140,6 +148,7 @@ impl<'ctx> 后端<'ctx> {
         self.符号.进入作用域();
         self.当前返回类型 = sig.返回;
         self.try深度 = 0; // E4
+        self.本函数用过尝试 = false;
 
         let entry = self.ctx.append_basic_block(func, "entry");
         self.builder.position_at_end(entry);
@@ -210,19 +219,30 @@ impl<'ctx> 后端<'ctx> {
         if !self.当前块已终结() {
             self.剖析出口()?; // 剖析：落底出口计时
             self.弧释放局部()?; // ARC：落底默认返回前释放字符串局部
-            match self.llvm基础类型(sig.返回) {
-                Some(rt) => {
-                    let zero = rt.const_zero();
-                    self.builder
-                        .build_return(Some(&zero))
-                        .map_err(|e| e.to_string())?;
-                }
-                None => {
-                    self.builder.build_return(None).map_err(|e| e.to_string())?;
+            if sig.返回.未来内部().is_some() {
+                let fut =
+                    self.包装ready(self.ctx.i64_type().const_zero().into(), Qi类型::整数)?;
+                self.builder
+                    .build_return(Some(&fut))
+                    .map_err(|e| e.to_string())?;
+            } else {
+                match self.llvm基础类型(sig.返回) {
+                    Some(rt) => {
+                        let zero = rt.const_zero();
+                        self.builder
+                            .build_return(Some(&zero))
+                            .map_err(|e| e.to_string())?;
+                    }
+                    None => {
+                        self.builder.build_return(None).map_err(|e| e.to_string())?;
+                    }
                 }
             }
         }
 
+        if self.本函数用过尝试 {
+            self.保护setjmp局部(func);
+        }
         self.调试_离开函数(); // 位置粘性，见 调试信息.rs 模块头
         self.符号.退出作用域();
         Ok(())
@@ -327,7 +347,14 @@ impl<'ctx> 后端<'ctx> {
             self.弧release任意(v, vt);
         }
         match cs.try_as_basic_value().basic() {
-            Some(v) => Ok(Some(Some((v, sig.返回)))),
+            Some(v) => {
+                if self.是协程函数(func) {
+                    let w = self.协程包装spawn(v)?;
+                    Ok(Some(Some((w, sig.返回))))
+                } else {
+                    Ok(Some(Some((v, sig.返回))))
+                }
+            }
             None => Ok(Some(None)),
         }
     }
@@ -344,8 +371,9 @@ impl<'ctx> 后端<'ctx> {
 
 /// 收集所有方法声明：顶层 方法声明 + 结构体内嵌 methods + 实现块方法
 /// （含特性默认方法的按类型合成）。
-fn 收集方法(
-    program: &Program, 符号: &super::类型检查::符号表
+pub(super) fn 收集方法(
+    program: &Program,
+    符号: &super::类型检查::符号表,
 ) -> Vec<MethodDeclaration> {
     let mut out = Vec::new();
     for stmt in &program.statements {

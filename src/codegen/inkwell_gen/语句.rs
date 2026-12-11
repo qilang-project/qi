@@ -231,7 +231,17 @@ impl<'ctx> 后端<'ctx> {
                         self.剖析出口()?; // 剖析：bare 返回出口计时
                         self.弧释放局部()?;
                         self.弹try帧()?;
-                        self.builder.build_return(None).map_err(|e| e.to_string())?;
+                        if self.当前返回类型.未来内部().is_some() {
+                            let fut = self.包装ready(
+                                self.ctx.i64_type().const_zero().into(),
+                                super::类型::Qi类型::整数,
+                            )?;
+                            self.builder
+                                .build_return(Some(&fut))
+                                .map_err(|e| e.to_string())?;
+                        } else {
+                            self.builder.build_return(None).map_err(|e| e.to_string())?;
+                        }
                     }
                 }
                 Ok(())

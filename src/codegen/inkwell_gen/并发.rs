@@ -546,6 +546,12 @@ impl<'ctx> 后端<'ctx> {
                 return Ok(None);
             }
         }
+        if let AstNode::方法调用表达式(mc) = &*g.expression {
+            if self.方法调用是协程(mc) {
+                self.生成表达式(&g.expression)?;
+                return Ok(None);
+            }
+        }
 
         let i64t = self.ctx.i64_type();
         let ptrt = self.ctx.ptr_type(AddressSpace::default());

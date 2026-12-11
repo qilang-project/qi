@@ -353,6 +353,7 @@ impl<'ctx> 后端<'ctx> {
         self.符号.进入作用域();
         self.当前返回类型 = sig.返回;
         self.try深度 = 0; // E4：异常 frame 栈按函数平衡，跨函数不串
+        self.本函数用过尝试 = false;
 
         let entry = self.ctx.append_basic_block(func, "entry");
         self.builder.position_at_end(entry);
@@ -403,19 +404,30 @@ impl<'ctx> 后端<'ctx> {
         if !self.当前块已终结() {
             self.剖析出口()?; // 剖析：落底出口计时
             self.弧释放局部()?; // ARC：落底出口释放字符串局部
-            match self.llvm基础类型(sig.返回) {
-                Some(rt) => {
-                    let zero = rt.const_zero();
-                    self.builder
-                        .build_return(Some(&zero))
-                        .map_err(|e| e.to_string())?;
-                }
-                None => {
-                    self.builder.build_return(None).map_err(|e| e.to_string())?;
+            if sig.返回.未来内部().is_some() {
+                let fut =
+                    self.包装ready(self.ctx.i64_type().const_zero().into(), Qi类型::整数)?;
+                self.builder
+                    .build_return(Some(&fut))
+                    .map_err(|e| e.to_string())?;
+            } else {
+                match self.llvm基础类型(sig.返回) {
+                    Some(rt) => {
+                        let zero = rt.const_zero();
+                        self.builder
+                            .build_return(Some(&zero))
+                            .map_err(|e| e.to_string())?;
+                    }
+                    None => {
+                        self.builder.build_return(None).map_err(|e| e.to_string())?;
+                    }
                 }
             }
         }
 
+        if self.本函数用过尝试 {
+            self.保护setjmp局部(func);
+        }
         self.调试_离开函数(); // 位置粘性，见 调试信息.rs 模块头
         self.符号.退出作用域();
         Ok(())

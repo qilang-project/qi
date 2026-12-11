@@ -202,17 +202,16 @@ impl<'ctx> 后端<'ctx> {
         Ok(())
     }
 
-    /// `尝试 { } 捕获 错误 { } 最终 { }` 降级。
-    pub(super) fn 生成尝试(
+    /// 分配异常帧 + 调 setjmp + 按返回码分派到 `ok_bb`（正常=0）或 `catch_bb`（异常!=0）。
+    /// 同时用于 `尝试` 入口与协程恢复后重装 enclosing `try` 帧。
+    pub(super) fn 发射setjmp分支(
         &mut self,
-        t: &TryStatement,
-        func: FunctionValue<'ctx>,
+        ok_bb: inkwell::basic_block::BasicBlock<'ctx>,
+        catch_bb: inkwell::basic_block::BasicBlock<'ctx>,
     ) -> Result<(), String> {
         let alloc_fn = self.取异常运行时("qi_exc_alloc_frame")?;
         let setjmp_fn = self.取setjmp();
-        let pop_fn = self.取异常运行时("qi_exc_pop")?;
 
-        // buf = alloc_frame(); rc = setjmp(buf)
         let buf = self
             .builder
             .build_call(alloc_fn, &[], "exc.buf")
@@ -244,21 +243,71 @@ impl<'ctx> 后端<'ctx> {
                 "exc.ok",
             )
             .map_err(|e| e.to_string())?;
+        self.builder
+            .build_conditional_branch(正常, ok_bb, catch_bb)
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    /// setjmp/longjmp 安全：若函数内含 `尝试`，LLVM 的 `mem2reg` 会把局部 `alloca`
+    /// 提升为 SSA 寄存器，导致 `try` 体内 `setjmp` 之后、`longjmp` 之前的赋值在
+    /// `catch` 块里读回旧值（C 标准要求跨 setjmp 修改的局部必须是 volatile）。
+    /// 不含 `尝试` 的函数不走此路径（零开销）。
+    pub(super) fn 保护setjmp局部(&self, func: FunctionValue<'ctx>) {
+        use inkwell::values::{BasicValue, InstructionOpcode};
+        for bb in func.get_basic_blocks() {
+            for inst in bb.get_instructions() {
+                let ptr_idx = match inst.get_opcode() {
+                    InstructionOpcode::Load => 0,
+                    InstructionOpcode::Store => 1,
+                    _ => continue,
+                };
+                if let Some(inkwell::values::Operand::Value(op)) = inst.get_operand(ptr_idx) {
+                    if let Some(def) = op.as_instruction_value() {
+                        if def.get_opcode() == InstructionOpcode::Alloca {
+                            let is_promise = def
+                                .get_name()
+                                .map(|n| n.to_string_lossy().starts_with("coro.promise"))
+                                .unwrap_or(false);
+                            if !is_promise {
+                                let _ = inst.set_volatile(true);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// `尝试 { } 捕获 错误 { } 最终 { }` 降级。
+    pub(super) fn 生成尝试(
+        &mut self,
+        t: &TryStatement,
+        func: FunctionValue<'ctx>,
+    ) -> Result<(), String> {
+        self.本函数用过尝试 = true;
+        let pop_fn = self.取异常运行时("qi_exc_pop")?;
 
         let try_bb = self.ctx.append_basic_block(func, "try.body");
         let catch_bb = self.ctx.append_basic_block(func, "try.catch");
         let cont_bb = self.ctx.append_basic_block(func, "try.cont");
 
-        self.builder
-            .build_conditional_branch(正常, try_bb, catch_bb)
-            .map_err(|e| e.to_string())?;
+        self.发射setjmp分支(try_bb, catch_bb)?;
 
         // ── try 体：正常走完弹 frame ────────────────────────────────
         // E4：体内深度 +1 —— `返回` 语句据此在 ret 前补弹本帧（嵌套累加）
+        // 协程体：同步记录 catch_bb，供挂起点前弹帧、恢复后在活栈帧上重装 setjmp。
         self.builder.position_at_end(try_bb);
         self.try深度 += 1;
-        self.生成块(&t.try_body, func)?;
+        if let Some(c) = self.协程当前.as_mut() {
+            c.try_catch栈.push(catch_bb);
+        }
+        let try_res = self.生成块(&t.try_body, func);
+        if let Some(c) = self.协程当前.as_mut() {
+            c.try_catch栈.pop();
+        }
         self.try深度 -= 1;
+        try_res?;
         if !self.当前块已终结() {
             self.builder
                 .build_call(pop_fn, &[], "")

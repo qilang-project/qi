@@ -136,7 +136,7 @@
 
 use super::后端;
 use super::类型::{Qi类型, 元素类型};
-use crate::parser::ast::{AstNode, FunctionDeclaration, Program};
+use crate::parser::ast::{AstNode, FunctionDeclaration, MethodDeclaration, Program};
 use inkwell::attributes::AttributeLoc;
 use inkwell::basic_block::BasicBlock;
 use inkwell::context::AsContextRef;
@@ -164,8 +164,13 @@ pub(super) struct 协程上下文<'ctx> {
     cleanup_bb: BasicBlock<'ctx>,
     /// 公共 suspend 块（coro.end + ret 裸 handle）。
     suspend_bb: BasicBlock<'ctx>,
+    /// 公共 final suspend 块（LLVM 协程要求全函数至多一个 final suspend，所有 `返回` 跳此块）。
+    final_bb: BasicBlock<'ctx>,
     /// 挂起点计数（生成唯一 resume 块名）。
     计数: u32,
+    /// 当前协程体内活跃的 `尝试` 块对应的 `catch_bb` 栈（外层→内层）。
+    /// 挂起前全部弹出线程异常栈，恢复后在新的活栈帧上逐层重装 setjmp，避免 longjmp 跳回死帧。
+    pub(super) try_catch栈: Vec<BasicBlock<'ctx>>,
 }
 
 impl<'ctx> 后端<'ctx> {
@@ -187,6 +192,25 @@ impl<'ctx> 后端<'ctx> {
                         let mangled =
                             super::包内符号名(p.package_name.as_deref(), &f.name, 元数);
                         self.协程函数集.insert(mangled);
+                    }
+                }
+            }
+            for m in super::方法::收集方法(p, &self.符号) {
+                if let Ok((recv_idx, recv_pkg)) = self.解析方法接收者(&m) {
+                    let 是未来 = self
+                        .符号
+                        .方法
+                        .get(&(recv_idx, m.method_name.clone(), m.parameters.len()))
+                        .map(|s| s.返回.未来内部().is_some())
+                        .unwrap_or(false);
+                    if 是未来 && 含等待(&m.body) {
+                        let sym = super::方法::方法符号(
+                            recv_pkg.as_deref(),
+                            &m.receiver_type,
+                            &m.method_name,
+                            m.parameters.len(),
+                        );
+                        self.协程函数集.insert(sym);
                     }
                 }
             }
@@ -219,6 +243,34 @@ impl<'ctx> 后端<'ctx> {
         let mangled =
             super::包内符号名(self.当前包.as_deref(), &call.callee, call.arguments.len());
         self.协程函数集.contains(&mangled)
+    }
+
+    /// 判定一个方法调用表达式是否调用协程方法（供 `启动 x.异步方法()` 走 M:N 执行器）。
+    pub(super) fn 方法调用是协程(
+        &self,
+        mc: &crate::parser::ast::MethodCallExpression,
+    ) -> bool {
+        if !self.协程开() {
+            return false;
+        }
+        let recv_type = super::类型检查::推断表达式类型(&mc.object, &self.符号);
+        let Some(idx) = recv_type.结构体索引() else {
+            return false;
+        };
+        let Some((结构体名, 结构体包)) = self
+            .符号
+            .结构体信息(idx)
+            .map(|s| (s.名字.clone(), s.包.clone()))
+        else {
+            return false;
+        };
+        let sym = super::方法::方法符号(
+            结构体包.as_deref(),
+            &结构体名,
+            &mc.method_name,
+            mc.arguments.len(),
+        );
+        self.协程函数集.contains(&sym)
     }
 
     /// 调用点判定：`f`（LLVM 函数）是否 coroutine（其返回 handle 需包成 coro future）。
@@ -255,6 +307,7 @@ impl<'ctx> 后端<'ctx> {
         self.符号.进入作用域();
         self.当前返回类型 = sig.返回;
         self.try深度 = 0;
+        self.本函数用过尝试 = false;
 
         // presplitcoroutine 属性 —— 触发默认 PM 管线的 CoroEarly/CoroSplit/CoroCleanup。
         let kind = inkwell::attributes::Attribute::get_named_enum_kind_id("presplitcoroutine");
@@ -287,9 +340,10 @@ impl<'ctx> 后端<'ctx> {
         // coro 序言：id / size / malloc / begin
         let (hdl, id_token) = unsafe { self.协程序言(promise)? };
 
-        // 公共块：cleanup + suspend（先建，供各挂起点/返回分支）。
+        // 公共块：cleanup + suspend + final（先建，供各挂起点/返回分支）。
         let cleanup_bb = self.ctx.append_basic_block(func, "coro.cleanup");
         let suspend_bb = self.ctx.append_basic_block(func, "coro.susp");
+        let final_bb = self.ctx.append_basic_block(func, "coro.final");
 
         // 填 suspend 块：coro.end + ret 裸 handle。
         self.builder.position_at_end(suspend_bb);
@@ -308,7 +362,9 @@ impl<'ctx> 后端<'ctx> {
             promise,
             cleanup_bb,
             suspend_bb,
+            final_bb,
             计数: 0,
+            try_catch栈: Vec::new(),
         });
 
         // 回到 entry：形参落地 + 生成体（挂起点/返回由 生成语句 分派回本模块）。
@@ -348,18 +404,172 @@ impl<'ctx> 后端<'ctx> {
             }
         }
 
-        // 体落底无显式返回：补默认协程返回（存 0 + final suspend）。
+        // 体落底无显式返回：补默认协程返回（跳到公共 final suspend）。
         if !self.当前块已终结() {
             self.生成协程返回(None)?;
         }
+
+        // 填全函数唯一的 final suspend 块（各 `返回` 在跳来前已写 promise 并弹完 try 帧）。
+        self.try深度 = 0;
+        self.builder.position_at_end(final_bb);
+        self.生成挂起点(true)?;
 
         // R2：体生成完毕，RC 槽全部已知 —— 现在填 cleanup 块（释放所有 RC 槽 +
         // coro.free）并给每个 RC 槽在 alloca 后补 null 初始化。
         self.填协程cleanup(cleanup_bb, suspend_bb, id_token, hdl)?;
 
+        if self.本函数用过尝试 {
+            self.保护setjmp局部(func);
+        }
+
         self.协程当前 = None;
         self.符号.退出作用域();
         // 与普通函数体一样收尾：清作用域 + 清 builder 位置，别漏给下一个函数。
+        self.调试_离开函数();
+        Ok(())
+    }
+
+    /// 生成一个协程方法体（结构体方法返回 `未来<T>` 且含挂起点）。
+    /// 与 `生成协程函数体` 对称：param 0 为接收者 `m.receiver_name`，用户形参从 1 起。
+    pub(super) fn 生成协程方法体(&mut self, m: &MethodDeclaration) -> Result<(), String> {
+        let (recv_idx, recv_pkg) = self.解析方法接收者(m)?;
+        let sym = super::方法::方法符号(
+            recv_pkg.as_deref(),
+            &m.receiver_type,
+            &m.method_name,
+            m.parameters.len(),
+        );
+        let func = self
+            .module
+            .get_function(&sym)
+            .ok_or_else(|| format!("协程方法原型缺失: {}", sym))?;
+        let sig = self
+            .符号
+            .方法
+            .get(&(recv_idx, m.method_name.clone(), m.parameters.len()))
+            .cloned()
+            .ok_or_else(|| format!("协程方法签名缺失: {}", m.method_name))?;
+
+        let 接收者类型 = Qi类型::结构体(recv_idx);
+
+        self.变量表.clear();
+        self.作用域遮蔽栈.clear();
+        self.弧隐藏引用计数槽.clear();
+        self.符号.进入作用域();
+        self.当前返回类型 = sig.返回;
+        self.try深度 = 0;
+        self.本函数用过尝试 = false;
+
+        let kind = inkwell::attributes::Attribute::get_named_enum_kind_id("presplitcoroutine");
+        let attr = self.ctx.create_enum_attribute(kind, 0);
+        func.add_attribute(AttributeLoc::Function, attr);
+
+        let entry = self.ctx.append_basic_block(func, "entry");
+        self.builder.position_at_end(entry);
+
+        let 显示名 = format!("{}.{}", m.receiver_type, m.method_name);
+        let mut 调试参数 = vec![接收者类型];
+        调试参数.extend_from_slice(&sig.参数);
+        self.调试_进入函数(func, &显示名, &sym, m.span, &调试参数, sig.返回);
+
+        let i64t = self.ctx.i64_type();
+        let promise = self
+            .builder
+            .build_alloca(i64t, "coro.promise")
+            .map_err(|e| e.to_string())?;
+        self.builder
+            .build_store(promise, i64t.const_zero())
+            .map_err(|e| e.to_string())?;
+
+        let (hdl, id_token) = unsafe { self.协程序言(promise)? };
+
+        let cleanup_bb = self.ctx.append_basic_block(func, "coro.cleanup");
+        let suspend_bb = self.ctx.append_basic_block(func, "coro.susp");
+        let final_bb = self.ctx.append_basic_block(func, "coro.final");
+
+        self.builder.position_at_end(suspend_bb);
+        unsafe { self.协程end(hdl)? };
+        let hdl_ptr = unsafe { PointerValue::new(hdl) };
+        self.builder
+            .build_return(Some(&hdl_ptr))
+            .map_err(|e| e.to_string())?;
+
+        self.协程当前 = Some(协程上下文 {
+            id_token,
+            hdl,
+            promise,
+            cleanup_bb,
+            suspend_bb,
+            final_bb,
+            计数: 0,
+            try_catch栈: Vec::new(),
+        });
+
+        self.builder.position_at_end(entry);
+        let ptrt = self.ctx.ptr_type(AddressSpace::default());
+        let recv_ptr = self
+            .builder
+            .build_alloca(ptrt, &m.receiver_name)
+            .map_err(|e| e.to_string())?;
+        let recv_arg = func
+            .get_nth_param(0)
+            .ok_or_else(|| "协程方法缺少接收者参数".to_string())?;
+        self.builder
+            .build_store(recv_ptr, recv_arg)
+            .map_err(|e| e.to_string())?;
+        self.弧retain任意(recv_arg, 接收者类型);
+        self.调试_局部变量(&m.receiver_name, 接收者类型, recv_ptr, m.span, Some(1));
+        self.变量表
+            .insert(m.receiver_name.clone(), (recv_ptr, 接收者类型));
+        self.符号.声明变量(&m.receiver_name, 接收者类型);
+
+        for (i, p) in m.parameters.iter().enumerate() {
+            let t = sig.参数.get(i).copied().unwrap_or(Qi类型::整数);
+            let llvmt = self
+                .llvm基础类型(t)
+                .ok_or_else(|| format!("协程方法参数 {} 类型无效", p.name))?;
+            let ptr = self
+                .builder
+                .build_alloca(llvmt, &p.name)
+                .map_err(|e| e.to_string())?;
+            let arg = func
+                .get_nth_param((i + 1) as u32)
+                .ok_or_else(|| format!("协程方法缺少第 {} 个形参", i))?;
+            self.builder
+                .build_store(ptr, arg)
+                .map_err(|e| e.to_string())?;
+            self.弧retain任意(arg, t);
+            self.调试_局部变量(&p.name, t, ptr, p.span, Some(i as u32 + 2));
+            if super::char_display::is_char_annotation(p.type_annotation.as_ref()) {
+                self.mark_char_slot(ptr);
+            }
+            self.变量表.insert(p.name.clone(), (ptr, t));
+            self.符号.声明变量(&p.name, t);
+        }
+
+        for stmt in &m.body {
+            self.生成语句(stmt, func)?;
+            if self.当前块已终结() {
+                break;
+            }
+        }
+
+        if !self.当前块已终结() {
+            self.生成协程返回(None)?;
+        }
+
+        self.try深度 = 0;
+        self.builder.position_at_end(final_bb);
+        self.生成挂起点(true)?;
+
+        self.填协程cleanup(cleanup_bb, suspend_bb, id_token, hdl)?;
+
+        if self.本函数用过尝试 {
+            self.保护setjmp局部(func);
+        }
+
+        self.协程当前 = None;
+        self.符号.退出作用域();
         self.调试_离开函数();
         Ok(())
     }
@@ -515,7 +725,12 @@ impl<'ctx> 后端<'ctx> {
                 .build_store(promise, i64v)
                 .map_err(|e| e.to_string())?;
         }
-        self.生成挂起点(true)?;
+        // 离开当前所有 enclosing `尝试` 帧，再跳往全函数唯一的 final suspend 块。
+        self.弹try帧()?;
+        let final_bb = self.协程当前.as_ref().unwrap().final_bb;
+        self.builder
+            .build_unconditional_branch(final_bb)
+            .map_err(|e| e.to_string())?;
         Ok(())
     }
 
@@ -541,6 +756,10 @@ impl<'ctx> 后端<'ctx> {
             .get_insert_block()
             .and_then(|b| b.get_parent())
             .ok_or_else(|| "挂起点：无当前函数".to_string())?;
+
+        // 挂起（或 final suspend 提前返回）前先弹出当前协程压在线程异常栈上的所有 try 帧，
+        // 避免挂起后在当前线程留悬垂 jmp_buf，也避免被取消时泄漏。
+        self.弹try帧()?;
 
         let susp_i8 = unsafe { self.协程suspend(is_final)? };
         let i8t = self.ctx.i8_type();
@@ -572,6 +791,21 @@ impl<'ctx> 后端<'ctx> {
             self.builder
                 .build_unreachable()
                 .map_err(|e| e.to_string())?;
+        } else {
+            // 恢复后已在新的活栈帧（甚至另一条 worker 线程）上运行：
+            // 从外到内逐层重装 setjmp 帧，使恢复后抛出的异常跳回正确的活栈帧 catch 块。
+            let catches = self
+                .协程当前
+                .as_ref()
+                .map(|c| c.try_catch栈.clone())
+                .unwrap_or_default();
+            for (idx, catch_bb) in catches.into_iter().enumerate() {
+                let next_bb = self
+                    .ctx
+                    .append_basic_block(func, &format!("coro.rearm{}_{}", 序号, idx));
+                self.发射setjmp分支(next_bb, catch_bb)?;
+                self.builder.position_at_end(next_bb);
+            }
         }
         Ok(())
     }
