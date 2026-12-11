@@ -890,6 +890,7 @@ impl QiCompiler {
                 "-lws2_32",   // Windows Sockets API
                 "-lshell32",  // Shell functions (SHGetKnownFolderPath)
                 "-lole32",    // COM functions (CoTaskMemFree)
+                "-lsecur32",  // Security API (GetUserNameExW used by whoami)
             ]);
         } else {
             // On Unix-like systems, use pthread and math library
