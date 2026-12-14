@@ -41,7 +41,6 @@ impl KeywordTable {
         keywords.insert("枚举".to_string(), TokenKind::枚举);
         keywords.insert("闭包".to_string(), TokenKind::闭包);
         keywords.insert("新建".to_string(), TokenKind::新建);
-        keywords.insert("自己".to_string(), TokenKind::自己);
 
         // 模块
         keywords.insert("包".to_string(), TokenKind::包);
@@ -50,10 +49,10 @@ impl KeywordTable {
         keywords.insert("作为".to_string(), TokenKind::作为);
         keywords.insert("公开".to_string(), TokenKind::公开);
 
-        // 逻辑运算（词形只保留 与/且/或/非 —— 比较与四则一律用符号）
-        keywords.insert("与".to_string(), TokenKind::与);
-        keywords.insert("且".to_string(), TokenKind::与); // `且` 为 `与` 的等价逻辑与关键字
+        // 逻辑运算（词形统一为 且/或/非 + 符号 &&/||/!）
+        keywords.insert("且".to_string(), TokenKind::与);
         keywords.insert("或".to_string(), TokenKind::或);
+        keywords.insert("非".to_string(), TokenKind::非);
 
         // 字面量
         keywords.insert("真".to_string(), TokenKind::布尔字面量(true));

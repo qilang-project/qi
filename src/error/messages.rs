@@ -68,7 +68,7 @@ pub const E2003_MISSING_SEMICOLON: ErrorMessage = ErrorMessage {
 pub const E2004_UNCLOSED_DELIMITER: ErrorMessage = ErrorMessage {
     code: "E2004",
     message: "未闭合的 '{0}'",
-    hint: Some("支持中英文标点: {} 【】 () （） [] ［］"),
+    hint: Some("请检查成对括号是否匹配: {} 【】 () （） []"),
 };
 
 // 类型检查错误 - E3xxx

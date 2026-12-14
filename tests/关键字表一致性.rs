@@ -11,29 +11,128 @@ use std::collections::HashSet;
 
 /// 从 grammar.lalrpop 抽出全部中文**终结符**字面量。
 ///
-/// 三条排除，每条都对应一个抽错过的东西：
-///   1. 行内注释里的引号（`// 见 "包"`）
-///   2. `=>` 之后的动作代码（`=> "长度".to_string()`）
-///   3. Rust 侧的字符串（`error: "匹配模式里的浮点数字面量无法解析"`）
+/// 按词法状态机跳过注释与 `=>` / `=>?` 之后的 Rust 动作体（含多行 `{ ... }` 与
+/// 跨行表达式，直到动作层级 0 的 `,` / `;` / `}` 结束），只扫描文法模式侧的 `"..."`。
+/// 这样动作代码里的 Rust 字符串（如 `receiver_name: "自己".to_string()`）绝不会被
+/// 误抓成语法保留字。
 fn grammar_terminals() -> HashSet<String> {
     let src = include_str!("../src/parser/grammar.lalrpop");
+    let bytes = src.as_bytes();
+    let n = bytes.len();
     let mut out = HashSet::new();
-    for line in src.lines() {
-        let mut code = line.split("//").next().unwrap_or("");
-        if let Some(i) = code.find("=>") {
-            code = &code[..i];
-        }
-        if code.contains("id ==") || code.contains("error:") {
+    let mut i = 0;
+    let mut in_action = false;
+    let mut action_depth = 0i32;
+
+    while i < n {
+        // 跳过行注释
+        if i + 1 < n && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+            while i < n && bytes[i] != b'\n' {
+                i += 1;
+            }
             continue;
         }
-        for (i, seg) in code.split('"').enumerate() {
-            if i % 2 == 1
-                && !seg.is_empty()
-                && seg.chars().all(|c| ('\u{4e00}'..='\u{9fff}').contains(&c))
-            {
-                out.insert(seg.to_string());
+        // 跳过块注释
+        if i + 1 < n && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < n && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(n);
+            continue;
+        }
+        // 跳过原始字符串 r#"..."# / r"..."（正则终结符或动作内 raw string）
+        if bytes[i] == b'r' && i + 1 < n && (bytes[i + 1] == b'"' || bytes[i + 1] == b'#') {
+            let mut j = i + 1;
+            let mut hashes = 0usize;
+            while j < n && bytes[j] == b'#' {
+                hashes += 1;
+                j += 1;
+            }
+            if j < n && bytes[j] == b'"' {
+                j += 1;
+                while j < n {
+                    if bytes[j] == b'"' {
+                        let mut k = j + 1;
+                        let mut matched = 0usize;
+                        while matched < hashes && k < n && bytes[k] == b'#' {
+                            matched += 1;
+                            k += 1;
+                        }
+                        if matched == hashes {
+                            j = k;
+                            break;
+                        }
+                    }
+                    j += 1;
+                }
+                i = j;
+                continue;
             }
         }
+        // 字符串字面量
+        if bytes[i] == b'"' {
+            let start = i + 1;
+            let mut j = start;
+            while j < n {
+                if bytes[j] == b'\\' {
+                    j += 2;
+                    continue;
+                }
+                if bytes[j] == b'"' {
+                    break;
+                }
+                j += 1;
+            }
+            if !in_action && j <= n {
+                let seg = &src[start..j];
+                if !seg.is_empty() && seg.chars().all(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)) {
+                    out.insert(seg.to_string());
+                }
+            }
+            i = (j + 1).min(n);
+            continue;
+        }
+        // 字符字面量（防止 '"' / '{' / ',' 扰乱动作深度）
+        if bytes[i] == b'\'' {
+            let mut j = i + 1;
+            if j < n && bytes[j] == b'\\' {
+                j += 2;
+            } else if j < n {
+                j += src[j..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
+            }
+            if j < n && bytes[j] == b'\'' {
+                i = j + 1;
+                continue;
+            }
+        }
+        if !in_action {
+            if i + 1 < n && bytes[i] == b'=' && bytes[i + 1] == b'>' {
+                in_action = true;
+                action_depth = 0;
+                i += 2;
+                if i < n && bytes[i] == b'?' {
+                    i += 1;
+                }
+                continue;
+            }
+        } else {
+            match bytes[i] {
+                b'{' | b'(' | b'[' => action_depth += 1,
+                b'}' | b')' | b']' => {
+                    if action_depth == 0 {
+                        in_action = false;
+                    } else {
+                        action_depth -= 1;
+                    }
+                }
+                b',' | b';' if action_depth == 0 => {
+                    in_action = false;
+                }
+                _ => {}
+            }
+        }
+        i += 1;
     }
     out
 }

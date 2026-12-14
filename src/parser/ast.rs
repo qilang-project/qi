@@ -195,16 +195,6 @@ pub struct Parameter {
     pub span: Span,
 }
 
-/// Parameter with variadic support
-#[derive(Debug, Clone)]
-pub struct ParameterWithVariadic {
-    pub name: String,
-    pub type_annotation: Option<TypeNode>,
-    pub default_value: Option<Box<AstNode>>,
-    pub is_variadic: bool,
-    pub span: Span,
-}
-
 /// If statement
 #[derive(Debug, Clone)]
 pub struct IfStatement {
@@ -1269,5 +1259,47 @@ pub fn generic_dict_create_expr(
         }))
     } else {
         Err("只有 字典<键类型, 值类型> 支持该构造语法")
+    }
+}
+
+/// 普通赋值左值校验：`a = b` / `s.f = b` / `a[i] = b`；非法左值返回语法错而非 panic。
+pub fn make_assign_expr(
+    left: AstNode,
+    right: AstNode,
+    span: Span,
+) -> Result<AstNode, &'static str> {
+    match &left {
+        AstNode::标识符表达式(_) | AstNode::字段访问表达式(_) | AstNode::数组访问表达式(_) => {
+            Ok(AstNode::赋值表达式(AssignmentExpression {
+                target: Box::new(left),
+                value: Box::new(right),
+                span,
+            }))
+        }
+        _ => Err("无效的赋值目标：只能给变量、字段或下标赋值"),
+    }
+}
+
+/// 复合赋值脱糖：`a += b` → `a = a + b`；非法左值返回语法错而非 panic。
+pub fn make_compound_assign_expr(
+    left: AstNode,
+    operator: BinaryOperator,
+    right: AstNode,
+    span: Span,
+) -> Result<AstNode, &'static str> {
+    match &left {
+        AstNode::标识符表达式(_) | AstNode::字段访问表达式(_) | AstNode::数组访问表达式(_) => {
+            Ok(AstNode::赋值表达式(AssignmentExpression {
+                target: Box::new(left.clone()),
+                value: Box::new(AstNode::二元操作表达式(BinaryExpression {
+                    left: Box::new(left),
+                    operator,
+                    right: Box::new(right),
+                    span,
+                })),
+                span,
+            }))
+        }
+        _ => Err("无效的赋值目标：只能给变量、字段或下标赋值"),
     }
 }

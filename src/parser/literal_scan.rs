@@ -127,6 +127,82 @@ pub fn char_literal_end<T: Copy + Into<u32>>(s: &[T], start: usize) -> usize {
     start + 1
 }
 
+/// 中文弯双引号串 `“...”` 的闭引号下标（`start` 指向 `“`）；未闭合返回 `None`。
+/// 支持 `\` 转义与 `${...}` / `$｛...｝` 插值洞（洞里可嵌套引号和括号）。
+pub fn cn_quoted_string_close(chars: &[char], start: usize) -> Option<usize> {
+    let n = chars.len();
+    let mut i = start + 1;
+    while i < n {
+        match chars[i] {
+            '\\' => i += 2,
+            '”' => return Some(i),
+            '$' if i + 1 < n && matches!(chars[i + 1], '{' | '｛') => {
+                i = cn_hole_end(chars, i + 2);
+            }
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+/// 同 `cn_quoted_string_close`，返回闭引号 `”` **之后**的下标。
+pub fn cn_quoted_string_end(chars: &[char], start: usize) -> usize {
+    cn_quoted_string_close(chars, start).map_or(chars.len(), |k| k + 1)
+}
+
+/// 中文/全角花括号插值洞的闭合下标（`start` 指向 `{` / `｛` 之后），返回配对 `}` / `｝` 下标。
+pub fn cn_hole_close(chars: &[char], start: usize) -> Option<usize> {
+    let n = chars.len();
+    let mut depth = 1usize;
+    let mut i = start;
+    while i < n {
+        match chars[i] {
+            '\\' => i += 2,
+            '"' => i = quoted_string_end(chars, i),
+            '“' => i = cn_quoted_string_end(chars, i),
+            '`' => i = raw_string_end(chars, i),
+            '\'' => i = char_literal_end(chars, i),
+            '‘' => i = cn_char_literal_end(chars, i),
+            '{' | '｛' | '【' => {
+                depth += 1;
+                i += 1;
+            }
+            '}' | '｝' | '】' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+/// 同 `cn_hole_close`，返回闭合花括号之后下标。
+pub fn cn_hole_end(chars: &[char], start: usize) -> usize {
+    cn_hole_close(chars, start).map_or(chars.len(), |k| k + 1)
+}
+
+/// 中文弯单引号字符字面量 `‘A’` / `‘\n’` 的结尾（返回 `’` 之后下标）。
+pub fn cn_char_literal_end(chars: &[char], start: usize) -> usize {
+    let n = chars.len();
+    let mut i = start + 1;
+    let limit = (start + 5).min(n);
+    while i < limit {
+        if chars[i] == '\\' {
+            i += 2;
+            continue;
+        }
+        if chars[i] == '’' {
+            return i + 1;
+        }
+        i += 1;
+    }
+    start + 1
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

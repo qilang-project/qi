@@ -112,7 +112,9 @@ impl Default for Formatter {
 struct DepthState {
     /// 块注释嵌套深度（Qi 的 `/* */` 支持嵌套）
     comment: usize,
-    /// 花括号（`{}` / `【】`）深度，决定缩进级别
+    /// 反引号多行原始字符串内部
+    in_raw_string: bool,
+    /// 花括号（`{}` / `【】` / `｛｝`）深度，决定缩进级别
     brace: usize,
     /// 圆括号/方括号（`()` / `（）` / `[]`）深度，用于续行缩进
     paren: usize,
@@ -129,8 +131,8 @@ fn leading_closers(trimmed: &str) -> LeadingClosers {
     let mut parens = 0;
     for c in trimmed.chars() {
         match c {
-            '}' | '】' => braces += 1,
-            ')' | '）' | ']' => parens += 1,
+            '}' | '】' | '｝' => braces += 1,
+            ')' | '）' | ']' | '］' | '」' => parens += 1,
             c if c.is_whitespace() => continue,
             _ => break,
         }
@@ -147,6 +149,14 @@ fn scan_line(line: &str, depth: &mut DepthState) {
     let mut i = 0;
 
     while i < n {
+        // 反引号原始字符串内部：原样跳过直到下一个 `` ` ``
+        if depth.in_raw_string {
+            if chars[i] == '`' {
+                depth.in_raw_string = false;
+            }
+            i += 1;
+            continue;
+        }
         // 块注释内部：只找 `*/` 与嵌套的 `/*`
         if depth.comment > 0 {
             if chars[i] == '*' && i + 1 < n && chars[i + 1] == '/' {
@@ -179,6 +189,14 @@ fn scan_line(line: &str, depth: &mut DepthState) {
                 i = crate::parser::quoted_string_end(&chars, i);
                 continue;
             }
+            '“' => {
+                i = crate::parser::cn_quoted_string_end(&chars, i);
+                continue;
+            }
+            '‘' => {
+                i = crate::parser::cn_char_literal_end(&chars, i);
+                continue;
+            }
 
             // 字符字面量：'x' 或 '\x'；不匹配该模式时按普通字符处理
             '\'' => {
@@ -191,10 +209,13 @@ fn scan_line(line: &str, depth: &mut DepthState) {
                     continue;
                 }
             }
-            '{' | '【' => depth.brace += 1,
-            '}' | '】' => depth.brace = depth.brace.saturating_sub(1),
-            '(' | '（' | '[' => depth.paren += 1,
-            ')' | '）' | ']' => depth.paren = depth.paren.saturating_sub(1),
+            '`' => {
+                depth.in_raw_string = true;
+            }
+            '{' | '【' | '｛' => depth.brace += 1,
+            '}' | '】' | '｝' => depth.brace = depth.brace.saturating_sub(1),
+            '(' | '（' | '[' | '［' | '「' => depth.paren += 1,
+            ')' | '）' | ']' | '］' | '」' => depth.paren = depth.paren.saturating_sub(1),
             _ => {}
         }
         i += 1;

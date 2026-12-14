@@ -5,7 +5,8 @@ pub mod error;
 mod html;
 mod literal_scan;
 pub use literal_scan::{
-    char_literal_end, interpolation_hole_close, interpolation_hole_end, quoted_string_close,
+    char_literal_end, cn_char_literal_end, cn_hole_close, cn_hole_end, cn_quoted_string_close,
+    cn_quoted_string_end, interpolation_hole_close, interpolation_hole_end, quoted_string_close,
     quoted_string_end, raw_string_end,
 };
 pub mod reserved;
@@ -587,6 +588,26 @@ impl Parser {
                     i = end;
                     continue;
                 }
+                if ch == '“' {
+                    // 中文弯双引号字符串：整串原样复制，避免串内的 `//` 或 `/*` 被当注释吃掉
+                    let slice_chars: Vec<char> = s[i..].chars().collect();
+                    let end_chars = cn_quoted_string_end(&slice_chars, 0);
+                    let byte_len: usize =
+                        slice_chars[..end_chars].iter().map(|c| c.len_utf8()).sum();
+                    out.push_str(&s[i..i + byte_len]);
+                    i += byte_len;
+                    continue;
+                }
+                if ch == '‘' {
+                    // 中文弯单引号字符字面量：整段原样复制
+                    let slice_chars: Vec<char> = s[i..].chars().collect();
+                    let end_chars = cn_char_literal_end(&slice_chars, 0);
+                    let byte_len: usize =
+                        slice_chars[..end_chars].iter().map(|c| c.len_utf8()).sum();
+                    out.push_str(&s[i..i + byte_len]);
+                    i += byte_len;
+                    continue;
+                }
                 if ch == '\'' {
                     in_char = true;
                     escape = false;
@@ -610,43 +631,344 @@ impl Parser {
 
         let cleaned = strip_comments(source);
 
-        // Normalize Chinese fullwidth colon （：U+FF1A) to ASCII colon outside string literals,
-        // so users can write `：` anywhere `:` is accepted in the grammar.
-        // 【保字节偏移】`：` 是 3 字节，替换为 `:` + 2 空格（同 3 字节）；
-        // 连写 `：：`（6 字节）替换为 `::` + 4 空格，保住 `::` 的相邻性。
-        fn normalize_colons(s: &str) -> String {
+        // 全中文输入法标点归一化（注释与普通字符串正文之外）：
+        // 支持在不切换英文键盘的情况下完整编写 Qi 代码。
+        //
+        // 【保字节偏移】单字符中文标点均为 3 字节 UTF-8，统一替换为「1 字节 ASCII + 2 空格」
+        // （开引号为「2 空格 + 引号」，避免把空格塞进字面量内容里）；复合运算符优先整组替换，
+        // 避免把 `：=`、`！=`、`《=`、`》=`、`=》`、`《-`、`《《`、`》》`、`。。` 拆散。
+        //
+        // 映射表（仅代码区，绝不动普通字符串正文、反引号原始串与注释）：
+        //   ：→:   ；→;   ，→,   （→(   ）→)   ！→!   。→.   《→<   》→>
+        //   【/｛→{   】/｝→}   ［/「→[   ］/」→]
+        //   “...”→"..."（支持 模板“...” / `${...}` / `$｛...｝`）   ‘...’→'...'
+        fn normalize_chinese_punctuation(s: &str) -> String {
             let chars: Vec<char> = s.chars().collect();
             let n = chars.len();
             let mut out = String::with_capacity(s.len());
             let mut i = 0;
+
+            /// 改写格式串（`f"..."` / `模板"..."` / `模板“...”`）内部：`{...}` / `｛...｝` 洞里按代码递归归一化，
+            /// 洞外纯文本原样保留（若源串为中文弯引号，正文里未转义的 ASCII `"` 自动补 `\"`）。
+            fn write_format_body(out: &mut String, content: &[char], from_cn_quotes: bool) {
+                let mut k = 0;
+                let m = content.len();
+                while k < m {
+                    let c = content[k];
+                    if c == '\\' {
+                        out.push(c);
+                        if k + 1 < m {
+                            out.push(content[k + 1]);
+                            k += 2;
+                        } else {
+                            k += 1;
+                        }
+                        continue;
+                    }
+                    if c == '{' || c == '｛' {
+                        if let Some(close) = cn_hole_close(content, k + 1) {
+                            let hole_src: String = content[k + 1..close].iter().collect();
+                            out.push('{');
+                            out.push_str(&normalize_chinese_punctuation(&hole_src));
+                            out.push('}');
+                            k = close + 1;
+                            continue;
+                        }
+                    }
+                    if from_cn_quotes && c == '"' {
+                        out.push_str("\\\"");
+                    } else {
+                        out.push(c);
+                    }
+                    k += 1;
+                }
+            }
+
+            /// 改写普通字符串（`"..."` / `“...”`）内部：仅 `${...}` / `$｛...｝` 洞内按代码递归归一化，
+            /// 其余正文逐字符保留（若源串为中文弯引号，正文里未转义的 ASCII `"` 自动补 `\"`）。
+            fn write_plain_string_body(out: &mut String, content: &[char], from_cn_quotes: bool) {
+                let mut k = 0;
+                let m = content.len();
+                while k < m {
+                    let c = content[k];
+                    if c == '\\' {
+                        out.push(c);
+                        if k + 1 < m {
+                            out.push(content[k + 1]);
+                            k += 2;
+                        } else {
+                            k += 1;
+                        }
+                        continue;
+                    }
+                    if c == '$' && k + 1 < m && matches!(content[k + 1], '{' | '｛') {
+                        if let Some(close) = cn_hole_close(content, k + 2) {
+                            let hole_src: String = content[k + 2..close].iter().collect();
+                            out.push_str("${");
+                            out.push_str(&normalize_chinese_punctuation(&hole_src));
+                            out.push('}');
+                            k = close + 1;
+                            continue;
+                        }
+                    }
+                    if from_cn_quotes && c == '"' {
+                        out.push_str("\\\"");
+                    } else {
+                        out.push(c);
+                    }
+                    k += 1;
+                }
+            }
+
             while i < n {
                 let ch = chars[i];
+                let next = chars.get(i + 1).copied();
+
+                // 1. 格式字符串：`模板"..."` / `模版"..."` / `模板“...”` / `模版“...”`
+                if ch == '模'
+                    && i + 2 < n
+                    && (chars[i + 1] == '板' || chars[i + 1] == '版')
+                    && (chars[i + 2] == '"' || chars[i + 2] == '“')
+                {
+                    let is_cn = chars[i + 2] == '“';
+                    let close = if is_cn {
+                        cn_quoted_string_close(&chars, i + 2)
+                    } else {
+                        quoted_string_close(&chars, i + 2)
+                    };
+                    let content_end = close.unwrap_or(n);
+                    // `模板"`(7B)→`     f"`(7B)，`模板“`(9B)→`       f"`(9B)
+                    if is_cn {
+                        out.push_str("       f\"");
+                    } else {
+                        out.push_str("     f\"");
+                    }
+                    write_format_body(&mut out, &chars[i + 3..content_end], is_cn);
+                    if close.is_some() {
+                        if is_cn {
+                            out.push_str("\"  ");
+                        } else {
+                            out.push('"');
+                        }
+                        i = content_end + 1;
+                    } else {
+                        i = n;
+                    }
+                    continue;
+                }
+
+                // 2. 格式字符串：`f"..."` / `f“...”`（前面不能紧贴标识符字符，免误伤 `if"..."` 等）
+                if ch == 'f'
+                    && matches!(next, Some('"' | '“'))
+                    && (i == 0
+                        || !(chars[i - 1].is_alphanumeric()
+                            || chars[i - 1] == '_'
+                            || ('\u{4e00}'..='\u{9fff}').contains(&chars[i - 1])))
+                {
+                    let is_cn = next == Some('“');
+                    let close = if is_cn {
+                        cn_quoted_string_close(&chars, i + 1)
+                    } else {
+                        quoted_string_close(&chars, i + 1)
+                    };
+                    let content_end = close.unwrap_or(n);
+                    if is_cn {
+                        out.push_str("  f\"");
+                    } else {
+                        out.push_str("f\"");
+                    }
+                    write_format_body(&mut out, &chars[i + 2..content_end], is_cn);
+                    if close.is_some() {
+                        if is_cn {
+                            out.push_str("\"  ");
+                        } else {
+                            out.push('"');
+                        }
+                        i = content_end + 1;
+                    } else {
+                        i = n;
+                    }
+                    continue;
+                }
+
+                // 3. 普通 ASCII 双引号串：正文原样，只递归归一化 `${...}` / `$｛...｝` 洞内代码
                 if ch == '"' {
-                    // 串（含插值洞里的串）整段原样放行 —— 洞里字面量的「：」也不许动
-                    let end = quoted_string_end(&chars, i);
-                    out.extend(&chars[i..end]);
-                    i = end;
-                } else if ch == '`' {
-                    // 反引号原始字符串同样原样放行：内嵌的中文文案里出现「：」不该被改写
+                    let close = quoted_string_close(&chars, i);
+                    let content_end = close.unwrap_or(n);
+                    let content = &chars[i + 1..content_end];
+                    // 快路径：无 `$` 时整段原样复制，零开销
+                    if !content.contains(&'$') {
+                        let end = close.map_or(n, |k| k + 1);
+                        out.extend(&chars[i..end]);
+                        i = end;
+                    } else {
+                        out.push('"');
+                        write_plain_string_body(&mut out, content, false);
+                        if close.is_some() {
+                            out.push('"');
+                            i = content_end + 1;
+                        } else {
+                            i = n;
+                        }
+                    }
+                    continue;
+                }
+
+                // 4. 中文弯双引号串：`“...”` → `  "..."  `
+                if ch == '“' {
+                    let close = cn_quoted_string_close(&chars, i);
+                    let content_end = close.unwrap_or(n);
+                    out.push_str("  \"");
+                    write_plain_string_body(&mut out, &chars[i + 1..content_end], true);
+                    if close.is_some() {
+                        out.push_str("\"  ");
+                        i = content_end + 1;
+                    } else {
+                        i = n;
+                    }
+                    continue;
+                }
+
+                // 5. 反引号原始字符串：整段原样放行
+                if ch == '`' {
                     let end = raw_string_end(&chars, i);
                     out.extend(&chars[i..end]);
                     i = end;
-                } else if ch == '：' {
-                    if i + 1 < n && chars[i + 1] == '：' {
+                    continue;
+                }
+
+                // 6. ASCII 字符字面量：整段原样放行
+                if ch == '\'' {
+                    let end = char_literal_end(&chars, i);
+                    out.extend(&chars[i..end]);
+                    i = end;
+                    continue;
+                }
+
+                // 7. 中文弯单引号字符字面量：`‘A’` → `  'A'  `
+                if ch == '‘' {
+                    let end = cn_char_literal_end(&chars, i);
+                    if end > i + 1 && chars[end - 1] == '’' {
+                        out.push_str("  '");
+                        out.extend(&chars[i + 1..end - 1]);
+                        out.push_str("'  ");
+                        i = end;
+                        continue;
+                    }
+                }
+
+                // 8. 复合运算符优先整组替换（保相邻性与字节偏移）
+                if ch == '。' && next == Some('。') && chars.get(i + 2) == Some(&'。') {
+                    out.push_str("...      ");
+                    i += 3;
+                    continue;
+                }
+                match (ch, next) {
+                    ('。', Some('。')) => {
+                        out.push_str("..    ");
+                        i += 2;
+                        continue;
+                    }
+                    ('：', Some('：')) => {
                         out.push_str("::    ");
                         i += 2;
-                    } else {
-                        out.push_str(":  ");
-                        i += 1;
+                        continue;
                     }
-                } else {
-                    out.push(ch);
-                    i += 1;
+                    ('：', Some(':')) | (':', Some('：')) => {
+                        out.push_str("::  ");
+                        i += 2;
+                        continue;
+                    }
+                    ('：', Some('=')) => {
+                        out.push_str(":=  ");
+                        i += 2;
+                        continue;
+                    }
+                    ('！', Some('=')) => {
+                        out.push_str("!=  ");
+                        i += 2;
+                        continue;
+                    }
+                    ('《', Some('=')) => {
+                        out.push_str("<=  ");
+                        i += 2;
+                        continue;
+                    }
+                    ('》', Some('=')) => {
+                        out.push_str(">=  ");
+                        i += 2;
+                        continue;
+                    }
+                    ('=', Some('》')) => {
+                        out.push_str("=>  ");
+                        i += 2;
+                        continue;
+                    }
+                    ('《', Some('-')) => {
+                        out.push_str("<-  ");
+                        i += 2;
+                        continue;
+                    }
+                    ('-', Some('》')) => {
+                        out.push_str("->  ");
+                        i += 2;
+                        continue;
+                    }
+                    ('《', Some('《')) => {
+                        out.push_str("<<    ");
+                        i += 2;
+                        continue;
+                    }
+                    ('《', Some('<')) | ('<', Some('《')) => {
+                        out.push_str("<<  ");
+                        i += 2;
+                        continue;
+                    }
+                    ('》', Some('》')) => {
+                        out.push_str(">>    ");
+                        i += 2;
+                        continue;
+                    }
+                    ('》', Some('>')) | ('>', Some('》')) => {
+                        out.push_str(">>  ");
+                        i += 2;
+                        continue;
+                    }
+                    _ => {}
                 }
+
+                // 9. 单字符中文标点归一化（3 字节 → 1 字节 ASCII + 2 空格）
+                match ch {
+                    '：' => out.push_str(":  "),
+                    '；' => out.push_str(";  "),
+                    '，' => out.push_str(",  "),
+                    '（' => out.push_str("(  "),
+                    '）' => out.push_str(")  "),
+                    '！' => out.push_str("!  "),
+                    '《' => out.push_str("<  "),
+                    '》' => out.push_str(">  "),
+                    '【' | '｛' => out.push_str("{  "),
+                    '】' | '｝' => out.push_str("}  "),
+                    '［' | '「' => out.push_str("[  "),
+                    '］' | '」' => out.push_str("]  "),
+                    '。' => {
+                        // 数字间小数点 `3。14` 不插空格，其余（成员/模块访问 `对象。字段`）保 3 字节
+                        let between_digits = i > 0
+                            && chars[i - 1].is_ascii_digit()
+                            && next.map_or(false, |c| c.is_ascii_digit());
+                        if between_digits {
+                            out.push('.');
+                        } else {
+                            out.push_str(".  ");
+                        }
+                    }
+                    _ => out.push(ch),
+                }
+                i += 1;
             }
             out
         }
-        let cleaned = normalize_colons(&cleaned);
+        let cleaned = normalize_chinese_punctuation(&cleaned);
 
         // 中文插值前缀归一化：字符串外的 模板"/模版" → f"。
         // 自定义 lexer 路径（run/compile）在 token text 里已做过同样归一化；

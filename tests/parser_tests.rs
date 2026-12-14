@@ -462,8 +462,8 @@ fn test_parse_parenthesized_for_loop() {
 fn test_parse_export_statement() {
     let source = r#"
     包 Web;
-    导出 响应::响应404;
-    导出 路由表::创建路由表;
+    导出 函数 加(甲: 整数, 乙: 整数): 整数 { 返回 甲 + 乙; }
+    导出 "qi_mul" 函数 乘(甲: 整数, 乙: 整数): 整数 { 返回 甲 * 乙; }
     "#;
 
     let parser = Parser::new();
@@ -471,11 +471,180 @@ fn test_parse_export_statement() {
 
     assert!(
         result.is_ok(),
-        "export statements should parse: {:?}",
+        "FFI export functions should parse: {:?}",
         result.err()
     );
     let program = result.unwrap();
     assert_eq!(program.statements.len(), 2);
+
+    // 已移除的空操作语法 `导出 模块::名字;` / `导出 名字;` 必须被拒绝
+    assert!(parser.parse_source("包 Web; 导出 响应::响应404;").is_err());
+    assert!(parser.parse_source("包 Web; 导出 响应404;").is_err());
+}
+
+#[test]
+fn test_chinese_block_braces_supported_everywhere() {
+    let parser = Parser::new();
+    // 全中文输入法免切换键盘：全套中文标点（【】/｛｝/「」/［］/（）/《》/：“”/‘’/。/，/；/！）全语法支持
+    let src = r#"
+    包 主程序；
+
+    导入 标准库。字符串；
+
+    结构体 学生 【
+        姓名：字符串，
+        分数：数组《整数》，
+    】
+
+    函数 （自身 学生） 总分（）：整数 【
+        变量 和：整数 = 0；
+        对于 分 在 自身。分数 【
+            和 += 分；
+        】
+        返回 和；
+    】
+
+    函数 入口（）【
+        变量 网址 = “https://qilang.org/演示”；
+        变量 字符甲 = ‘A’；
+        变量 班 = 新建 字典《字符串，数组《整数》》【
+            “一班” =》 「90，95，100」，
+        】；
+        变量 小明 = 新建 学生 【
+            姓名：“小明”，
+            分数：班「“一班”」，
+        】；
+        变量 评价 = 匹配 小明。总分（）【
+            总 如果 总 》= 280 =》 “优秀”，
+            总 如果 总 ！= 0 且 非 （总 《 180）=》 “及格”，
+            其他 =》 “加油”，
+        】；
+        变量 提示 = “【保留字面量】，含！《》”；
+        变量 原弯 = "英文串里的“中文弯引号”不改动";
+        变量 串 = 模板“｛小明。姓名｝（｛评价｝）：总分=｛小明。总分（）｝”；
+        变量 插 = “网址=$｛网址｝”；
+        变量 移 = 16 》》 2；
+        对于 序 在 0。。3 【
+            打印行（串）；
+        】
+    】
+    "#;
+    let ast = parser
+        .parse_source(src)
+        .expect("全中文输入法免切换键盘写法应全部解析通过");
+    let dump = format!("{ast:?}");
+    assert!(
+        dump.contains("https://qilang.org/演示"),
+        "中文引号内 // 不得当注释"
+    );
+    assert!(
+        dump.contains("【保留字面量】，含！《》"),
+        "中文引号内标点不得被改写"
+    );
+    assert!(
+        dump.contains("英文串里的“中文弯引号”不改动"),
+        "英文串里的中文弯引号不得被改写"
+    );
+}
+
+#[test]
+fn test_removed_zombie_syntax_rejected() {
+    let parser = Parser::new();
+    // 已移除：`|x| { ... }` 竖线闭包
+    assert!(parser
+        .parse_source("函数 入口() { 变量 f = |x: 整数| { 返回 x; }; }")
+        .is_err());
+    assert!(parser
+        .parse_source("函数 入口() { 变量 f = || { 返回 1; }; }")
+        .is_err());
+}
+
+#[test]
+fn test_self_and_length_as_normal_identifiers() {
+    let source = r#"
+    函数 自己(长度: 整数): 整数 {
+        变量 自己: 整数 = 长度 + 1;
+        返回 自己;
+    }
+    结构体 盒 { 值: 整数 }
+    函数 (自己 盒) 读(): 整数 {
+        返回 自己.值;
+    }
+    "#;
+    let parser = Parser::new();
+    let result = parser.parse_source(source);
+    assert!(
+        result.is_ok(),
+        "自己 和 长度 应可作为普通标识符: {:?}",
+        result.err()
+    );
+}
+
+#[test]
+fn test_invalid_assignment_target_is_parse_error_not_panic() {
+    let parser = Parser::new();
+    for bad in [
+        "函数 入口() { 1 + 2 = 3; }",
+        "函数 入口() { f() = 1; }",
+        "函数 入口() { 1 += 2; }",
+        "函数 入口() { f() -= 1; }",
+        "函数 入口() { (a + b) *= 2; }",
+    ] {
+        let res = parser.parse_source(bad);
+        assert!(res.is_err(), "非法赋值左值应返回语法错: {bad}");
+    }
+}
+
+#[test]
+fn test_nested_generics_without_space_before_gt_gt() {
+    let source = r#"
+    函数 入口() {
+        变量 d1: 字典<字符串, 数组<整数>> = 新建 字典<字符串, 数组<整数>>();
+        变量 d2: 字典<字符串, 数组<整数>> = 新建 字典<字符串, 数组<整数>> {
+            "a" => [1, 2],
+        };
+        变量 d3: 字典<字符串, 数组<整数>> = 新建 字典<字符串, 数组<整数>> {};
+        变量 a = 数组<数组<整数>>();
+        变量 a2 = 新建 数组<数组<整数>>();
+        变量 a3 = 新建 数组<整数>(4);
+        变量 c = 通道<数组<整数>>();
+        变量 c2 = 新建 通道<数组<整数>>();
+        变量 c3 = 新建 通道<字典<字符串, 整数>>(8);
+        变量 s3: 盒装<字典<字符串, 数组<整数>>>;
+        变量 s4: 甲<乙<丙<丁<整数>>>>;
+        变量 f: 盒装<函数(整数): 数组<整数>>;
+        变量 b = 新建 盒装<对<整数>> { 值: 新建 对<整数> { 左: 1, 右: 2 } };
+        变量 m = 最大::<盒装<整数>>(b, b);
+        变量 shift: 整数 = 16 >> 2;
+    }
+    "#;
+    let parser = Parser::new();
+    let result = parser.parse_source(source);
+    assert!(
+        result.is_ok(),
+        "嵌套泛型免敲空格（含 >> / >>> / >>>>）与右移运算应全部解析通过: {:?}",
+        result.err()
+    );
+}
+
+#[test]
+fn test_logical_ops_unified_to_qie_huo_fei_and_symbols() {
+    let parser = Parser::new();
+    // 且/或/非 + &&/||/! 全部合法，且 `与` 释放为普通标识符
+    let ok_src = r#"
+    函数 入口() {
+        变量 与: 布尔 = 真;
+        变量 x: 布尔 = (与 且 真) 或 (非 假 && !假) || 真;
+    }
+    "#;
+    assert!(
+        parser.parse_source(ok_src).is_ok(),
+        "且/或/非 + 符号应全部通过，且 `与` 可当变量名"
+    );
+    // 已移除的 `与` 逻辑与运算符不再作为二元运算符解析
+    assert!(parser
+        .parse_source("函数 入口() { 变量 x = 真 与 假; }")
+        .is_err());
 }
 
 #[test]
