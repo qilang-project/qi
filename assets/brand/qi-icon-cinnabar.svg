@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="Qi 奇语">
+  <rect width="128" height="128" rx="28" fill="#d6442f"/>
+  <rect x="1.5" y="1.5" width="125" height="125" rx="26.5" fill="none" stroke="#f4efe6" stroke-opacity="0.22" stroke-width="3"/>
+  <g fill="#f4efe6" transform="translate(12, 12) scale(0.8125)">
+    <path d="M 35 18 L 57 18 L 57 34 L 44 34 C 34.5 47 34.5 81 44 94 L 57 94 L 57 110 L 35 110 C 13 85 13 43 35 18 Z"/>
+    <path d="M 87 18 L 65 18 L 65 34 L 78 34 C 87.5 47 87.5 81 78 94 L 65 94 L 65 110 L 87 110 C 109 85 109 43 87 18 Z"/>
+    <path d="M 52 70 L 74 70 L 114 110 L 92 110 Z"/>
+  </g>
+</svg>

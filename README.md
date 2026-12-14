@@ -1,8 +1,22 @@
-# 奇语（Qi）
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/qi-lockup-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="assets/brand/qi-lockup-light.svg">
+    <img src="assets/brand/qi-lockup-light.svg" alt="Qi 奇语" height="64">
+  </picture>
+</p>
 
-一门全中文关键字的编译型编程语言。你用中文写代码，它通过 LLVM 23 直接编译成本地可执行文件——不依赖虚拟机，也不用装解释器，编译完就能直接跑。
+<p align="center">
+  <strong>一门全中文关键字的编译型编程语言，基于 LLVM 23 直接编译成本地可执行文件。</strong>
+</p>
 
-[官网 qilang.org](https://qilang.org/) · [国内镜像](https://qilang.superleo.cn/) · [语言文档](https://qilang.org/docs/) · [下载最新版本](https://github.com/qilang-project/qi/releases/latest)
+<p align="center">
+  <a href="https://qilang.org/">官网 qilang.org</a> ·
+  <a href="https://play.qilang.org/">在线体验</a> ·
+  <a href="https://qilang.superleo.cn/">国内镜像</a> ·
+  <a href="https://qilang.org/docs/">语言文档</a> ·
+  <a href="https://github.com/qilang-project/qi/releases/latest">下载最新版本</a>
+</p>
 
 ## 安装
 
@@ -84,6 +98,16 @@ qi check 你好.qi            # 只检查语法
 | [qi-lang](https://github.com/qilang-project/qi-lang) | 给 Claude Code / Codex 等 AI 助手用的奇语编程技能 |
 
 更多示例见 [示例/](示例/) 目录，更多子项目见 [qilang-project 主页](https://github.com/qilang-project)。
+
+## 品牌与吉祥物
+
+奇语的品牌标识将中文代码块括号 `【】` 与字母 `Q` 融合为一，吉祥物为小麒麟 **小奇（Xiao Qi）**。完整矢量 Logo、图标与设定表见 [assets/brand/](assets/brand/)。
+
+<p align="center">
+  <img src="assets/brand/xiao-qi.jpg" alt="奇语吉祥物：小奇" width="220">
+  &nbsp;&nbsp;&nbsp;
+  <img src="assets/brand/xiao-qi-sheet.jpg" alt="小奇三视图与贴纸设定表" width="420">
+</p>
 
 ## 从源码构建
 
