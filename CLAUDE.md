@@ -6,6 +6,11 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Qi is a programming language compiler with 100% Chinese keywords. It compiles Qi source code to LLVM IR and then to native executables. The project is written in Rust and includes a custom async runtime with M:N coroutine scheduling.
 
+### Language Naming Convention (Rust vs. Qi)
+
+- **Rust implementation**: Use **English** for all new Rust filenames, modules, types, functions, variables, tests, and comments. Progressively refactor legacy Chinese Rust filenames, identifiers, and comments to English when touching or cleaning up existing files.
+- **Qi language surface**: Keep keywords, standard library module/function APIs, `.qi` source/tests, and user-facing compiler/runtime diagnostics in **Chinese**.
+
 ## Common Development Commands
 
 ### Building and Testing

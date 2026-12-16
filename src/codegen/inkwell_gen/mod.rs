@@ -26,8 +26,7 @@
 mod char_display;
 mod emit;
 mod format_string;
-#[path = "json糖.rs"]
-mod json糖;
+mod json_sugar;
 mod parallel_emit;
 mod runtime_checks;
 mod select;
