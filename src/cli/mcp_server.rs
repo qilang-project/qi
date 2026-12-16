@@ -595,8 +595,7 @@ fn tool_keywords() -> Result<Value, String> {
         "reserved_words": RESERVED_WORDS,
         "contextual_words": CONTEXTUAL_WORDS,
         "syntax_highlights": {
-            "blocks": "Both `{ ... }` and full-width Chinese `【 ... 】` are valid code block braces.",
-            "punctuation": "Full-width Chinese punctuation `（）【】；，。：＝＋－＊／！＜＞＆｜＠` works everywhere outside string literals.",
+            "punctuation": "Default canonical style uses ASCII punctuation (`{ } ( ) ; , : =`). Full-width Chinese punctuation (`【】（）；，。：＝＋－＊／！＜＞＆｜＠`) is supported as an optional IME convenience.",
             "struct_literal": "Always use `新建 类型名 { 字段: 值 }`.",
             "collections": "`数组<T>()` / `[a, b]` (supports `数组<函数(A): B>`), `新建 字典<K, V>()` (supports `字典<字符串, 函数(A): B>`).",
             "json_sugar": "`JSON编码(值) -> 字符串` and `JSON解码::<T>(文本) -> T` (structs, nested structs, arrays, enums, `选项<T>`, scalars).",

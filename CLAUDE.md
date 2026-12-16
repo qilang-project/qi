@@ -9,7 +9,8 @@ Qi is a programming language compiler with 100% Chinese keywords. It compiles Qi
 ### Language Naming Convention (Rust vs. Qi)
 
 - **Rust implementation**: Use **English** for all new Rust filenames, modules, types, functions, variables, tests, and comments. Progressively refactor legacy Chinese Rust filenames, identifiers, and comments to English when touching or cleaning up existing files.
-- **Qi language surface**: Keep keywords, standard library module/function APIs, `.qi` source/tests, and user-facing compiler/runtime diagnostics in **Chinese**.
+- **Qi language surface**: Keep keywords, standard library module/function APIs, `.qi` source/tests, and user-facing compiler/runtime diagnostics in **Chinese**. Default punctuation is **ASCII (`{ } ( ) ; , : =`)**; full-width Chinese punctuation (`【】（）；，。：＝＠`) is an optional convenience for Chinese IME typing.
+- **Keep Skills & MCP in sync**: Whenever language syntax, compiler builtins, or stdlib APIs change, update `qi-lang/skills/` and `src/cli/mcp_server.rs` in the same cycle.
 
 ## Common Development Commands
 
