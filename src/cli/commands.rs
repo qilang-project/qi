@@ -412,6 +412,10 @@ pub enum Commands {
         #[arg(long = "clang参数", alias = "clang-arg")]
         clang_arg: Vec<String>,
     },
+
+    /// 启动面向 AI 编码助手的 MCP 服务器（stdio JSON-RPC 2.0）| Run stdio MCP server for AI coding assistants
+    #[command(visible_aliases = &["助手"])]
+    Mcp,
 }
 
 /// `qi 包` 下面的四个动作。中文是主名，英文做 alias —— 与 qi 一贯的
@@ -582,6 +586,7 @@ impl Cli {
                 include,
                 clang_arg,
             ),
+            Some(Commands::Mcp) => crate::cli::mcp_server::run_stdio(),
             None => {
                 // Default compilation behavior when no subcommand is provided
                 if self.source_files.is_empty() {
