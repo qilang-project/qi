@@ -78,22 +78,33 @@ impl<'ctx> 后端<'ctx> {
         let kv_coerced = self.协调到类型(kv, kt, k_ty)?;
         let k_i64 = self.值打包为i64(kv_coerced, k_ty)?;
 
+        let use_rc_key = self.弧开() && k_ty == Qi类型::字符串;
         let result = if v_ty == Qi类型::字符串 {
+            let fname = if use_rc_key {
+                "qi_dict_get_str_rc_str"
+            } else {
+                "qi_dict_get_str"
+            };
             let f = self
                 .module
-                .get_function("qi_dict_get_str")
-                .ok_or_else(|| "运行时函数未声明: qi_dict_get_str".to_string())?;
+                .get_function(fname)
+                .ok_or_else(|| format!("运行时函数未声明: {}", fname))?;
             self.builder
                 .build_call(f, &[dict_ptr.into(), k_i64.into()], "dget.s")
                 .map_err(|e| e.to_string())?
                 .try_as_basic_value()
                 .basic()
-                .ok_or_else(|| "qi_dict_get_str 未返回".to_string())?
+                .ok_or_else(|| format!("{} 未返回", fname))?
         } else {
+            let fname = if use_rc_key {
+                "qi_dict_get_rc_str"
+            } else {
+                "qi_dict_get"
+            };
             let f = self
                 .module
-                .get_function("qi_dict_get")
-                .ok_or_else(|| "运行时函数未声明: qi_dict_get".to_string())?;
+                .get_function(fname)
+                .ok_or_else(|| format!("运行时函数未声明: {}", fname))?;
             let zero = self.ctx.i64_type().const_zero();
             let raw = self
                 .builder
@@ -101,7 +112,7 @@ impl<'ctx> 后端<'ctx> {
                 .map_err(|e| e.to_string())?
                 .try_as_basic_value()
                 .basic()
-                .ok_or_else(|| "qi_dict_get 未返回".to_string())?
+                .ok_or_else(|| format!("{} 未返回", fname))?
                 .into_int_value();
             self.i64解包为值(raw, v_ty)?
         };
@@ -150,10 +161,15 @@ impl<'ctx> 后端<'ctx> {
         let vv_coerced = self.协调到类型(vv, vt, v_ty)?;
         let v_i64 = self.值打包为i64(vv_coerced, v_ty)?;
 
+        let set_fn = if self.弧开() && k_ty == Qi类型::字符串 {
+            "qi_dict_set_rc_str"
+        } else {
+            "qi_dict_set"
+        };
         let f = self
             .module
-            .get_function("qi_dict_set")
-            .ok_or_else(|| "运行时函数未声明: qi_dict_set".to_string())?;
+            .get_function(set_fn)
+            .ok_or_else(|| format!("运行时函数未声明: {}", set_fn))?;
         self.builder
             .build_call(f, &[dict_ptr.into(), k_i64.into(), v_i64.into()], "")
             .map_err(|e| e.to_string())?;
@@ -363,10 +379,15 @@ impl<'ctx> 后端<'ctx> {
 
                 // hit：读字典中的值；若是 RC 类型，retain(+1) 使返回约定统一为 OWNED
                 self.builder.position_at_end(hit_bb);
+                let get_fn = if self.弧开() && k_ty == Qi类型::字符串 {
+                    "qi_dict_get_rc_str"
+                } else {
+                    "qi_dict_get"
+                };
                 let f_get = self
                     .module
-                    .get_function("qi_dict_get")
-                    .ok_or_else(|| "运行时函数未声明: qi_dict_get".to_string())?;
+                    .get_function(get_fn)
+                    .ok_or_else(|| format!("运行时函数未声明: {}", get_fn))?;
                 let raw_hit = self
                     .builder
                     .build_call(

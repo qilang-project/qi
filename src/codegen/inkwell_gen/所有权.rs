@@ -21,7 +21,9 @@ use super::导入::注册表类型转qi;
 use super::类型::{Qi类型, 元素类型};
 use super::类型检查::推断表达式类型;
 use crate::parser::ast::{AstNode, BinaryOperator};
-use inkwell::values::{BasicValueEnum, FunctionValue, PointerValue};
+use inkwell::module::Linkage;
+use inkwell::values::{BasicValue, BasicValueEnum, FunctionValue, PointerValue};
+use inkwell::{AtomicOrdering, AtomicRMWBinOp, IntPredicate};
 
 /// 该 Qi 类型的值是否受 RC 管理（字符串 / 结构体本体 / 数组本体 / 闭包 fat obj）。
 /// 未来 句柄本轮不管（保持泄漏；其 Pointer payload 由 await take / future_free 归还）。
@@ -90,20 +92,261 @@ impl<'ctx> 后端<'ctx> {
         }
     }
 
-    /// 对指针值发 qi_string_retain（ARC 关 / 非指针值 → 不动作）。
+    /// 合成或复用内联友好的字符串 retain 辅助函数 `qi.arc.str_retain(ptr)`：
+    /// null / immortal 字面量零 FFI 直接返回；普通 RC 串原地 monotonic atomicrmw +1；
+    /// 非 STR magic（跨 magic 对象/闭包/字典/外部指针）走冷路径 `qi_string_retain`。
+    fn 弧字符串retain辅助(&mut self) -> FunctionValue<'ctx> {
+        const NAME: &str = "qi.arc.str_retain";
+        if let Some(f) = self.module.get_function(NAME) {
+            return f;
+        }
+        let ptrt = self.ctx.ptr_type(inkwell::AddressSpace::default());
+        let i64t = self.ctx.i64_type();
+        let i8t = self.ctx.i8_type();
+        let f = self.module.add_function(
+            NAME,
+            self.ctx.void_type().fn_type(&[ptrt.into()], false),
+            Some(Linkage::Internal),
+        );
+        let saved_bb = self.builder.get_insert_block();
+        let saved_loc = self.调试_暂离();
+
+        let entry = self.ctx.append_basic_block(f, "entry");
+        let check_bb = self.ctx.append_basic_block(f, "check");
+        let rc_bb = self.ctx.append_basic_block(f, "rc");
+        let inc_bb = self.ctx.append_basic_block(f, "inc");
+        let slow_bb = self.ctx.append_basic_block(f, "slow");
+        let ret_bb = self.ctx.append_basic_block(f, "ret");
+
+        let p = f.get_nth_param(0).unwrap().into_pointer_value();
+        self.builder.position_at_end(entry);
+        let is_null = self.builder.build_is_null(p, "isnull").unwrap();
+        let _ = self
+            .builder
+            .build_conditional_branch(is_null, ret_bb, check_bb);
+
+        self.builder.position_at_end(check_bb);
+        let magic_ptr = unsafe {
+            self.builder
+                .build_gep(i8t, p, &[i64t.const_int((-24i64) as u64, true)], "mp")
+                .unwrap()
+        };
+        let magic = self
+            .builder
+            .build_load(i64t, magic_ptr, "magic")
+            .unwrap()
+            .into_int_value();
+        let is_str = self
+            .builder
+            .build_int_compare(
+                IntPredicate::EQ,
+                magic,
+                i64t.const_int(0x5149_5352_4331_0001u64, false),
+                "isstr",
+            )
+            .unwrap();
+        let _ = self
+            .builder
+            .build_conditional_branch(is_str, rc_bb, slow_bb);
+
+        self.builder.position_at_end(rc_bb);
+        let rc_ptr = unsafe {
+            self.builder
+                .build_gep(i8t, p, &[i64t.const_int((-16i64) as u64, true)], "rcp")
+                .unwrap()
+        };
+        let rc_val = self.builder.build_load(i64t, rc_ptr, "rc").unwrap();
+        if let Some(inst) = rc_val.as_instruction_value() {
+            let _ = inst.set_alignment(8);
+            let _ = inst.set_atomic_ordering(AtomicOrdering::Monotonic);
+        }
+        let is_imm = self
+            .builder
+            .build_int_compare(
+                IntPredicate::SGE,
+                rc_val.into_int_value(),
+                i64t.const_int(1u64 << 61, false),
+                "isimm",
+            )
+            .unwrap();
+        let _ = self
+            .builder
+            .build_conditional_branch(is_imm, ret_bb, inc_bb);
+
+        self.builder.position_at_end(inc_bb);
+        let _ = self.builder.build_atomicrmw(
+            AtomicRMWBinOp::Add,
+            rc_ptr,
+            i64t.const_int(1, false),
+            AtomicOrdering::Monotonic,
+        );
+        let _ = self.builder.build_unconditional_branch(ret_bb);
+
+        self.builder.position_at_end(slow_bb);
+        let slow = self.弧函数("qi_string_retain");
+        let call = self.builder.build_call(slow, &[p.into()], "").unwrap();
+        call.set_tail_call(true);
+        let _ = self.builder.build_unconditional_branch(ret_bb);
+
+        self.builder.position_at_end(ret_bb);
+        let _ = self.builder.build_return(None);
+
+        if let Some(b) = saved_bb {
+            self.builder.position_at_end(b);
+        }
+        self.调试_归位(saved_loc);
+        f
+    }
+
+    /// 合成或复用内联友好的字符串 release 辅助函数 `qi.arc.str_free(ptr)`：
+    /// - null / immortal 字面量零 FFI 直接返回；
+    /// - 唯一持有者（Acquire 读到 rc == 1）跳过原子 RMW，直调 `qi_string_free_unique` 归还本地池；
+    /// - 共享持有者（rc > 1）原地 `atomicrmw sub acq_rel`，仅归零时调 `qi_string_free_unique`；
+    /// - 非 STR magic 走冷路径 `qi_string_free`。
+    fn 弧字符串free辅助(&mut self) -> FunctionValue<'ctx> {
+        const NAME: &str = "qi.arc.str_free";
+        if let Some(f) = self.module.get_function(NAME) {
+            return f;
+        }
+        let ptrt = self.ctx.ptr_type(inkwell::AddressSpace::default());
+        let i64t = self.ctx.i64_type();
+        let i8t = self.ctx.i8_type();
+        let f = self.module.add_function(
+            NAME,
+            self.ctx.void_type().fn_type(&[ptrt.into()], false),
+            Some(Linkage::Internal),
+        );
+        let saved_bb = self.builder.get_insert_block();
+        let saved_loc = self.调试_暂离();
+
+        let entry = self.ctx.append_basic_block(f, "entry");
+        let check_bb = self.ctx.append_basic_block(f, "check");
+        let rc_bb = self.ctx.append_basic_block(f, "rc");
+        let non_imm_bb = self.ctx.append_basic_block(f, "nonimm");
+        let dec_bb = self.ctx.append_basic_block(f, "dec");
+        let free_bb = self.ctx.append_basic_block(f, "free");
+        let slow_bb = self.ctx.append_basic_block(f, "slow");
+        let ret_bb = self.ctx.append_basic_block(f, "ret");
+
+        let p = f.get_nth_param(0).unwrap().into_pointer_value();
+        self.builder.position_at_end(entry);
+        let is_null = self.builder.build_is_null(p, "isnull").unwrap();
+        let _ = self
+            .builder
+            .build_conditional_branch(is_null, ret_bb, check_bb);
+
+        self.builder.position_at_end(check_bb);
+        let magic_ptr = unsafe {
+            self.builder
+                .build_gep(i8t, p, &[i64t.const_int((-24i64) as u64, true)], "mp")
+                .unwrap()
+        };
+        let magic = self
+            .builder
+            .build_load(i64t, magic_ptr, "magic")
+            .unwrap()
+            .into_int_value();
+        let is_str = self
+            .builder
+            .build_int_compare(
+                IntPredicate::EQ,
+                magic,
+                i64t.const_int(0x5149_5352_4331_0001u64, false),
+                "isstr",
+            )
+            .unwrap();
+        let _ = self
+            .builder
+            .build_conditional_branch(is_str, rc_bb, slow_bb);
+
+        self.builder.position_at_end(rc_bb);
+        let rc_ptr = unsafe {
+            self.builder
+                .build_gep(i8t, p, &[i64t.const_int((-16i64) as u64, true)], "rcp")
+                .unwrap()
+        };
+        let rc_val = self.builder.build_load(i64t, rc_ptr, "rc").unwrap();
+        if let Some(inst) = rc_val.as_instruction_value() {
+            let _ = inst.set_alignment(8);
+            let _ = inst.set_atomic_ordering(AtomicOrdering::Acquire);
+        }
+        let rc_i = rc_val.into_int_value();
+        let is_imm = self
+            .builder
+            .build_int_compare(
+                IntPredicate::SGE,
+                rc_i,
+                i64t.const_int(1u64 << 61, false),
+                "isimm",
+            )
+            .unwrap();
+        let _ = self
+            .builder
+            .build_conditional_branch(is_imm, ret_bb, non_imm_bb);
+
+        self.builder.position_at_end(non_imm_bb);
+        let is_unique = self
+            .builder
+            .build_int_compare(IntPredicate::EQ, rc_i, i64t.const_int(1, false), "uniq")
+            .unwrap();
+        let _ = self
+            .builder
+            .build_conditional_branch(is_unique, free_bb, dec_bb);
+
+        self.builder.position_at_end(dec_bb);
+        let old = self
+            .builder
+            .build_atomicrmw(
+                AtomicRMWBinOp::Sub,
+                rc_ptr,
+                i64t.const_int(1, false),
+                AtomicOrdering::AcquireRelease,
+            )
+            .unwrap();
+        let was_last = self
+            .builder
+            .build_int_compare(IntPredicate::EQ, old, i64t.const_int(1, false), "last")
+            .unwrap();
+        let _ = self
+            .builder
+            .build_conditional_branch(was_last, free_bb, ret_bb);
+
+        self.builder.position_at_end(free_bb);
+        let uniq_free = self.弧函数("qi_string_free_unique");
+        let call = self.builder.build_call(uniq_free, &[p.into()], "").unwrap();
+        call.set_tail_call(true);
+        let _ = self.builder.build_unconditional_branch(ret_bb);
+
+        self.builder.position_at_end(slow_bb);
+        let slow = self.弧函数("qi_string_free");
+        let call = self.builder.build_call(slow, &[p.into()], "").unwrap();
+        call.set_tail_call(true);
+        let _ = self.builder.build_unconditional_branch(ret_bb);
+
+        self.builder.position_at_end(ret_bb);
+        let _ = self.builder.build_return(None);
+
+        if let Some(b) = saved_bb {
+            self.builder.position_at_end(b);
+        }
+        self.调试_归位(saved_loc);
+        f
+    }
+
+    /// 对指针值发字符串 retain（ARC 关 / 非指针值 → 不动作）。
     pub(super) fn 弧retain(&mut self, v: BasicValueEnum<'ctx>) {
         if self.弧 && v.is_pointer_value() {
-            let f = self.弧函数("qi_string_retain");
+            let f = self.弧字符串retain辅助();
             let _ = self
                 .builder
                 .build_call(f, &[v.into_pointer_value().into()], "");
         }
     }
 
-    /// 对指针值发 qi_string_free（ARC 关 / 非指针值 → 不动作）。
+    /// 对指针值发字符串 release（ARC 关 / 非指针值 → 不动作）。
     pub(super) fn 弧release(&mut self, v: BasicValueEnum<'ctx>) {
         if self.弧 && v.is_pointer_value() {
-            let f = self.弧函数("qi_string_free");
+            let f = self.弧字符串free辅助();
             let _ = self
                 .builder
                 .build_call(f, &[v.into_pointer_value().into()], "");

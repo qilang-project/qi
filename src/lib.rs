@@ -694,7 +694,8 @@ impl QiCompiler {
         // 复用跨平台链接：mac frameworks / linux / windows / zig 交叉，链 libqi_runtime.a。
         let t = std::time::Instant::now();
         let gui = crate::runtime_archive::uses_gui(&programs);
-        self.link_objects(&objects, &exe, &extern_libs, gui)?;
+        let macos_tls = crate::runtime_archive::uses_macos_tls_frameworks(&programs);
+        self.link_objects(&objects, &exe, &extern_libs, gui, macos_tls)?;
         let t = crate::phase_timer::mark("链接", t);
         if let Some((c, k)) = &cache {
             c.store(k, &exe, &objects, &codegen_warnings);
@@ -801,6 +802,7 @@ impl QiCompiler {
         executable_path: &PathBuf,
         extern_libs: &[crate::链接::链接项],
         gui: bool,
+        macos_tls: bool,
     ) -> Result<(), CompilerError> {
         // -L 搜索路径（CLI --库路径 优先，QI_LIBRARY_PATH 追加），两条链接路径共用。
         let 搜索路径 = self.库搜索路径()?;
@@ -817,6 +819,7 @@ impl QiCompiler {
             command.arg(&lib_path);
             // Rust std 引用 _Unwind_* 解卷符号 → zig 自带的 libunwind 提供。
             command
+                .arg("-Wl,--gc-sections")
                 .arg("-lunwind")
                 .arg("-lpthread")
                 .arg("-lm")
@@ -839,118 +842,104 @@ impl QiCompiler {
         // 链接无 LLVM 的 qi-runtime 归档（libqi_runtime.a）。
         let lib_path = self.find_host_runtime_library(gui)?;
 
-        let mut command = std::process::Command::new("clang");
-        // macOS 的调试信息不进可执行文件，只留一张 debug map（N_OSO 条目）指回
-        // .o —— 而 ld64 会把 .o 的**修改时间**写进那条记录。同一份源码重编两次，
-        // 时间戳不同 → 可执行文件字节不同 → LC_UUID 也跟着变，「编译 5 次产物
-        // 一致」的确定性回归当场变红。ZERO_AR_DATE 让链接器把时间戳写 0
-        // （lldb 见 0 就跳过 .o 新旧校验，断点照常）。
-        command.env("ZERO_AR_DATE", "1");
-        apply_sdkroot(&mut command);
-        command.arg("-o").arg(executable_path);
+        let build_link_cmd =
+            |with_macos_tls: bool| -> Result<std::process::Command, CompilerError> {
+                let mut command = std::process::Command::new("clang");
+                // macOS 的调试信息不进可执行文件，只留一张 debug map（N_OSO 条目）指回
+                // .o —— 而 ld64 会把 .o 的**修改时间**写进那条记录。同一份源码重编两次，
+                // 时间戳不同 → 可执行文件字节不同 → LC_UUID 也跟着变，「编译 5 次产物
+                // 一致」的确定性回归当场变红。ZERO_AR_DATE 让链接器把时间戳写 0
+                // （lldb 见 0 就跳过 .o 新旧校验，断点照常）。
+                command.env("ZERO_AR_DATE", "1");
+                apply_sdkroot(&mut command);
+                command.arg("-o").arg(executable_path);
 
-        // Add all object files
-        for obj in object_files {
-            command.arg(obj);
-        }
+                // Add all object files
+                for obj in object_files {
+                    command.arg(obj);
+                }
 
-        // Link runtime library
-        command.arg(&lib_path);
+                // Link runtime library
+                command.arg(&lib_path);
 
-        // Add threading libraries (platform-specific)
-        if cfg!(windows) {
-            // MSVC 的 C 运行时有**静态**(libcmt + libucrt)和**动态**(msvcrt + ucrt
-            // 导入库)两套，混用必炸。rustc 的 msvc 目标默认动态 CRT，所以
-            // qi_runtime.lib 里的 C 代码（sqlite3 / aws-lc）引用的是 __imp_malloc
-            // 这类 dllimport 桩；而 clang 驱动**无条件**往链接行上写
-            // `-defaultlib:libcmt`（静态）—— 两边打架，link.exe 报 LNK4098
-            // 「defaultlib 'MSVCRT' conflicts」，然后 23 个 __imp_* 全解析不了
-            // （LNK2019 → LNK1120）。结果是 Windows 上**一个 .qi 都编不出来**。
-            // Windows 包发了十几版没人报，是因为 CI 的 Windows job 只 cargo build
-            // 加库单测，从没真编过一个程序。
-            //
-            // 注意别写成 `-fms-runtime-lib=dll` —— 那个只影响**编译**（决定
-            // 目标文件里写哪条 /DEFAULTLIB 指令），我们这里只做链接，它是空操作。
-            // 必须直接改链接行：踢掉 libcmt，显式要动态那套。
-            command
-                .arg("-Wl,/nodefaultlib:libcmt")
-                .arg("-Wl,/defaultlib:msvcrt")
-                .arg("-Wl,/defaultlib:ucrt");
-            // 确定性：PE 头里有 TimeDateStamp，link.exe 默认写当前时间，
-            // 同一份源码两次编译字节就不同（codegen 回归有「编译 5 次产物一致」
-            // 这一条）。/Brepro 让链接器改写内容哈希，等价于 mac 上的 ZERO_AR_DATE。
-            command.arg("-Wl,/Brepro");
-            // On Windows, link with essential Windows API libraries
-            command.args(&[
-                "-lkernel32", // Core Windows API functions
-                "-luser32",   // User interface functions
-                "-ladvapi32", // Advanced Windows API
-                "-lntdll",    // NT native API
-                "-luserenv",  // User environment functions (including GetUserProfileDirectoryW)
-                "-lws2_32",   // Windows Sockets API
-                "-lshell32",  // Shell functions (SHGetKnownFolderPath)
-                "-lole32",    // COM functions (CoTaskMemFree)
-                "-lsecur32",  // Security API (GetUserNameExW used by whoami)
-            ]);
-        } else {
-            // On Unix-like systems, use pthread and math library
-            command.arg("-lpthread");
-            command.arg("-lm"); // Link math library (required for pow, sin, cos, etc.)
+                // Add threading libraries (platform-specific)
+                if cfg!(windows) {
+                    command
+                        .arg("-Wl,/nodefaultlib:libcmt")
+                        .arg("-Wl,/defaultlib:msvcrt")
+                        .arg("-Wl,/defaultlib:ucrt");
+                    command.arg("-Wl,/Brepro");
+                    command.arg("-Wl,/OPT:REF");
+                    command.args(&[
+                        "-lkernel32", // Core Windows API functions
+                        "-luser32",   // User interface functions
+                        "-ladvapi32", // Advanced Windows API
+                        "-lntdll",    // NT native API
+                        "-luserenv", // User environment functions (including GetUserProfileDirectoryW)
+                        "-lws2_32",  // Windows Sockets API
+                        "-lshell32", // Shell functions (SHGetKnownFolderPath)
+                        "-lole32",   // COM functions (CoTaskMemFree)
+                        "-lsecur32", // Security API (GetUserNameExW used by whoami)
+                    ]);
+                } else {
+                    // On Unix-like systems, use pthread and math library
+                    command.arg("-lpthread");
+                    command.arg("-lm"); // Link math library (required for pow, sin, cos, etc.)
 
-            // Linux：libqi_runtime.a 已含 rustls(纯 Rust TLS) + bundled sqlite，
-            // 无需 -lssl/-lcrypto/-lsqlite3（与 zig 交叉路径一致）。
-            #[cfg(target_os = "linux")]
+                    // Linux：libqi_runtime.a 已含 rustls(纯 Rust TLS) + bundled sqlite，
+                    // 无需 -lssl/-lcrypto/-lsqlite3（与 zig 交叉路径一致）。
+                    #[cfg(target_os = "linux")]
+                    {
+                        command.arg("-Wl,--gc-sections");
+                        command.arg("-ldl");
+                    }
+
+                    // macOS：裁剪未引用的运行时符号与未使用的动态库；仅在真正使用
+                    // 网络/TLS/GUI 时按需链接对应 framework，避免纯 CLI/计算程序被
+                    // AppKit/Security 拖高 30MB 体积与 ~6MB RSS。
+                    #[cfg(target_os = "macos")]
+                    {
+                        command.arg("-Wl,-dead_strip");
+                        command.arg("-Wl,-dead_strip_dylibs");
+                        if with_macos_tls || gui {
+                            crate::runtime_archive::push_macos_tls_frameworks(&mut command);
+                        }
+                    }
+                }
+                if gui {
+                    crate::runtime_archive::push_gui_system_libs(&mut command);
+                }
+
+                // 外部块声明的链接目标。放在系统库之后，确保符号可被解析。
+                // -L 搜索路径也在这里发（ld 对 -L 的位置不敏感，但排在 -l 前面更符合直觉）。
+                crate::链接::追加链接参数(
+                    &mut command,
+                    &搜索路径,
+                    extern_libs,
+                    self.目标是mac(),
+                    self.目标是windows(),
+                )
+                .map_err(CompilerError::Codegen)?;
+                Ok(command)
+            };
+
+        let mut command = build_link_cmd(macos_tls)?;
+        let mut output = command.output().map_err(CompilerError::Io)?;
+
+        // macOS 兜底：若程序经由第三方包或隐式路径触发了 reqwest/rustls 平台校验符号，
+        // 首次未带 TLS 框架链接报 Undefined symbols 时自动补挂 3 个框架重试一次。
+        #[cfg(target_os = "macos")]
+        if !output.status.success() && !macos_tls && !gui {
+            let stderr_first = String::from_utf8_lossy(&output.stderr);
+            if stderr_first.contains("Undefined symbols")
+                && (stderr_first.contains("_CF")
+                    || stderr_first.contains("_Sec")
+                    || stderr_first.contains("_SC"))
             {
-                command.arg("-ldl");
-            }
-
-            // On macOS, add frameworks required by reqwest and GUI
-            // Force rebuild 2025-11-15
-            #[cfg(target_os = "macos")]
-            {
-                command
-                    .arg("-framework")
-                    .arg("AudioUnit")
-                    .arg("-framework")
-                    .arg("AudioToolbox")
-                    .arg("-framework")
-                    .arg("CoreAudio")
-                    .arg("-framework")
-                    .arg("Security")
-                    .arg("-framework")
-                    .arg("CoreFoundation")
-                    .arg("-framework")
-                    .arg("SystemConfiguration")
-                    .arg("-framework")
-                    .arg("Cocoa")
-                    .arg("-framework")
-                    .arg("QuartzCore")
-                    .arg("-framework")
-                    .arg("Carbon")
-                    .arg("-framework")
-                    .arg("CoreGraphics")
-                    .arg("-framework")
-                    .arg("CoreVideo")
-                    .arg("-framework")
-                    .arg("AppKit");
+                command = build_link_cmd(true)?;
+                output = command.output().map_err(CompilerError::Io)?;
             }
         }
-        if gui {
-            crate::runtime_archive::push_gui_system_libs(&mut command);
-        }
-
-        // 外部块声明的链接目标。放在系统库之后，确保符号可被解析。
-        // -L 搜索路径也在这里发（ld 对 -L 的位置不敏感，但排在 -l 前面更符合直觉）。
-        crate::链接::追加链接参数(
-            &mut command,
-            &搜索路径,
-            extern_libs,
-            self.目标是mac(),
-            self.目标是windows(),
-        )
-        .map_err(CompilerError::Codegen)?;
-
-        let output = command.output().map_err(CompilerError::Io)?;
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);

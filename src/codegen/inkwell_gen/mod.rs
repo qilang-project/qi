@@ -266,6 +266,10 @@ struct 后端<'ctx> {
     /// 声明返回 字符 的函数名 / 返回别的类型的函数名（同名两边都有 → 不当字符）。
     char_returning_fns: std::collections::HashSet<String>,
     non_char_returning_fns: std::collections::HashSet<String>,
+    /// 数组长度槽与元素槽的 TBAA 节点（惰性构造）：让 LLVM 证明元素读写不会改写
+    /// 长度头槽 0，从而把热循环里的长度加载外提，同时对 `添加/弹出` 写长度头保持安全。
+    tbaa_arr_len: Option<(u32, inkwell::values::MetadataValue<'ctx>)>,
+    tbaa_arr_elem: Option<(u32, inkwell::values::MetadataValue<'ctx>)>,
 }
 
 impl<'ctx> 后端<'ctx> {
@@ -329,6 +333,53 @@ impl<'ctx> 后端<'ctx> {
             char_slots: std::collections::HashSet::new(),
             char_returning_fns: std::collections::HashSet::new(),
             non_char_returning_fns: std::collections::HashSet::new(),
+            tbaa_arr_len: None,
+            tbaa_arr_elem: None,
+        }
+    }
+
+    /// 惰性构造数组长度/元素 TBAA 标签对：两节点同挂在 `"Qi TBAA"` 根下互为兄弟，
+    /// 彼此不别名；其它未打标签的指令保守与一切别名（包括 `qi_array_prepare_mut`）。
+    fn 确保数组tbaa(&mut self) {
+        if self.tbaa_arr_len.is_some() {
+            return;
+        }
+        let kind = self.ctx.get_kind_id("tbaa");
+        let i64_zero = self.ctx.i64_type().const_zero();
+        let root = self
+            .ctx
+            .metadata_node(&[self.ctx.metadata_string("Qi TBAA").into()]);
+        let len_ty = self.ctx.metadata_node(&[
+            self.ctx.metadata_string("qi.arr.len").into(),
+            root.into(),
+            i64_zero.into(),
+        ]);
+        let elem_ty = self.ctx.metadata_node(&[
+            self.ctx.metadata_string("qi.arr.elem").into(),
+            root.into(),
+            i64_zero.into(),
+        ]);
+        let len_tag = self
+            .ctx
+            .metadata_node(&[len_ty.into(), len_ty.into(), i64_zero.into()]);
+        let elem_tag = self
+            .ctx
+            .metadata_node(&[elem_ty.into(), elem_ty.into(), i64_zero.into()]);
+        self.tbaa_arr_len = Some((kind, len_tag));
+        self.tbaa_arr_elem = Some((kind, elem_tag));
+    }
+
+    pub(super) fn 标记数组长度tbaa(&mut self, inst: inkwell::values::InstructionValue<'ctx>) {
+        self.确保数组tbaa();
+        if let Some((kind, tag)) = self.tbaa_arr_len {
+            let _ = inst.set_metadata(tag, kind);
+        }
+    }
+
+    pub(super) fn 标记数组元素tbaa(&mut self, inst: inkwell::values::InstructionValue<'ctx>) {
+        self.确保数组tbaa();
+        if let Some((kind, tag)) = self.tbaa_arr_elem {
+            let _ = inst.set_metadata(tag, kind);
         }
     }
 
@@ -464,6 +515,8 @@ impl<'ctx> 后端<'ctx> {
         // 仅对 codegen 结构上确定「新建且不逃逸」的临时值发，绝不对字面量/变量发。
         let 释放串 = self.ctx.void_type().fn_type(&[ptrt.into()], false);
         self.module.add_function("qi_string_free", 释放串, None);
+        self.module
+            .add_function("qi_string_free_unique", 释放串, None);
         // 增引用（QI_ARC 插桩用；null/immortal/非 RC 指针皆 no-op）
         let 保留串 = self.ctx.void_type().fn_type(&[ptrt.into()], false);
         self.module.add_function("qi_string_retain", 保留串, None);
@@ -646,12 +699,29 @@ impl<'ctx> 后端<'ctx> {
             None,
         );
         self.module.add_function(
+            "qi_dict_set_rc_str",
+            self.ctx
+                .void_type()
+                .fn_type(&[ptrt.into(), i64t.into(), i64t.into()], false),
+            None,
+        );
+        self.module.add_function(
             "qi_dict_get",
             i64t.fn_type(&[ptrt.into(), i64t.into(), i64t.into()], false),
             None,
         );
         self.module.add_function(
+            "qi_dict_get_rc_str",
+            i64t.fn_type(&[ptrt.into(), i64t.into(), i64t.into()], false),
+            None,
+        );
+        self.module.add_function(
             "qi_dict_get_str",
+            ptrt.fn_type(&[ptrt.into(), i64t.into()], false),
+            None,
+        );
+        self.module.add_function(
+            "qi_dict_get_str_rc_str",
             ptrt.fn_type(&[ptrt.into(), i64t.into()], false),
             None,
         );
@@ -886,11 +956,28 @@ fn 建目标机(
     };
     let tm_opt = llvm_opt_level(opt);
     let t = Target::from_triple(&triple).map_err(|e| e.to_string())?;
+    // 原生编译默认启用宿主 CPU 与指令集特性（FMA/NEON/AVX2 等）；交叉编译、
+    // 显式设 QI_CPU_GENERIC=1 或指定 QI_CPU=<名称> 时按指定目标生成。
+    let (cpu, features) = if let Ok(explicit) = std::env::var("QI_CPU") {
+        let feat = std::env::var("QI_CPU_FEATURES").unwrap_or_default();
+        (explicit, feat)
+    } else if 宿主即目标 && std::env::var_os("QI_CPU_GENERIC").is_none() {
+        (
+            TargetMachine::get_host_cpu_name()
+                .to_string_lossy()
+                .into_owned(),
+            TargetMachine::get_host_cpu_features()
+                .to_string_lossy()
+                .into_owned(),
+        )
+    } else {
+        ("generic".to_string(), String::new())
+    };
     let tm = t
         .create_target_machine(
             &triple,
-            "generic",
-            "",
+            &cpu,
+            &features,
             tm_opt,
             RelocMode::PIC,
             CodeModel::Default,

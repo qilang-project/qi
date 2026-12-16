@@ -3529,6 +3529,74 @@ impl<'ctx> 后端<'ctx> {
         callee: &str,
         arguments: &[AstNode],
     ) -> Result<Option<(BasicValueEnum<'ctx>, Qi类型)>, String> {
+        // 标量数值转换直接降成 LLVM 指令，避免热循环里的 FFI 调用并解锁向量化：
+        // - 整数转浮点数 → sitofp i64 to double（布尔先 zext 到 i64，与旧运行期一致）
+        // - 浮点数转整数 → llvm.fptosi.sat.i64.f64（与 Rust `f64 as i64` 饱和截断同语义）
+        if matches!(callee, "整数转浮点数" | "int_to_float") && arguments.len() == 1 {
+            let (v, _t) = self
+                .生成表达式(&arguments[0])?
+                .ok_or_else(|| "内建实参无值".to_string())?;
+            let f64t = self.ctx.f64_type();
+            let res = match v {
+                BasicValueEnum::FloatValue(fv) => fv.into(),
+                BasicValueEnum::IntValue(iv) => {
+                    let i64t = self.ctx.i64_type();
+                    let iv64 = if iv.get_type().get_bit_width() < 64 {
+                        self.builder
+                            .build_int_z_extend(iv, i64t, "i2f.ext")
+                            .map_err(|e| e.to_string())?
+                    } else {
+                        iv
+                    };
+                    self.builder
+                        .build_signed_int_to_float(iv64, f64t, "i2f")
+                        .map_err(|e| e.to_string())?
+                        .into()
+                }
+                other => other,
+            };
+            return Ok(Some((res, Qi类型::浮点数)));
+        }
+        if matches!(callee, "浮点数转整数" | "float_to_int") && arguments.len() == 1 {
+            let (v, _t) = self
+                .生成表达式(&arguments[0])?
+                .ok_or_else(|| "内建实参无值".to_string())?;
+            let i64t = self.ctx.i64_type();
+            let f64t = self.ctx.f64_type();
+            let res = match v {
+                BasicValueEnum::IntValue(iv) => {
+                    if iv.get_type().get_bit_width() < 64 {
+                        self.builder
+                            .build_int_z_extend(iv, i64t, "f2i.ext")
+                            .map_err(|e| e.to_string())?
+                            .into()
+                    } else {
+                        iv.into()
+                    }
+                }
+                BasicValueEnum::FloatValue(fv) => {
+                    let sat = self
+                        .module
+                        .get_function("llvm.fptosi.sat.i64.f64")
+                        .unwrap_or_else(|| {
+                            self.module.add_function(
+                                "llvm.fptosi.sat.i64.f64",
+                                i64t.fn_type(&[f64t.into()], false),
+                                None,
+                            )
+                        });
+                    self.builder
+                        .build_call(sat, &[fv.into()], "f2i")
+                        .map_err(|e| e.to_string())?
+                        .try_as_basic_value()
+                        .basic()
+                        .ok_or_else(|| "llvm.fptosi.sat.i64.f64 未返回值".to_string())?
+                }
+                other => other,
+            };
+            return Ok(Some((res, Qi类型::整数)));
+        }
+
         let (rtname, ret) = match callee {
             "整数转字符串" | "int_to_string" => ("qi_runtime_int_to_string", Qi类型::字符串),
             "浮点数转字符串" | "float_to_string" => {

@@ -518,6 +518,119 @@ impl<'ctx> 后端<'ctx> {
             args.push(cv);
         }
 
+        // 热路径内联：ARC 开启时，Qi 字符串在 ptr-24 处有 QI_STR_MAGIC、ptr-8 处有精确
+        // 字节长度。`字符串::字节长度(s)` 直接 O(1) 读 header，免跨 FFI 调 strlen + UTF-8 重验；
+        // null 返回 0，非 RC 外部 C 串回退调用 `qi_string_byte_length`。
+        if self.弧开()
+            && mf.runtime_name == "qi_string_byte_length"
+            && args.len() == 1
+            && args[0].is_pointer_value()
+        {
+            let s_ptr = args[0].into_pointer_value();
+            let i64t = self.ctx.i64_type();
+            let i8t = self.ctx.i8_type();
+            let cur_fn = self
+                .builder
+                .get_insert_block()
+                .and_then(|b| b.get_parent())
+                .ok_or_else(|| "qi_string_byte_length 内联不在函数体内".to_string())?;
+            let null_bb = self.ctx.append_basic_block(cur_fn, "slen.null");
+            let check_bb = self.ctx.append_basic_block(cur_fn, "slen.check");
+            let fast_bb = self.ctx.append_basic_block(cur_fn, "slen.fast");
+            let slow_bb = self.ctx.append_basic_block(cur_fn, "slen.slow");
+            let done_bb = self.ctx.append_basic_block(cur_fn, "slen.done");
+
+            let is_null = self
+                .builder
+                .build_is_null(s_ptr, "slen.isnull")
+                .map_err(|e| e.to_string())?;
+            self.builder
+                .build_conditional_branch(is_null, null_bb, check_bb)
+                .map_err(|e| e.to_string())?;
+
+            self.builder.position_at_end(null_bb);
+            self.builder
+                .build_unconditional_branch(done_bb)
+                .map_err(|e| e.to_string())?;
+
+            self.builder.position_at_end(check_bb);
+            let magic_ptr = unsafe {
+                self.builder
+                    .build_gep(
+                        i8t,
+                        s_ptr,
+                        &[i64t.const_int((-24i64) as u64, true)],
+                        "slen.mp",
+                    )
+                    .map_err(|e| e.to_string())?
+            };
+            let magic = self
+                .builder
+                .build_load(i64t, magic_ptr, "slen.magic")
+                .map_err(|e| e.to_string())?
+                .into_int_value();
+            let is_rc = self
+                .builder
+                .build_int_compare(
+                    inkwell::IntPredicate::EQ,
+                    magic,
+                    i64t.const_int(0x5149_5352_4331_0001u64, false),
+                    "slen.isrc",
+                )
+                .map_err(|e| e.to_string())?;
+            self.builder
+                .build_conditional_branch(is_rc, fast_bb, slow_bb)
+                .map_err(|e| e.to_string())?;
+
+            self.builder.position_at_end(fast_bb);
+            let cap_ptr = unsafe {
+                self.builder
+                    .build_gep(
+                        i8t,
+                        s_ptr,
+                        &[i64t.const_int((-8i64) as u64, true)],
+                        "slen.cp",
+                    )
+                    .map_err(|e| e.to_string())?
+            };
+            let fast_len = self
+                .builder
+                .build_load(i64t, cap_ptr, "slen.cap")
+                .map_err(|e| e.to_string())?
+                .into_int_value();
+            self.builder
+                .build_unconditional_branch(done_bb)
+                .map_err(|e| e.to_string())?;
+
+            self.builder.position_at_end(slow_bb);
+            let slow_len = self
+                .builder
+                .build_call(func, &args, "slen.call")
+                .map_err(|e| e.to_string())?
+                .try_as_basic_value()
+                .basic()
+                .ok_or_else(|| "qi_string_byte_length 未返回值".to_string())?
+                .into_int_value();
+            self.builder
+                .build_unconditional_branch(done_bb)
+                .map_err(|e| e.to_string())?;
+
+            self.builder.position_at_end(done_bb);
+            let phi = self
+                .builder
+                .build_phi(i64t, "slen")
+                .map_err(|e| e.to_string())?;
+            let zero = i64t.const_zero();
+            phi.add_incoming(&[(&zero, null_bb), (&fast_len, fast_bb), (&slow_len, slow_bb)]);
+            for v in 弧待释放 {
+                self.弧release(v);
+            }
+            for (v, t) in 弧待释放对象 {
+                self.弧release任意(v, t);
+            }
+            return Ok(Some((phi.as_basic_value(), 返回)));
+        }
+
         let cs = self
             .builder
             .build_call(func, &args, "stdcall")

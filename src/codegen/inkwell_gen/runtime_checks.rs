@@ -32,7 +32,7 @@
 use super::后端;
 use inkwell::attributes::{Attribute, AttributeLoc};
 use inkwell::module::Linkage;
-use inkwell::values::{FunctionValue, IntValue, PointerValue};
+use inkwell::values::{BasicValue, FunctionValue, IntValue, PointerValue};
 use inkwell::IntPredicate;
 
 /// 下标越界辅助函数：`void qi.rt.index_oob(i64 下标, i64 长度)`，不返回。
@@ -194,11 +194,14 @@ impl<'ctx> 后端<'ctx> {
             index
         };
         let head = self.槽指针(base, i64t.into(), 0)?;
-        let len = self
+        let len_val = self
             .builder
             .build_load(i64t, head, "arr.len")
-            .map_err(|e| e.to_string())?
-            .into_int_value();
+            .map_err(|e| e.to_string())?;
+        if let Some(inst) = len_val.as_instruction_value() {
+            self.标记数组长度tbaa(inst);
+        }
+        let len = len_val.into_int_value();
         // 无符号比较：负下标看作巨大的无符号数，一条比较同时挡住两头
         let in_bounds = self
             .builder

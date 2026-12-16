@@ -9,7 +9,7 @@ use super::后端;
 use super::类型::{Qi类型, 元素类型};
 use super::类型检查::推断表达式类型;
 use crate::parser::ast::{ArrayAccessExpression, ArrayLiteralExpression, AstNode};
-use inkwell::values::{BasicValueEnum, IntValue, PointerValue};
+use inkwell::values::{BasicValue, BasicValueEnum, IntValue, PointerValue};
 
 impl<'ctx> 后端<'ctx> {
     /// `[a, b, c]` → 堆分配（长度头 + 元素）+ 逐元素 store，返回数组指针。
@@ -49,9 +49,11 @@ impl<'ctx> 后端<'ctx> {
 
         // 头部存长度
         let head = self.槽指针(base, i64t.into(), 0)?;
-        self.builder
+        let st = self
+            .builder
             .build_store(head, i64t.const_int(n, false))
             .map_err(|e| e.to_string())?;
+        self.标记数组长度tbaa(st);
 
         let 元素llvm = self.元素llvm类型(元素);
         for (i, e) in arr.elements.iter().enumerate() {
@@ -67,9 +69,11 @@ impl<'ctx> 后端<'ctx> {
             }
             // 元素偏移 +1（跳过长度头）
             let slot = self.槽指针(base, 元素llvm, (i as u64) + 1)?;
-            self.builder
+            let est = self
+                .builder
                 .build_store(slot, v)
                 .map_err(|e| e.to_string())?;
+            self.标记数组元素tbaa(est);
         }
         Ok((base.into(), Qi类型::数组(元素)))
     }
@@ -139,20 +143,24 @@ impl<'ctx> 后端<'ctx> {
             .into_pointer_value();
 
         let head = self.槽指针(base, i64t.into(), 0)?;
-        self.builder
+        let st = self
+            .builder
             .build_store(head, n)
             .map_err(|e| e.to_string())?;
+        self.标记数组长度tbaa(st);
 
-        // 元素区清零：memset 比逐槽循环省事，且对所有元素类型都对
-        // （0 对整数是 0、对浮点是 0.0、对指针是 null）。
-        let 元素字节 = self
-            .builder
-            .build_int_mul(n, i64t.const_int(8, false), "elembytes")
-            .map_err(|e| e.to_string())?;
-        let 首元素 = self.槽指针(base, i64t.into(), 1)?;
-        self.builder
-            .build_memset(首元素, 8, self.ctx.i8_type().const_zero(), 元素字节)
-            .map_err(|e| e.to_string())?;
+        // 元素区清零：ARC 开启时 qi_obj_alloc 已经走 alloc_zeroed（OS 零页延迟映射），
+        // 再 memset 会把大数组白清零两遍并迫使全部物理页提前缺页。仅非 ARC 路径补清零。
+        if !self.弧开() {
+            let 元素字节 = self
+                .builder
+                .build_int_mul(n, i64t.const_int(8, false), "elembytes")
+                .map_err(|e| e.to_string())?;
+            let 首元素 = self.槽指针(base, i64t.into(), 1)?;
+            self.builder
+                .build_memset(首元素, 8, self.ctx.i8_type().const_zero(), 元素字节)
+                .map_err(|e| e.to_string())?;
+        }
 
         Ok((base.into(), Qi类型::数组(元素)))
     }
@@ -189,6 +197,9 @@ impl<'ctx> 后端<'ctx> {
             .builder
             .build_load(元素llvm, slot, "arrget")
             .map_err(|e| e.to_string())?;
+        if let Some(inst) = v.as_instruction_value() {
+            self.标记数组元素tbaa(inst);
+        }
         Ok((v, 元素.标量()))
     }
 
@@ -238,9 +249,11 @@ impl<'ctx> 后端<'ctx> {
             self.弧存入槽2(v, value, 元素qi);
             self.弧释放槽旧值2(slot, 元素qi)?;
         }
-        self.builder
+        let st = self
+            .builder
             .build_store(slot, v)
             .map_err(|e| e.to_string())?;
+        self.标记数组元素tbaa(st);
         Ok((v, 元素qi))
     }
 
@@ -255,6 +268,9 @@ impl<'ctx> 后端<'ctx> {
             .builder
             .build_load(i64t, head, "arrlen")
             .map_err(|e| e.to_string())?;
+        if let Some(inst) = v.as_instruction_value() {
+            self.标记数组长度tbaa(inst);
+        }
         Ok((v, Qi类型::整数))
     }
 

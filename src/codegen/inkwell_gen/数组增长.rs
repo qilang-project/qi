@@ -17,7 +17,7 @@ use super::后端;
 use super::所有权::是RC类型;
 use super::类型::Qi类型;
 use crate::parser::ast::{AstNode, LiteralExpression, LiteralValue, ThrowStatement};
-use inkwell::values::{BasicValueEnum, PointerValue};
+use inkwell::values::{BasicValue, BasicValueEnum, PointerValue};
 use inkwell::AddressSpace;
 
 impl<'ctx> 后端<'ctx> {
@@ -172,11 +172,14 @@ impl<'ctx> 后端<'ctx> {
         let arr = self.数组准备修改(槽, 1, 元素qi)?;
         let i64t = self.ctx.i64_type();
         let head = self.槽指针(arr, i64t.into(), 0)?;
-        let len = self
+        let len_val = self
             .builder
             .build_load(i64t, head, "arr.len")
-            .map_err(|e| e.to_string())?
-            .into_int_value();
+            .map_err(|e| e.to_string())?;
+        if let Some(inst) = len_val.as_instruction_value() {
+            self.标记数组长度tbaa(inst);
+        }
+        let len = len_val.into_int_value();
         let 新长 = self
             .builder
             .build_int_add(len, i64t.const_int(1, false), "arr.len1")
@@ -184,12 +187,16 @@ impl<'ctx> 后端<'ctx> {
         // 第 len 个元素在第 len+1 号槽
         let 元素llvm = self.元素llvm类型(super::类型::元素类型::从标量(元素qi));
         let slot = self.槽指针动态(arr, 元素llvm, 新长)?;
-        self.builder
+        let est = self
+            .builder
             .build_store(slot, v)
             .map_err(|e| e.to_string())?;
-        self.builder
+        self.标记数组元素tbaa(est);
+        let hst = self
+            .builder
             .build_store(head, 新长)
             .map_err(|e| e.to_string())?;
+        self.标记数组长度tbaa(hst);
         Ok(())
     }
 
@@ -203,11 +210,14 @@ impl<'ctx> 后端<'ctx> {
         let arr = self.数组准备修改(槽, 0, 元素qi)?;
         let i64t = self.ctx.i64_type();
         let head = self.槽指针(arr, i64t.into(), 0)?;
-        let len = self
+        let len_val = self
             .builder
             .build_load(i64t, head, "arr.len")
-            .map_err(|e| e.to_string())?
-            .into_int_value();
+            .map_err(|e| e.to_string())?;
+        if let Some(inst) = len_val.as_instruction_value() {
+            self.标记数组长度tbaa(inst);
+        }
+        let len = len_val.into_int_value();
         let func = self
             .builder
             .get_insert_block()
@@ -246,20 +256,27 @@ impl<'ctx> 后端<'ctx> {
             .builder
             .build_load(元素llvm, slot, "arr.pop")
             .map_err(|e| e.to_string())?;
+        if let Some(inst) = v.as_instruction_value() {
+            self.标记数组元素tbaa(inst);
+        }
         if self.弧开() && 是RC类型(元素qi) {
             // 引用随返回值移交：槽清零，数组释放时不会再放它一次
             let ptrt = self.ctx.ptr_type(AddressSpace::default());
-            self.builder
+            let cst = self
+                .builder
                 .build_store(slot, ptrt.const_null())
                 .map_err(|e| e.to_string())?;
+            self.标记数组元素tbaa(cst);
         }
         let 新长 = self
             .builder
             .build_int_sub(len, i64t.const_int(1, false), "arr.len0")
             .map_err(|e| e.to_string())?;
-        self.builder
+        let hst = self
+            .builder
             .build_store(head, 新长)
             .map_err(|e| e.to_string())?;
+        self.标记数组长度tbaa(hst);
         Ok((v, 元素qi))
     }
 

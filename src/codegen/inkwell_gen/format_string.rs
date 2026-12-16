@@ -29,6 +29,8 @@ const PART_INT: u64 = 1;
 const PART_FLOAT: u64 = 2;
 /// 字符段：值是 Unicode 码点，运行时编码成 UTF-8（见 char_display.rs）
 const PART_CHAR: u64 = 3;
+/// 已知合法 UTF-8 且无内部 NUL 的 RC 字符串（ptr-8 存精确字节长度，运行时免 strlen / UTF-8 复检）
+const PART_RC_STR: u64 = 4;
 
 /// 插值的一段：字面文本或洞里的表达式。
 pub(super) enum InterpPart<'a> {
@@ -107,7 +109,14 @@ impl<'ctx> 后端<'ctx> {
                         continue;
                     }
                     let p = self.emit_immortal_string(t, "qi.str")?;
-                    slots.push((PART_STR, self.ptr_as_i64(p)?));
+                    // 编译器发射的不朽字面量天然是合法 UTF-8 且在 ptr-8 存有字节长度；
+                    // 仅当不含内部 NUL 时走 PART_RC_STR 零扫描快路径。
+                    let kind = if t.as_bytes().contains(&0) {
+                        PART_STR
+                    } else {
+                        PART_RC_STR
+                    };
+                    slots.push((kind, self.ptr_as_i64(p)?));
                 }
                 InterpPart::Expr(node) => {
                     let (kind, value, temp) = self.gen_interp_hole(node)?;

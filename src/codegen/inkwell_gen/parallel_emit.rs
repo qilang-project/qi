@@ -274,6 +274,8 @@ fn build_partition(
     k: usize,
     owner: &std::collections::HashMap<Vec<u8>, usize>,
     triple: &str,
+    cpu: &str,
+    features: &str,
     tm_opt: inkwell::OptimizationLevel,
 ) -> Result<Vec<u8>, String> {
     let ctx = Context::create();
@@ -305,8 +307,8 @@ fn build_partition(
     let tm = target
         .create_target_machine(
             &triple,
-            "generic",
-            "",
+            cpu,
+            features,
             tm_opt,
             inkwell::targets::RelocMode::PIC,
             inkwell::targets::CodeModel::Default,
@@ -429,6 +431,8 @@ pub(super) fn try_emit_parallel(
     externalize(module);
     let bitcode = module.write_bitcode_to_memory().as_slice().to_vec();
     let triple = tm.get_triple().as_str().to_string_lossy().into_owned();
+    let cpu = tm.get_cpu().to_string_lossy().into_owned();
+    let features = tm.get_feature_string().to_string_lossy().into_owned();
     let t = crate::phase_timer::mark("  切片准备", t);
 
     let threads = std::thread::available_parallelism()
@@ -445,7 +449,7 @@ pub(super) fn try_emit_parallel(
                 if k >= parts {
                     break;
                 }
-                let r = build_partition(&bitcode, k, &owner, &triple, tm_opt);
+                let r = build_partition(&bitcode, k, &owner, &triple, &cpu, &features, tm_opt);
                 *results[k].lock().unwrap() = Some(r);
             });
         }

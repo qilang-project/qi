@@ -43,6 +43,62 @@ pub fn uses_gui(programs: &[crate::parser::ast::Program]) -> bool {
     })
 }
 
+/// 程序是否可能触发 macOS TLS/系统代理框架（Security / CoreFoundation / SystemConfiguration）。
+///
+/// reqwest / rustls-platform-verifier / redis-tls 在 macOS 上依赖这 3 个 framework。
+/// 纯计算/CLI 程序不导入这些模块时省略这批 framework + 配合 `-Wl,-dead_strip`，
+/// 可把空进程 Peak RSS 从 ~7.3MB 降到 ~1.6MB（仅链 libSystem），二进制从 32MB 降到 ~1.2MB。
+pub fn uses_macos_tls_frameworks(programs: &[crate::parser::ast::Program]) -> bool {
+    const TLS_MODULES: &[&str] = &[
+        "网络",
+        "HTTP",
+        "大模型",
+        "MCP",
+        "Redis",
+        "gRPC",
+        "Web",
+        "标准库.网络",
+        "标准库.HTTP",
+        "标准库.大模型",
+        "标准库.MCP",
+        "标准库.Redis",
+        "标准库.gRPC",
+    ];
+    programs.iter().any(|p| {
+        let imports_tls = p.imports.iter().any(|imp| {
+            let path = imp.module_path.join(".");
+            TLS_MODULES
+                .iter()
+                .any(|m| path == *m || path.starts_with(&format!("{}.", m)))
+        });
+        let declares_tls = p.statements.iter().any(|stmt| match stmt {
+            crate::parser::ast::AstNode::外部声明(blk) => blk.functions.iter().any(|f| {
+                f.name.starts_with("qi_http_")
+                    || f.name.starts_with("qi_llm_")
+                    || f.name.starts_with("qi_mcp_")
+                    || f.name.starts_with("qi_redis_")
+                    || f.name.starts_with("qi_grpc_")
+            }),
+            _ => false,
+        });
+        imports_tls || declares_tls
+    })
+}
+
+/// macOS TLS/代理框架（Security / CoreFoundation / SystemConfiguration）。
+pub fn push_macos_tls_frameworks(cmd: &mut std::process::Command) {
+    if cfg!(target_os = "macos") {
+        cmd.args([
+            "-framework",
+            "Security",
+            "-framework",
+            "CoreFoundation",
+            "-framework",
+            "SystemConfiguration",
+        ]);
+    }
+}
+
 /// 归档文件名：unix `.a` / windows msvc `.lib`。
 fn archive_name(gui: bool) -> &'static str {
     match (cfg!(windows), gui) {
@@ -67,6 +123,24 @@ fn archive_name(gui: bool) -> &'static str {
 pub fn push_gui_system_libs(cmd: &mut std::process::Command) {
     if cfg!(target_os = "macos") {
         cmd.args([
+            "-framework",
+            "AudioUnit",
+            "-framework",
+            "AudioToolbox",
+            "-framework",
+            "CoreAudio",
+            "-framework",
+            "Cocoa",
+            "-framework",
+            "QuartzCore",
+            "-framework",
+            "Carbon",
+            "-framework",
+            "CoreGraphics",
+            "-framework",
+            "CoreVideo",
+            "-framework",
+            "AppKit",
             "-framework",
             "Foundation",
             "-framework",
