@@ -1,17 +1,15 @@
 //! Type checking and semantic analysis for Qi language
 //! 类型检查和语义分析
 
+pub mod diag_render;
 pub mod methods;
 pub mod module;
 pub mod scope;
 pub mod symbol_table;
 pub mod type_checker;
-#[path = "单元检查.rs"]
-pub mod 单元检查;
-#[path = "诊断渲染.rs"]
-pub mod 诊断渲染;
+pub mod unit_check;
 
-pub use 单元检查::{分析编译单元, 分析编译单元_分组};
+pub use unit_check::{分析编译单元, 分析编译单元_分组};
 
 use crate::lexer::Span;
 use crate::parser::AstNode;

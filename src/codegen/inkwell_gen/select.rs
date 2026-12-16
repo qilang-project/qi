@@ -4,8 +4,8 @@
 //! 发送值按位模式装进 i64，两边都复用 并发.rs 的 value_to_channel_bits /
 //! channel_bits_to_value，跟 `ch <- v` / `<- ch` 走同一套规则。
 
+use super::types::{Qi类型, 元素类型};
 use super::后端;
-use super::类型::{Qi类型, 元素类型};
 use crate::parser::ast::{SelectCaseKind, SelectExpression};
 use inkwell::basic_block::BasicBlock;
 use inkwell::values::{BasicValueEnum, FunctionValue, IntValue, PointerValue};
@@ -98,7 +98,7 @@ impl<'ctx> 后端<'ctx> {
                         .ok_or_else(|| "选择 发送值无值".to_string())?;
                     // ARC：同 `ch <- v` —— 借用的 RC 值先 +1，随值移交接收方。
                     let send_rc =
-                        if self.弧开() && v.is_pointer_value() && super::所有权::是RC类型(t)
+                        if self.弧开() && v.is_pointer_value() && super::ownership::是RC类型(t)
                         {
                             self.弧存入槽2(v, value, t);
                             Some((v, t))
@@ -291,7 +291,7 @@ impl<'ctx> 后端<'ctx> {
         value: BasicValueEnum<'ctx>,
         value_type: Qi类型,
     ) -> Result<(), String> {
-        let rc_slot = self.弧开() && super::所有权::是RC类型(value_type);
+        let rc_slot = self.弧开() && super::ownership::是RC类型(value_type);
         let slot = if rc_slot {
             let slot = self.弧字符串槽(func, name)?;
             self.弧释放槽旧值2(slot, value_type)?;

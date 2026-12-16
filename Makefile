@@ -188,7 +188,7 @@ naming:
 
 fuzz: build $(RUNTIME_LIB)
 	QI_RUNTIME_LIB=$(RUNTIME_LIB) QI_FUZZ_COUNT=$(FUZZ_COUNT) QI_FUZZ_SEED=$(FUZZ_SEED) \
-	  cargo test --release --test 差分模糊 -- --ignored --nocapture
+	  cargo test --release --test diff_fuzz -- --ignored --nocapture
 
 # WebAssembly 目标回归：同一个 .qi 原生跑一遍、wasm（wasmtime）跑一遍，stdout 逐字节比。
 # 期望就是原生的输出，不维护期望文件。缺 wasmtime / wasm32-wasip1 目标 / wasm 运行时归档

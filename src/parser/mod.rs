@@ -10,8 +10,7 @@ pub use literal_scan::{
     quoted_string_end, raw_string_end,
 };
 pub mod reserved;
-#[path = "位置.rs"]
-pub mod 位置;
+pub mod span;
 
 // Include the generated LALRPOP parser
 include!(concat!(env!("OUT_DIR"), "/parser/grammar.rs"));

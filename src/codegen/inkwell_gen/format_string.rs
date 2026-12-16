@@ -18,8 +18,8 @@
 //! 所有洞先求值成 SSA 值，最后才写段数组并调用 —— 洞里再嵌插值（各自有自己的
 //! 段数组）或挂起点（协程帧自动溢出）都不会踩到这里的数组。
 
+use super::types::Qi类型;
 use super::后端;
-use super::类型::Qi类型;
 use crate::parser::ast::{AstNode, FormatStringExpression, FormatStringPart, LiteralValue};
 use inkwell::values::{BasicValueEnum, IntValue, PointerValue};
 
@@ -172,7 +172,7 @@ impl<'ctx> 后端<'ctx> {
         let owned = if self.弧开() {
             self.表达式拥有字符串(node)
         } else {
-            super::表达式::是新建字符串表达式(node)
+            super::expr::是新建字符串表达式(node)
         };
         let (v, t) = self
             .生成表达式(node)?

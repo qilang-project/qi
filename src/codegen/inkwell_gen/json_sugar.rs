@@ -6,9 +6,9 @@
 //!
 //! 实现复用与 `询问::<T>` / `解码为::<T>` 相同的「延迟合成辅助函数（待合成询问 队列）」机制。
 
+use super::type_check::推断表达式类型;
+use super::types::{Qi类型, 元素类型};
 use super::后端;
-use super::类型::{Qi类型, 元素类型};
-use super::类型检查::推断表达式类型;
 use crate::parser::ast::{
     ArrayAccessExpression, ArrayCreateExpression, ArrayType, AssignmentExpression, AstNode,
     BasicType, BinaryExpression, BinaryOperator, ExpressionStatement, FieldAccessExpression,

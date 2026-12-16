@@ -23,75 +23,42 @@
 //!   导入.rs      —— 标准库分发（模块.方法 → qi_runtime_*）+ 导入别名
 //!   闭包.rs      —— 函数值 / 函数指针 / 间接调用
 
+mod array;
+mod async_gen;
 mod char_display;
+mod closure;
+mod concurrency;
+mod coroutine;
+mod debug_info;
+mod decl;
+mod diag;
+mod dict;
 mod emit;
+mod enum_gen;
+mod exception;
+mod export;
+mod expr;
+mod extern_ffi;
 mod format_string;
+mod generics;
+mod globals;
+mod import;
 mod json_sugar;
+mod match_expr;
+mod method;
+mod ownership;
 mod parallel_emit;
+mod profiler;
+mod reflect;
 mod runtime_checks;
 mod select;
-#[path = "全局.rs"]
-mod 全局;
-#[path = "剖析.rs"]
-mod 剖析;
-#[path = "匹配.rs"]
-mod 匹配;
-#[path = "协程.rs"]
-mod 协程;
-#[path = "反射.rs"]
-mod 反射;
-#[path = "声明.rs"]
-mod 声明;
-#[path = "外部.rs"]
-mod 外部;
-#[path = "字典.rs"]
-mod 字典;
-#[path = "导入.rs"]
-mod 导入;
-#[path = "导出.rs"]
-mod 导出;
-#[path = "并发.rs"]
-mod 并发;
-#[path = "异常.rs"]
-mod 异常;
-#[path = "异步.rs"]
-mod 异步;
-#[path = "所有权.rs"]
-mod 所有权;
-#[path = "数组.rs"]
-mod 数组;
-#[path = "数组增长.rs"]
-mod 数组增长;
-#[path = "方法.rs"]
-mod 方法;
-#[path = "枚举.rs"]
-mod 枚举;
-#[path = "泛型.rs"]
-mod 泛型;
-#[path = "特性.rs"]
-mod 特性;
-#[path = "环检测.rs"]
-mod 环检测;
-#[path = "类型.rs"]
-mod 类型;
-#[path = "类型检查.rs"]
-mod 类型检查;
-#[path = "结构体.rs"]
-mod 结构体;
-#[path = "表达式.rs"]
-mod 表达式;
-#[path = "诊断.rs"]
-mod 诊断;
-#[path = "语句.rs"]
-mod 语句;
-#[path = "调试信息/mod.rs"]
-mod 调试信息;
-#[path = "闭包.rs"]
-mod 闭包;
-#[path = "闭包环.rs"]
-mod 闭包环;
+mod stmt;
+mod struct_gen;
+mod trait_gen;
+mod type_check;
+mod types;
 
-pub use 诊断::{静态分析, 静态诊断};
+pub use diag::{静态分析, 静态诊断};
 
 use crate::codegen::module_registry::ModuleRegistry;
 use crate::config::CompilationTarget;
@@ -108,8 +75,8 @@ use inkwell::AddressSpace;
 use inkwell::OptimizationLevel as LlvmOpt;
 use std::collections::HashMap;
 use std::path::Path;
-use 类型::Qi类型;
-use 类型检查::符号表;
+use type_check::符号表;
+use types::Qi类型;
 
 /// 中文函数名 → 合法 LLVM 符号。规则与 lib.rs / 旧后端一致：
 /// ASCII 原样；非 ASCII 逐字节转十六进制并加 `_Z_` 前缀。
@@ -153,7 +120,7 @@ struct 后端<'ctx> {
     /// **必须声明在 module 之前**：结构体字段按声明顺序析构，而
     /// DebugInfoBuilder 的 Drop 会 finalize（往 module 里回写延迟构造的元数据）。
     /// module 先析构掉的话那是对已释放内存的写入。
-    调试: Option<调试信息::调试上下文<'ctx>>,
+    调试: Option<debug_info::调试上下文<'ctx>>,
     /// 本次编译是否生成调试信息（`--无调试信息` 关）。默认开：qi 没有
     /// debug/release 之分，调试信息不进代码段、不影响运行性能，只增大产物体积。
     调试开: bool,
@@ -183,11 +150,11 @@ struct 后端<'ctx> {
     已初始化全局: std::collections::HashSet<String>,
     /// 待合成的闭包函数（表达式位置先建 fat obj，函数体在所有普通函数后统一生成，
     /// 避免污染当前 builder 插入点）。
-    待合成闭包: Vec<闭包::待合成闭包>,
+    待合成闭包: Vec<closure::待合成闭包>,
     /// 闭包合成计数器（生成唯一符号 __closure_N）。
     闭包计数: u32,
     /// 待合成的泛型函数实例（调用点登记签名+原型，体末尾统一生成，同闭包模式）。
-    待合成泛型实例: Vec<泛型::待合成泛型实例>,
+    待合成泛型实例: Vec<generics::待合成泛型实例>,
     /// 待合成的 `尝试询问::<T>` 包装函数（调用点声明原型 + 改写成普通调用，体统一生成）。
     /// (函数声明 AST, 声明包)。已合成集合防重复（键 = 合成函数名）。
     待合成询问: Vec<(crate::parser::ast::FunctionDeclaration, Option<String>)>,
@@ -240,7 +207,7 @@ struct 后端<'ctx> {
     /// 当前函数 entry 块里存进入时刻（i64 纳秒）的 alloca 槽。
     剖析槽: Option<PointerValue<'ctx>>,
     /// 反向 FFI：本次编译登记的所有 `导出 函数`（C ABI 包装 + 头文件生成用）。
-    导出表: Vec<导出::导出记录>,
+    导出表: Vec<export::导出记录>,
     /// 当前闭包体内的「弱捕获局部名」集合（`闭包 [弱 x]`）。这些局部走 unowned
     /// 语义：合成时不 retain、出口 弧释放局部 跳过。合成每个闭包体前后 take/restore。
     弱局部: std::collections::HashSet<String>,
@@ -261,7 +228,7 @@ struct 后端<'ctx> {
     协程函数集: std::collections::HashSet<String>,
     /// 当前正在生成的 coroutine 上下文（frame handle / promise / 公共块）。
     /// 仅在协程体生成期间为 Some：`等待 让出/睡眠` 与 `返回` 据此发挂起点 / 存返回值。
-    协程当前: Option<协程::协程上下文<'ctx>>,
+    协程当前: Option<coroutine::协程上下文<'ctx>>,
     /// 存着字符值的局部槽（字符在类型格里就是 整数，只有显示时要区分，见 char_display.rs）。
     char_slots: std::collections::HashSet<PointerValue<'ctx>>,
     /// 声明返回 字符 的函数名 / 返回别的类型的函数名（同名两边都有 → 不当字符）。
@@ -1109,13 +1076,13 @@ pub fn compile_to_objects(
     // ARC 循环引用静态检测（类型全部登记后、codegen 主体前跑一趟）。
     // 纯引用计数无环收集器：强引用环 = 永久内存泄漏。默认打警告不阻断；
     // QI_LINT=0 关闭；QI_LINT=strict 升为编译错误（供 CI 卡关）。
-    环检测::检测循环引用(&后端值.符号)?;
+    ownership::cycle::检测循环引用(&后端值.符号)?;
 
     // 闭包自引用环（`OBJ.字段 = 闭包 { …OBJ… }`）—— 精确赋值点分析。未用 `弱`
     // 打破的强环是确定性内存泄漏且修复方式唯一，直接**编译错误**焊死（不受
     // QI_LINT 门控）；已写 `闭包 [弱 OBJ] {…}` 的环已断，放行。
     {
-        let 强环 = 闭包环::收集闭包环(programs);
+        let 强环 = closure::cycle::收集闭包环(programs);
         let 强环: Vec<_> = 强环.into_iter().filter(|f| !f.已弱).collect();
         if let Some(f) = 强环.first() {
             let mut 报告 = String::from(

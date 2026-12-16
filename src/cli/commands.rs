@@ -1247,7 +1247,7 @@ impl Cli {
             命令行.push_str(&format!(" -o {}", o.display()));
         }
 
-        let opts = crate::cli::绑定生成::选项 {
+        let opts = crate::cli::bindgen::选项 {
             头文件: header,
             库: library,
             前缀: prefix,
@@ -1257,7 +1257,7 @@ impl Cli {
             clang参数: clang_arg,
             命令行,
         };
-        let 产物 = crate::cli::绑定生成::运行(&opts).map_err(CliError::Package)?;
+        let 产物 = crate::cli::bindgen::运行(&opts).map_err(CliError::Package)?;
 
         match output {
             Some(路径) => {
@@ -1435,9 +1435,7 @@ impl Cli {
                         for e in 组 {
                             eprintln!(
                                 "{}",
-                                crate::semantic::诊断渲染::render_diagnostic_line(
-                                    级别, e, 位置
-                                )
+                                crate::semantic::diag_render::render_diagnostic_line(级别, e, 位置)
                             );
                         }
                     }
@@ -1449,7 +1447,7 @@ impl Cli {
                     format!(
                         "共 {} 条错误\n{}",
                         类型警告数,
-                        crate::semantic::诊断渲染::FALSE_POSITIVE_HINT
+                        crate::semantic::diag_render::FALSE_POSITIVE_HINT
                     ),
                 )));
             }

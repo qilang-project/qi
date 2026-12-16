@@ -22,11 +22,10 @@ pub mod targets;
 pub mod utils;
 // rustc 不接受非 ASCII 模块名自动映射文件名（E0754），要显式 #[path]，
 // 跟 codegen/inkwell_gen 下那批中文模块一个写法。
+pub mod linker;
 #[path = "qi_stdlib.rs"]
 pub mod qi_stdlib;
 pub mod runtime_archive;
-#[path = "链接.rs"]
-pub mod 链接;
 
 use std::path::PathBuf;
 
@@ -258,7 +257,7 @@ impl QiCompiler {
                     .into_iter()
                     .map(|g| {
                         g.into_iter()
-                            .filter(crate::semantic::单元检查::是硬错)
+                            .filter(crate::semantic::unit_check::是硬错)
                             .collect()
                     })
                     .collect();
@@ -273,7 +272,7 @@ impl QiCompiler {
                     for e in 组 {
                         eprintln!(
                             "{}",
-                            crate::semantic::诊断渲染::render_diagnostic_line(
+                            crate::semantic::diag_render::render_diagnostic_line(
                                 "错误",
                                 e,
                                 Some((路径.as_str(), 源码.as_str()))
@@ -322,7 +321,7 @@ impl QiCompiler {
                 for e in 组 {
                     eprintln!(
                         "{}",
-                        crate::semantic::诊断渲染::render_diagnostic_line(级别, e, 位置)
+                        crate::semantic::diag_render::render_diagnostic_line(级别, e, 位置)
                     );
                 }
             }
@@ -331,7 +330,7 @@ impl QiCompiler {
                     return Err(CompilerError::Diagnosed(format!(
                         "共 {} 条错误\n{}",
                         总数,
-                        crate::semantic::诊断渲染::FALSE_POSITIVE_HINT
+                        crate::semantic::diag_render::FALSE_POSITIVE_HINT
                     )));
                 }
                 eprintln!("共 {} 条警告（QI_TYPECHECK={}，不中止编译）", 总数, 档位);
@@ -486,7 +485,7 @@ impl QiCompiler {
         &self,
         obj: &PathBuf,
         lib_out: &PathBuf,
-        extern_libs: &[crate::链接::链接项],
+        extern_libs: &[crate::linker::链接项],
         gui: bool,
     ) -> Result<(), CompilerError> {
         let runtime = self.find_host_runtime_library(gui)?;
@@ -552,7 +551,7 @@ impl QiCompiler {
 
         // 库自身用到的 外部 "..." 目标（-L 搜索路径 + -l/直链文件/framework）。
         let 搜索路径 = self.库搜索路径()?;
-        crate::链接::追加链接参数(
+        crate::linker::追加链接参数(
             &mut cmd,
             &搜索路径,
             extern_libs,
@@ -755,8 +754,8 @@ impl QiCompiler {
     fn collect_extern_libs(
         programs: &[crate::parser::ast::Program],
         兜底目录: &std::path::Path,
-    ) -> Result<Vec<crate::链接::链接项>, CompilerError> {
-        let mut libs: Vec<crate::链接::链接项> = Vec::new();
+    ) -> Result<Vec<crate::linker::链接项>, CompilerError> {
+        let mut libs: Vec<crate::linker::链接项> = Vec::new();
         for p in programs {
             let 源目录 = p
                 .source_path
@@ -767,7 +766,7 @@ impl QiCompiler {
                 .unwrap_or_else(|| 兜底目录.to_path_buf());
             for stmt in &p.statements {
                 if let crate::parser::ast::AstNode::外部声明(blk) = stmt {
-                    let 项 = crate::链接::解析外部库名(&blk.library, &源目录)
+                    let 项 = crate::linker::解析外部库名(&blk.library, &源目录)
                         .map_err(CompilerError::Codegen)?;
                     if let Some(项) = 项 {
                         if !libs.iter().any(|l| *l == 项) {
@@ -792,7 +791,7 @@ impl QiCompiler {
 
     /// `-L` 搜索路径：`--库路径`（CLI）在前，环境变量 `QI_LIBRARY_PATH` 在后。
     fn 库搜索路径(&self) -> Result<Vec<PathBuf>, CompilerError> {
-        crate::链接::库搜索路径(&self.config.library_paths).map_err(CompilerError::Codegen)
+        crate::linker::库搜索路径(&self.config.library_paths).map_err(CompilerError::Codegen)
     }
 
     /// Link object files into executable
@@ -800,7 +799,7 @@ impl QiCompiler {
         &self,
         object_files: &[PathBuf],
         executable_path: &PathBuf,
-        extern_libs: &[crate::链接::链接项],
+        extern_libs: &[crate::linker::链接项],
         gui: bool,
         macos_tls: bool,
     ) -> Result<(), CompilerError> {
@@ -825,7 +824,7 @@ impl QiCompiler {
                 .arg("-lm")
                 .arg("-ldl");
             // 外部块声明的链接目标（-L 搜索路径 + -l/直链文件；framework 在此目标上会报错）
-            crate::链接::追加链接参数(&mut command, &搜索路径, extern_libs, false, false)
+            crate::linker::追加链接参数(&mut command, &搜索路径, extern_libs, false, false)
                 .map_err(CompilerError::Codegen)?;
 
             let output = command.output().map_err(CompilerError::Io)?;
@@ -912,7 +911,7 @@ impl QiCompiler {
 
                 // 外部块声明的链接目标。放在系统库之后，确保符号可被解析。
                 // -L 搜索路径也在这里发（ld 对 -L 的位置不敏感，但排在 -l 前面更符合直觉）。
-                crate::链接::追加链接参数(
+                crate::linker::追加链接参数(
                     &mut command,
                     &搜索路径,
                     extern_libs,
