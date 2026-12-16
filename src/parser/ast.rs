@@ -1045,7 +1045,7 @@ pub struct UnionType {
 /// callee 位必须是裸标识符（函数名）。
 /// （LALRPOP 语法文件不能放顶层 fn，动作辅助函数集中在这里。）
 #[allow(non_snake_case)]
-pub fn 泛型调用动作3(
+pub fn make_generic_call(
     callee: AstNode,
     targs: Vec<TypeNode>,
     args: Vec<AstNode>,

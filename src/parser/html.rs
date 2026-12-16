@@ -235,7 +235,7 @@ fn html_open_at(source: &str, i: usize) -> Option<usize> {
 /// 报错要带位置。以前这两处只有一句「HTML 模板附近存在未闭合的字符串」——
 /// 没有行号、没有列号，而且源码里一个 HTML 块都没有时也会这么说，
 /// 把人往完全错误的方向引（这个预扫描对每份源码都跑）。
-fn 行列(source: &str, offset: usize) -> (usize, usize) {
+fn line_col_at(source: &str, offset: usize) -> (usize, usize) {
     let 前 = &source[..offset.min(source.len())];
     let 行 = 前.matches('\n').count() + 1;
     let 列 = 前
@@ -263,7 +263,7 @@ fn skip_quoted(source: &str, start: usize, quote: char) -> Result<usize, String>
             return Ok(i);
         }
     }
-    let (行, 列) = 行列(source, start);
+    let (行, 列) = line_col_at(source, start);
     Err(format!(
         "未闭合的字符串字面量（第 {} 行第 {} 列起）",
         行, 列
@@ -287,7 +287,7 @@ fn skip_block_comment(source: &str, start: usize) -> Result<usize, String> {
             i += source[i..].chars().next().unwrap().len_utf8();
         }
     }
-    let (行, 列) = 行列(source, start);
+    let (行, 列) = line_col_at(source, start);
     Err(format!("未闭合的块注释（第 {} 行第 {} 列起）", 行, 列))
 }
 

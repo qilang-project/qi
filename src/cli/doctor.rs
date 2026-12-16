@@ -11,7 +11,7 @@ use super::commands::{Cli, CliError};
 use std::path::PathBuf;
 
 /// 单条 CPU 热点行（从 profiler 报告解析）。
-struct 热点行 {
+struct HotspotRow {
     名: String,
     调用次数: String,
     总耗时ms: f64,
@@ -20,16 +20,16 @@ struct 热点行 {
 
 /// 「明显热点」的绝对耗时门槛（毫秒）：整体运行时间低于此值的程序，
 /// 各函数占比只是微秒级噪声，不值得报热点。
-const 热点门槛毫秒: f64 = 50.0;
+const HOTSPOT_THRESHOLD_MS: f64 = 50.0;
 
 /// 程序是否跑得够久、值得报 CPU 热点（以最大 total_ms —— 通常是 入口帧 —— 为整体耗时）。
-fn 有明显热点(热点: &[热点行]) -> bool {
-    热点.iter().map(|h| h.总耗时ms).fold(0.0f64, f64::max) >= 热点门槛毫秒
+fn has_hotspot(热点: &[HotspotRow]) -> bool {
+    热点.iter().map(|h| h.总耗时ms).fold(0.0f64, f64::max) >= HOTSPOT_THRESHOLD_MS
 }
 
 /// 内存活跃计数（从 `[qi-rc]` 行解析）。
 #[derive(Clone, Copy)]
-struct 内存计数 {
+struct MemCounts {
     对象: i64,
     字符串: i64,
     闭包: i64,
@@ -60,8 +60,8 @@ impl Cli {
             .map_err(|e| CliError::Compilation(crate::CompilerError::Codegen(e)))?;
 
         // ━━ 动态段：编译（按需插桩）+ 运行，捕获 profiler / RC 报告 ━━
-        let mut 热点: Vec<热点行> = Vec::new();
-        let mut 内存: Option<内存计数> = None;
+        let mut 热点: Vec<HotspotRow> = Vec::new();
+        let mut 内存: Option<MemCounts> = None;
         let mut 动态错误: Option<String> = None;
 
         if 测cpu || 查漏 {
@@ -101,7 +101,7 @@ impl Cli {
                         子环境.push(("QI_RC_REPORT", "1"));
                     }
 
-                    let 跑 = 运行并捕获(&编译结果.executable_path, &args, &子环境, 超时);
+                    let 跑 = run_and_capture(&编译结果.executable_path, &args, &子环境, 超时);
 
                     // 清理编译中间产物 + 可执行文件
                     for obj in &编译结果.object_paths {
@@ -115,10 +115,10 @@ impl Cli {
                     match 跑 {
                         Ok(诊断输出) => {
                             if 测cpu {
-                                热点 = 解析剖析报告(&诊断输出);
+                                热点 = parse_prof_report(&诊断输出);
                             }
                             if 查漏 {
-                                内存 = 解析rc报告(&诊断输出);
+                                内存 = parse_rc_report(&诊断输出);
                             }
                         }
                         Err(e) => 动态错误 = Some(e),
@@ -130,9 +130,9 @@ impl Cli {
 
         // ━━ 呈现 ━━
         if json {
-            打印json(&file, &静态, &热点, 内存, 测cpu, 查漏, &动态错误);
+            print_json_report(&file, &静态, &热点, 内存, 测cpu, 查漏, &动态错误);
         } else {
-            打印文本(&file, &静态, &热点, 内存, 测cpu, 查漏, 超时, &动态错误);
+            print_text_report(&file, &静态, &热点, 内存, 测cpu, 查漏, 超时, &动态错误);
         }
         Ok(())
     }
@@ -141,7 +141,7 @@ impl Cli {
 /// 编译产物运行并捕获 stdout+stderr（合并成一段文本供解析）。
 /// `超时`：Some(秒) 时到点发 SIGTERM（Unix）—— profiler 看门狗据此打报告并退出；
 /// None 时阻塞到程序自然退出（适合会退出的普通程序）。
-fn 运行并捕获(
+fn run_and_capture(
     exe: &std::path::Path,
     args: &[String],
     env: &[(&str, &str)],
@@ -184,7 +184,7 @@ fn 运行并捕获(
                 Ok(None) => {
                     if std::time::Instant::now() >= 截止 {
                         // 发 SIGTERM：profiler 看门狗收到后打报告 + exit(130)。
-                        终止子进程(&mut child);
+                        kill_child_process(&mut child);
                         break;
                     }
                     std::thread::sleep(std::time::Duration::from_millis(50));
@@ -202,7 +202,7 @@ fn 运行并捕获(
 }
 
 #[cfg(unix)]
-fn 终止子进程(child: &mut std::process::Child) {
+fn kill_child_process(child: &mut std::process::Child) {
     // SIGTERM 让 profiler 看门狗优雅收尾（打报告）；给它一点时间后再兜底 kill。
     unsafe {
         libc::kill(child.id() as i32, libc::SIGTERM);
@@ -212,13 +212,13 @@ fn 终止子进程(child: &mut std::process::Child) {
 }
 
 #[cfg(not(unix))]
-fn 终止子进程(child: &mut std::process::Child) {
+fn kill_child_process(child: &mut std::process::Child) {
     let _ = child.kill();
 }
 
 /// 从合并输出里抠 profiler 报告表，解析成热点行（已按总耗时降序，profiler 侧已排好）。
-fn 解析剖析报告(输出: &str) -> Vec<热点行> {
-    let mut 行: Vec<热点行> = Vec::new();
+fn parse_prof_report(输出: &str) -> Vec<HotspotRow> {
+    let mut 行: Vec<HotspotRow> = Vec::new();
     let mut 在表内 = false;
     for line in 输出.lines() {
         if line.contains("=== Qi Profiler") {
@@ -246,7 +246,7 @@ fn 解析剖析报告(输出: &str) -> Vec<热点行> {
         let 总耗时ms: f64 = toks[n - 3].parse().unwrap_or(0.0);
         let 调用次数 = toks[n - 4].to_string();
         let 名 = toks[..n - 4].join(" ");
-        行.push(热点行 {
+        行.push(HotspotRow {
             名,
             调用次数,
             总耗时ms,
@@ -257,7 +257,7 @@ fn 解析剖析报告(输出: &str) -> Vec<热点行> {
 }
 
 /// 从合并输出里找 `[qi-rc] 活跃对象=.. 活跃字符串=.. 活跃闭包=..`。
-fn 解析rc报告(输出: &str) -> Option<内存计数> {
+fn parse_rc_report(输出: &str) -> Option<MemCounts> {
     for line in 输出.lines() {
         if !line.contains("[qi-rc]") {
             continue;
@@ -268,7 +268,7 @@ fn 解析rc报告(输出: &str) -> Option<内存计数> {
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(0)
         };
-        return Some(内存计数 {
+        return Some(MemCounts {
             对象: 取("活跃对象="),
             字符串: 取("活跃字符串="),
             闭包: 取("活跃闭包="),
@@ -279,23 +279,23 @@ fn 解析rc报告(输出: &str) -> Option<内存计数> {
 
 // ─────────────────────────── 文本报告 ───────────────────────────
 
-const 分隔: &str = "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━";
+const SEPARATOR: &str = "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━";
 
 #[allow(clippy::too_many_arguments)]
-fn 打印文本(
+fn print_text_report(
     file: &std::path::Path,
     静态: &crate::codegen::inkwell_gen::StaticDiag,
-    热点: &[热点行],
-    内存: Option<内存计数>,
+    热点: &[HotspotRow],
+    内存: Option<MemCounts>,
     测cpu: bool,
     查漏: bool,
     超时: Option<u64>,
     动态错误: &Option<String>,
 ) {
-    println!("{}", 分隔);
+    println!("{}", SEPARATOR);
     println!("  Qi Doctor · 工程诊断报告");
     println!("  文件: {}", file.display());
-    println!("{}", 分隔);
+    println!("{}", SEPARATOR);
 
     // ── 静态拓扑 ──
     println!("\n━━ 静态拓扑 ━━");
@@ -335,11 +335,11 @@ fn 打印文本(
             println!("  ✗ 未能采集: {}", e);
         } else if 热点.is_empty() {
             println!("  ✓ 无明显热点（程序过快或未产生可归因的函数调用）");
-        } else if !有明显热点(热点) {
+        } else if !has_hotspot(热点) {
             let 整体 = 热点.iter().map(|h| h.总耗时ms).fold(0.0f64, f64::max);
             println!(
                 "  ✓ 无明显热点（整体耗时 {:.1}ms < {:.0}ms 门槛，占比皆为微秒级噪声）",
-                整体, 热点门槛毫秒
+                整体, HOTSPOT_THRESHOLD_MS
             );
         } else {
             println!(
@@ -389,16 +389,16 @@ fn 打印文本(
 
     // ── 诊断结论 ──
     println!("\n━━ 诊断结论 ━━");
-    println!("  {}", 生成结论(静态, 热点, 内存, 测cpu, 查漏));
+    println!("  {}", build_verdict(静态, 热点, 内存, 测cpu, 查漏));
     if let Some(秒) = 超时 {
         println!("  (动态段用了 {} 秒超时采样)", 秒);
     }
-    println!("{}", 分隔);
+    println!("{}", SEPARATOR);
 }
 
 /// 结论用的「顶级热点」：跳过 入口/main（wall-inclusive 恒 100% 的包装帧），
 /// 取占比最高的真实用户函数；若只有入口帧则退回它本身。
-fn 顶级热点(热点: &[热点行]) -> Option<&热点行> {
+fn top_hotspot(热点: &[HotspotRow]) -> Option<&HotspotRow> {
     热点
         .iter()
         .find(|h| h.名 != "入口" && h.名 != "main")
@@ -406,10 +406,10 @@ fn 顶级热点(热点: &[热点行]) -> Option<&热点行> {
 }
 
 /// 一句话总评。
-fn 生成结论(
+fn build_verdict(
     静态: &crate::codegen::inkwell_gen::StaticDiag,
-    热点: &[热点行],
-    内存: Option<内存计数>,
+    热点: &[HotspotRow],
+    内存: Option<MemCounts>,
     测cpu: bool,
     查漏: bool,
 ) -> String {
@@ -425,9 +425,9 @@ fn 生成结论(
     if 测cpu {
         // 结论里的「热点」跳过 入口/main 包装 —— 它 wall-inclusive 恒 100%（含所有子调用），
         // 真正有意义的热点是它下面占比最高的那个用户函数。程序太快则无热点可言。
-        if !热点.is_empty() && !有明显热点(热点) {
+        if !热点.is_empty() && !has_hotspot(热点) {
             片段.push("无明显热点".to_string());
-        } else if let Some(top) = 顶级热点(热点) {
+        } else if let Some(top) = top_hotspot(热点) {
             片段.push(format!("热点集中在 {}（{:.1}%）", top.名, top.占比));
         }
     }
@@ -461,8 +461,8 @@ fn 生成结论(
             建议 = "；建议用 `弱` 捕获打破闭包环".to_string();
         } else if !静态.环列表.is_empty() {
             建议 = "；建议优先用 id 间接引用打破环".to_string();
-        } else if 测cpu && 有明显热点(热点) {
-            if let Some(top) = 顶级热点(热点) {
+        } else if 测cpu && has_hotspot(热点) {
+            if let Some(top) = top_hotspot(热点) {
                 if top.占比 > 60.0 {
                     建议 = format!("；建议优化 {} 降低热点占比", top.名);
                 }
@@ -475,11 +475,11 @@ fn 生成结论(
 // ─────────────────────────── JSON 报告 ───────────────────────────
 
 #[allow(clippy::too_many_arguments)]
-fn 打印json(
+fn print_json_report(
     file: &std::path::Path,
     静态: &crate::codegen::inkwell_gen::StaticDiag,
-    热点: &[热点行],
-    内存: Option<内存计数>,
+    热点: &[HotspotRow],
+    内存: Option<MemCounts>,
     测cpu: bool,
     查漏: bool,
     动态错误: &Option<String>,
@@ -551,7 +551,7 @@ fn 打印json(
 
     out.push_str(&format!(
         "  \"summary\": \"{}\"\n",
-        esc(&生成结论(静态, 热点, 内存, 测cpu, 查漏))
+        esc(&build_verdict(静态, 热点, 内存, 测cpu, 查漏))
     ));
     out.push('}');
     println!("{}", out);

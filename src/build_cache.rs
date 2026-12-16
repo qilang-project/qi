@@ -573,7 +573,7 @@ impl crate::QiCompiler {
         }
 
         // 链接器 + 运行时归档
-        if self.交叉到linux() {
+        if self.is_cross_linux() {
             k.tool_on_path("zig")?;
             let rt = self
                 .find_linux_runtime_library()
@@ -597,15 +597,15 @@ impl crate::QiCompiler {
         let fallback_dir = source_file.parent().unwrap_or(Path::new("."));
         let libs =
             Self::collect_extern_libs(programs, fallback_dir).map_err(|e| format!("{:?}", e))?;
-        let search = self.库搜索路径().map_err(|e| format!("{:?}", e))?;
+        let search = self.lib_search_paths().map_err(|e| format!("{:?}", e))?;
         for dir in &search {
             k.field("lib-search", &dir.display().to_string());
         }
         for item in &libs {
             match item {
-                crate::linker::链接项::文件(p) => k.file_identity("extern-file", p)?,
-                crate::linker::链接项::框架(name) => k.field("extern-framework", name),
-                crate::linker::链接项::库名(name) => {
+                crate::linker::LinkItem::文件(p) => k.file_identity("extern-file", p)?,
+                crate::linker::LinkItem::框架(name) => k.field("extern-framework", name),
+                crate::linker::LinkItem::库名(name) => {
                     let found = find_library_candidates(name, &search);
                     if found.is_empty() {
                         if SYSTEM_LIBS.contains(&name.as_str()) {

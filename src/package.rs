@@ -441,7 +441,7 @@ struct LockDependencyEntry {
 
 /// 从 qi.lock 里读出的一条注册中心包锁定信息。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct 锁定包 {
+pub struct LockedPackage {
     pub 名称: String,
     pub 版本: String,
     pub sha256: String,
@@ -453,7 +453,7 @@ pub struct 锁定包 {
 /// 只挑出「来源不是 workspace/path/git+…」且带 sha256 的条目 —— 那些才是
 /// 注册中心装下来的。lock 不存在 / 解析不动一律返回空表：lock 是**加速与钉死**
 /// 的手段，不是必需品，坏 lock 不该让 `qi 包 安装` 整个走不下去。
-pub fn read_registry_lock(project_root: &Path) -> HashMap<String, 锁定包> {
+pub fn read_registry_lock(project_root: &Path) -> HashMap<String, LockedPackage> {
     let mut 结果 = HashMap::new();
     let Ok(内容) = std::fs::read_to_string(project_root.join("qi.lock")) else {
         return 结果;
@@ -474,7 +474,7 @@ pub fn read_registry_lock(project_root: &Path) -> HashMap<String, 锁定包> {
         }
         结果.insert(
             条目.name.clone(),
-            锁定包 {
+            LockedPackage {
                 名称: 条目.name,
                 版本,
                 sha256,
@@ -854,7 +854,7 @@ fn collect_lock_package(
                 .and_then(|manifest| manifest.package_name().map(|name| name.to_string()))
                 .unwrap_or_else(|| alias.clone());
             // 注册中心装下来的包，安装标记里有权威的 版本/sha256/来源
-            let dep_marker = install::读标记(&resolved.root_dir);
+            let dep_marker = install::read_marker(&resolved.root_dir);
             let dep_version = dep_manifest
                 .as_ref()
                 .and_then(|manifest| manifest.manifest.package.as_ref())
@@ -1069,7 +1069,7 @@ mod tests {
     }
 
     #[test]
-    fn test_版本字符串依赖识别为注册中心() {
+    fn test_version_str_dep_is_registry() {
         let manifest = parse_manifest(
             r#"
 [依赖]
@@ -1104,7 +1104,7 @@ Web = "github.com/liliang-cn/qi-web@v1.0"
     }
 
     #[test]
-    fn test_精确版本判定() {
+    fn test_exact_version_check() {
         assert!(is_exact_version("0.1.0"));
         assert!(is_exact_version("10.20.30"));
         // 范围 / 两段 / 带 v / 路径 一律不算，免得把写歪的路径当成版本
@@ -1123,7 +1123,7 @@ Web = "github.com/liliang-cn/qi-web@v1.0"
     /// `[[""包""]]`），解析失败被静默吞掉，表现是「lock 在那儿但 sha256 校验没生效」
     /// —— 供应链校验假绿是最不能接受的一类 bug，所以钉一条回归。
     #[test]
-    fn test_lock文件写完能读回_含sha256() {
+    fn test_lockfile_roundtrip_with_sha256() {
         let 临时 = TempDir::new().unwrap();
         let 项目 = 临时.path().join("工程");
         let 包 = 项目.join("qi_packages").join("海龟");
@@ -1142,8 +1142,8 @@ Web = "github.com/liliang-cn/qi-web@v1.0"
         // 用 toml 序列化写标记（中文键会被自动加引号），跟 install::写标记 同形；
         // 手写裸键在 TOML 1.0 里非法，那样这条测试验的就不是 lock 而是归一化了。
         std::fs::write(
-            包.join(install::标记文件名),
-            toml::to_string_pretty(&install::安装标记 {
+            包.join(install::MARKER_FILE_NAME),
+            toml::to_string_pretty(&install::InstallMarker {
                 名称: "海龟".to_string(),
                 版本: "0.1.0".to_string(),
                 sha256: "deadbeef".to_string(),
@@ -1164,7 +1164,7 @@ Web = "github.com/liliang-cn/qi-web@v1.0"
     }
 
     #[test]
-    fn test_归一化不动已带引号的键() {
+    fn test_normalize_preserves_quoted_keys() {
         let 原文 = "\"格式版本\" = 1\n\n[[\"包\"]]\n\"名称\" = \"海龟\"\n";
         assert_eq!(normalize_manifest_text(原文), 原文);
         // 裸中文键仍然要补引号
@@ -1329,7 +1329,7 @@ mod 工作区覆盖测试 {
     use super::*;
 
     #[test]
-    fn 读得出覆盖() {
+    fn reads_workspace_override() {
         let dir = std::env::temp_dir().join(format!("qi工作区测试{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("子").join("深")).unwrap();

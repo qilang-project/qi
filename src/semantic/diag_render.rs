@@ -8,39 +8,47 @@ use crate::parser::ast::TypeNode;
 use crate::semantic::type_checker::TypeError;
 
 /// 类型的人话显示：`基础类型(整数)` 调试串 → 「整数」；容器/泛型递归展开。
-pub fn 类型显示(t: &TypeNode) -> String {
+pub fn format_type_display(t: &TypeNode) -> String {
     match t {
         TypeNode::基础类型(b) => format!("{:?}", b), // BasicType 变体名即中文
         TypeNode::自定义类型(n) => n.clone(),
-        TypeNode::数组类型(a) => format!("数组<{}>", 类型显示(&a.element_type)),
-        TypeNode::列表类型(l) => format!("列表<{}>", 类型显示(&l.element_type)),
-        TypeNode::集合类型(s) => format!("集合<{}>", 类型显示(&s.element_type)),
+        TypeNode::数组类型(a) => format!("数组<{}>", format_type_display(&a.element_type)),
+        TypeNode::列表类型(l) => format!("列表<{}>", format_type_display(&l.element_type)),
+        TypeNode::集合类型(s) => format!("集合<{}>", format_type_display(&s.element_type)),
         TypeNode::字典类型(d) => format!(
             "字典<{}, {}>",
-            类型显示(&d.key_type),
-            类型显示(&d.value_type)
+            format_type_display(&d.key_type),
+            format_type_display(&d.value_type)
         ),
-        TypeNode::通道类型(c) => format!("通道<{}>", 类型显示(&c.element_type)),
-        TypeNode::指针类型(p) => format!("指针<{}>", 类型显示(&p.target_type)),
-        TypeNode::引用类型(r) => format!("引用<{}>", 类型显示(&r.target_type)),
-        TypeNode::未来类型(inner) => format!("未来<{}>", 类型显示(inner)),
-        TypeNode::选项类型(o) => format!("选项<{}>", 类型显示(&o.inner_type)),
+        TypeNode::通道类型(c) => format!("通道<{}>", format_type_display(&c.element_type)),
+        TypeNode::指针类型(p) => format!("指针<{}>", format_type_display(&p.target_type)),
+        TypeNode::引用类型(r) => format!("引用<{}>", format_type_display(&r.target_type)),
+        TypeNode::未来类型(inner) => format!("未来<{}>", format_type_display(inner)),
+        TypeNode::选项类型(o) => format!("选项<{}>", format_type_display(&o.inner_type)),
         TypeNode::结果类型(r) => {
-            format!("结果<{}, {}>", 类型显示(&r.ok_type), 类型显示(&r.err_type))
+            format!(
+                "结果<{}, {}>",
+                format_type_display(&r.ok_type),
+                format_type_display(&r.err_type)
+            )
         }
         TypeNode::泛型类型(g) => format!(
             "{}<{}>",
             g.base_type,
             g.type_arguments
                 .iter()
-                .map(类型显示)
+                .map(format_type_display)
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
         TypeNode::函数类型(_) => "函数".to_string(),
         TypeNode::元组类型(elems) => format!(
             "({})",
-            elems.iter().map(类型显示).collect::<Vec<_>>().join(", ")
+            elems
+                .iter()
+                .map(format_type_display)
+                .collect::<Vec<_>>()
+                .join(", ")
         ),
         other => format!("{:?}", other), // 兜底：未知节点仍可读
     }
@@ -60,7 +68,7 @@ impl TypeError {
 
     /// 覆写 span（模板串洞内错误：洞节点 span 是 (0,0)/洞内相对偏移，
     /// 统一改指外层模板串本体）。
-    pub fn 设span(&mut self, s: Span) {
+    pub fn with_span(&mut self, s: Span) {
         match self {
             TypeError::TypeMismatch { span, .. }
             | TypeError::UndefinedVariable { span, .. }
@@ -76,7 +84,7 @@ impl TypeError {
     /// 「变量 `x` 声明为 整数」），把带「却是」的实际情况写进 actual（如
     /// 「初值却是 字符串」）——两段直接拼接成完整句子；不带该约定的旧式
     /// 错误退化为通用文案。
-    pub fn 渲染人话(&self) -> String {
+    pub fn render_human(&self) -> String {
         match self {
             TypeError::TypeMismatch {
                 expected, actual, ..
@@ -116,7 +124,7 @@ pub fn render_diagnostic_line(
     error: &TypeError,
     location: Option<(&str, &str)>,
 ) -> String {
-    let mut text: String = error.渲染人话().chars().take(500).collect();
+    let mut text: String = error.render_human().chars().take(500).collect();
     // 「…却是…」那种 TypeMismatch 的文案本身没点明是类型问题，补个标签；
     // 旧式文案自带「类型不匹配: 期望 …」，别重复。
     if matches!(error, TypeError::TypeMismatch { actual, .. } if actual.contains("却是")) {
@@ -126,7 +134,7 @@ pub fn render_diagnostic_line(
     // span (0,0) = 该错误类还没接真实位置 → 只给文件名
     match location {
         Some((path, source)) if !(span.start == 0 && span.end == 0) => {
-            let (line, column) = crate::parser::span::偏移转行列(source, span.start);
+            let (line, column) = crate::parser::span::offset_to_line_col(source, span.start);
             format!(
                 "{}：{}:{}:{} {}",
                 severity,

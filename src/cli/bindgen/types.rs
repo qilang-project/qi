@@ -11,27 +11,27 @@ use serde_json::Value;
 
 /// C 类型翻过来的 qi 类型。只有这几种能出现在外部块里。
 #[derive(Clone, PartialEq, Debug)]
-pub(super) enum 映射 {
+pub(super) enum TypeMapping {
     整数,
     浮点数,
     字符串,
     指针,
     空,
     /// C 回调槽：`函数(形参...): 返回`
-    函数(Vec<映射>, Box<映射>),
+    函数(Vec<TypeMapping>, Box<TypeMapping>),
 }
 
-impl 映射 {
-    pub(super) fn 写法(&self) -> String {
+impl TypeMapping {
+    pub(super) fn qi_syntax(&self) -> String {
         match self {
-            映射::整数 => "整数".to_string(),
-            映射::浮点数 => "浮点数".to_string(),
-            映射::字符串 => "字符串".to_string(),
-            映射::指针 => "指针".to_string(),
-            映射::空 => "空".to_string(),
-            映射::函数(参, 返) => {
-                let ps: Vec<String> = 参.iter().map(|p| p.写法()).collect();
-                format!("函数({}): {}", ps.join(", "), 返.写法())
+            TypeMapping::整数 => "整数".to_string(),
+            TypeMapping::浮点数 => "浮点数".to_string(),
+            TypeMapping::字符串 => "字符串".to_string(),
+            TypeMapping::指针 => "指针".to_string(),
+            TypeMapping::空 => "空".to_string(),
+            TypeMapping::函数(参, 返) => {
+                let ps: Vec<String> = 参.iter().map(|p| p.qi_syntax()).collect();
+                format!("函数({}): {}", ps.join(", "), 返.qi_syntax())
             }
         }
     }
@@ -40,7 +40,7 @@ impl 映射 {
 // ───────────────────────── C 类型 → qi 类型 ─────────────────────────
 
 /// 取 (原始 qualType, 该用的类型串)。clang 给了 desugaredQualType 就用它。
-pub(super) fn 取类型串(t: &Value) -> (String, String) {
+pub(super) fn get_type_str(t: &Value) -> (String, String) {
     let 原 = t
         .get("qualType")
         .and_then(|v| v.as_str())
@@ -59,7 +59,7 @@ pub(super) fn 取类型串(t: &Value) -> (String, String) {
 /// 带括号的（函数指针 `int (*)(char *)`）原样放过 —— 这里的「把星号都挪到末尾」
 /// 对它是毁灭性的：`int (*)(void *)` 会被压成 `int ( ) ( void ) **`，
 /// 函数指针的形状就没了。这类串由 映射类型 单独走一条路，逐段再规范化。
-fn 规范化(s: &str) -> String {
+fn normalize_c_type(s: &str) -> String {
     if s.contains('(') {
         return s.split_whitespace().collect::<Vec<_>>().join(" ");
     }
@@ -90,15 +90,15 @@ fn 规范化(s: &str) -> String {
 }
 
 /// 按 typedef 表把类型串展开到底。`Bytef *` → `unsigned char *`。
-pub(super) fn 解别名(s: &str, 别名: &HashMap<String, String>) -> String {
-    let mut 当前 = 规范化(s);
+pub(super) fn resolve_typedef(s: &str, 别名: &HashMap<String, String>) -> String {
+    let mut 当前 = normalize_c_type(s);
     for _ in 0..16 {
-        let (基, 星) = 拆指针(&当前);
-        if !是标识符(&基) {
+        let (基, 星) = strip_pointer(&当前);
+        if !is_c_ident(&基) {
             break;
         }
         let Some(底) = 别名.get(&基) else { break };
-        let 新 = 规范化(底);
+        let 新 = normalize_c_type(底);
         // typedef struct Foo Foo; —— 展开后还是自己，停。
         let 展开 = if 星 == 0 {
             新.clone()
@@ -108,25 +108,25 @@ pub(super) fn 解别名(s: &str, 别名: &HashMap<String, String>) -> String {
         if 展开 == 当前 {
             break;
         }
-        当前 = 规范化(&展开);
+        当前 = normalize_c_type(&展开);
     }
     当前
 }
 
-fn 拆指针(s: &str) -> (String, usize) {
+fn strip_pointer(s: &str) -> (String, usize) {
     let 星 = s.chars().filter(|c| *c == '*').count();
     (s.replace('*', "").trim().to_string(), 星)
 }
 
-fn 是标识符(s: &str) -> bool {
+fn is_c_ident(s: &str) -> bool {
     !s.is_empty()
         && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
         && !s.chars().next().unwrap().is_ascii_digit()
 }
 
-const 浮点集: &[&str] = &["float", "double", "long double"];
+const FLOAT_TYPES: &[&str] = &["float", "double", "long double"];
 
-const 整数集: &[&str] = &[
+const INT_TYPES: &[&str] = &[
     "int",
     "signed",
     "signed int",
@@ -159,7 +159,7 @@ const 整数集: &[&str] = &[
 ];
 
 /// C 里宽度 < 64 位的有符号整数 —— 返回位会出 4294967295 那个坑。
-const 窄有符号集: &[&str] = &[
+const NARROW_SIGNED_TYPES: &[&str] = &[
     "int",
     "signed",
     "signed int",
@@ -172,14 +172,14 @@ const 窄有符号集: &[&str] = &[
     "wchar_t",
 ];
 
-pub(super) fn 是窄有符号整数(s: &str) -> bool {
-    let n = 规范化(s);
-    窄有符号集.contains(&n.as_str()) || n.starts_with("enum ")
+pub(super) fn is_narrow_signed_int(s: &str) -> bool {
+    let n = normalize_c_type(s);
+    NARROW_SIGNED_TYPES.contains(&n.as_str()) || n.starts_with("enum ")
 }
 
 /// 类型出现的位置 —— 同一个 `char *` 在三个位置要翻成三种东西。
 #[derive(Clone, Copy, PartialEq)]
-pub(super) enum 位置 {
+pub(super) enum TypePos {
     参数,
     返回,
     /// C 回调签名里（形参与返回都算）
@@ -198,18 +198,18 @@ pub(super) enum 位置 {
 ///   - 回调签名里：一律 指针。qi 的 字符串 是带隐藏 ARC header 的堆对象，
 ///     让 qi 回调按 字符串 接住 C 递来的裸 `const char*`，第一次读 header
 ///     就越界到串数据前面去了（这条是编译器 校验回调签名 定的，不是这里加的）。
-pub(super) fn 映射类型(
+pub(super) fn map_c_type(
     用: &str,
     原: &str,
     别名: &HashMap<String, String>,
-    位: 位置,
-) -> Result<映射, String> {
-    let 回调内 = 位 == 位置::回调;
+    位: TypePos,
+) -> Result<TypeMapping, String> {
+    let 回调内 = 位 == TypePos::回调;
     // va_list 在 arm64 上 desugar 成 char*，放过去会被当成字符串，必须先拦。
     if 原.contains("va_list") || 用.contains("va_list") {
         return Err("是 va_list —— 没有对应的 qi 类型".to_string());
     }
-    let s = 解别名(用, 别名);
+    let s = resolve_typedef(用, 别名);
 
     if s.contains("(^)") {
         return Err("是 Objective-C block —— 不是 C 函数指针".to_string());
@@ -220,10 +220,10 @@ pub(super) fn 映射类型(
         }
         let 返回串 = s[..i].trim().to_string();
         let 尾 = &s[i + 3..];
-        let 参数串 = 括号内容(尾).ok_or_else(|| format!("函数指针类型 `{}` 看不懂", s))?;
-        let 返回 = 映射类型(&返回串, &返回串, 别名, 位置::回调)?;
+        let 参数串 = paren_contents(尾).ok_or_else(|| format!("函数指针类型 `{}` 看不懂", s))?;
+        let 返回 = map_c_type(&返回串, &返回串, 别名, TypePos::回调)?;
         let mut 参数 = Vec::new();
-        for p in 顶层逗号分割(&参数串) {
+        for p in split_top_commas(&参数串) {
             let p = p.trim();
             if p == "void" || p.is_empty() {
                 continue;
@@ -231,32 +231,32 @@ pub(super) fn 映射类型(
             if p == "..." {
                 return Err("是变参回调 —— C 回调槽不支持 `...`".to_string());
             }
-            参数.push(映射类型(p, p, 别名, 位置::回调)?);
+            参数.push(map_c_type(p, p, 别名, TypePos::回调)?);
         }
-        return Ok(映射::函数(参数, Box::new(返回)));
+        return Ok(TypeMapping::函数(参数, Box::new(返回)));
     }
     // 数组形参在 C 里退化成指针，clang 一般已经给成指针；兜个底。
     if s.contains('[') {
-        return Ok(映射::指针);
+        return Ok(TypeMapping::指针);
     }
     if s.ends_with('*') {
-        let (基, 星) = 拆指针(&s);
+        let (基, 星) = strip_pointer(&s);
         if 星 == 1 && 基 == "char" && !回调内 {
-            let 只读 = 位 == 位置::返回 || 指针指向常量(用) || 指针指向常量(原);
+            let 只读 = 位 == TypePos::返回 || ptr_points_to_const(用) || ptr_points_to_const(原);
             if 只读 {
-                return Ok(映射::字符串);
+                return Ok(TypeMapping::字符串);
             }
         }
-        return Ok(映射::指针);
+        return Ok(TypeMapping::指针);
     }
     if s == "void" {
-        return Ok(映射::空);
+        return Ok(TypeMapping::空);
     }
-    if 浮点集.contains(&s.as_str()) {
-        return Ok(映射::浮点数);
+    if FLOAT_TYPES.contains(&s.as_str()) {
+        return Ok(TypeMapping::浮点数);
     }
-    if 整数集.contains(&s.as_str()) || s.starts_with("enum ") {
-        return Ok(映射::整数);
+    if INT_TYPES.contains(&s.as_str()) || s.starts_with("enum ") {
+        return Ok(TypeMapping::整数);
     }
     if s.starts_with("struct ") || s.starts_with("union ") {
         return Err(format!(
@@ -269,7 +269,7 @@ pub(super) fn 映射类型(
 
 /// 指针**指向的东西**是不是 const。看最后一个 `*` 前面有没有 const：
 /// `const char *`（指向常量）→ 真；`char *const`（指针本身是常量，内容可写）→ 假。
-fn 指针指向常量(s: &str) -> bool {
+fn ptr_points_to_const(s: &str) -> bool {
     match s.rfind('*') {
         Some(i) => s[..i].contains("const"),
         None => false,
@@ -277,7 +277,7 @@ fn 指针指向常量(s: &str) -> bool {
 }
 
 /// 从函数类型串 `RET (ARGS)` 里切出 RET：从尾巴上那个 `)` 反向配对找到它的 `(`。
-pub(super) fn 拆返回类型(函数类型: &str) -> Option<String> {
+pub(super) fn split_ret_type(函数类型: &str) -> Option<String> {
     let s = 函数类型.trim();
     if !s.ends_with(')') {
         return None;
@@ -306,7 +306,7 @@ pub(super) fn 拆返回类型(函数类型: &str) -> Option<String> {
 }
 
 /// 取开头那个 `(...)` 里的内容（要求 s 以 `(` 开头）。
-fn 括号内容(s: &str) -> Option<String> {
+fn paren_contents(s: &str) -> Option<String> {
     let s = s.trim_start();
     let 字节: Vec<char> = s.chars().collect();
     if 字节.first() != Some(&'(') {
@@ -328,7 +328,7 @@ fn 括号内容(s: &str) -> Option<String> {
     None
 }
 
-fn 顶层逗号分割(s: &str) -> Vec<String> {
+fn split_top_commas(s: &str) -> Vec<String> {
     let mut 出 = Vec::new();
     let mut 深 = 0i32;
     let mut 当前 = String::new();
@@ -358,7 +358,7 @@ fn 顶层逗号分割(s: &str) -> Vec<String> {
 
 /// 只收「纯数字字面量」的宏。返回 qi 写得出来的十进制文本。
 /// qi 没有 `0x` 字面量，十六/八进制在这里就换算成十进制。
-pub(super) fn 数字字面量(原: &str) -> Option<String> {
+pub(super) fn parse_numeric_macro(原: &str) -> Option<String> {
     let mut s = 原.trim();
     if s.is_empty() {
         return None;
@@ -376,9 +376,9 @@ pub(super) fn 数字字面量(原: &str) -> Option<String> {
         let t = 当前.trim().to_string();
         if t.starts_with('(')
             && t.ends_with(')')
-            && 括号内容(&t).map(|c| c.len() + 2) == Some(t.len())
+            && paren_contents(&t).map(|c| c.len() + 2) == Some(t.len())
         {
-            当前 = 括号内容(&t)?;
+            当前 = paren_contents(&t)?;
             continue;
         }
         当前 = t;
@@ -445,13 +445,13 @@ pub(super) fn 数字字面量(原: &str) -> Option<String> {
 mod 测 {
     use super::*;
 
-    fn 空表() -> HashMap<String, String> {
+    fn empty_typedefs() -> HashMap<String, String> {
         HashMap::new()
     }
 
     #[test]
-    fn 标量映射() {
-        let m = 空表();
+    fn test_scalar_mapping() {
+        let m = empty_typedefs();
         // size_t / int64_t 这类由 clang 给 desugaredQualType（或走 typedef 表），
         // 到这里已经是 unsigned long / long long 了，见 typedef展开。
         for c in [
@@ -462,161 +462,172 @@ mod 测 {
             "char",
             "_Bool",
         ] {
-            assert_eq!(映射类型(c, c, &m, 位置::参数).unwrap(), 映射::整数, "{}", c);
+            assert_eq!(
+                map_c_type(c, c, &m, TypePos::参数).unwrap(),
+                TypeMapping::整数,
+                "{}",
+                c
+            );
         }
         assert_eq!(
-            映射类型("double", "double", &m, 位置::参数).unwrap(),
-            映射::浮点数
+            map_c_type("double", "double", &m, TypePos::参数).unwrap(),
+            TypeMapping::浮点数
         );
-        assert_eq!(映射类型("void", "void", &m, 位置::返回).unwrap(), 映射::空);
+        assert_eq!(
+            map_c_type("void", "void", &m, TypePos::返回).unwrap(),
+            TypeMapping::空
+        );
     }
 
     #[test]
-    fn 指针与字符串() {
-        let m = 空表();
+    fn test_ptr_and_string() {
+        let m = empty_typedefs();
         assert_eq!(
-            映射类型("const char *", "const char *", &m, 位置::参数).unwrap(),
-            映射::字符串
+            map_c_type("const char *", "const char *", &m, TypePos::参数).unwrap(),
+            TypeMapping::字符串
         );
         // 回调签名里 char* 必须降成 指针（qi 的 字符串 是带 ARC header 的堆对象）
         assert_eq!(
-            映射类型("const char *", "const char *", &m, 位置::回调).unwrap(),
-            映射::指针
+            map_c_type("const char *", "const char *", &m, TypePos::回调).unwrap(),
+            TypeMapping::指针
         );
         // 非 const 的 char* 形参多半是输出缓冲区（gzgets 的 buf），翻成 字符串
         // 就等于把 qi 的 ARC 堆串交给 C 去写 —— 只给 指针。
         assert_eq!(
-            映射类型("char *", "char *", &m, 位置::参数).unwrap(),
-            映射::指针
+            map_c_type("char *", "char *", &m, TypePos::参数).unwrap(),
+            TypeMapping::指针
         );
         // 返回位不管 const 与否都是 字符串：调用点会拷一份，只读，安全。
         assert_eq!(
-            映射类型("char *", "char *", &m, 位置::返回).unwrap(),
-            映射::字符串
+            map_c_type("char *", "char *", &m, TypePos::返回).unwrap(),
+            TypeMapping::字符串
         );
         // `char *const` 是「指针本身 const」，内容照样可写 → 仍是 指针
         assert_eq!(
-            映射类型("char *const", "char *const", &m, 位置::参数).unwrap(),
-            映射::指针
+            map_c_type("char *const", "char *const", &m, TypePos::参数).unwrap(),
+            TypeMapping::指针
         );
         assert_eq!(
-            映射类型("char **", "char **", &m, 位置::参数).unwrap(),
-            映射::指针
+            map_c_type("char **", "char **", &m, TypePos::参数).unwrap(),
+            TypeMapping::指针
         );
         assert_eq!(
-            映射类型("unsigned char *", "unsigned char *", &m, 位置::参数).unwrap(),
-            映射::指针
+            map_c_type("unsigned char *", "unsigned char *", &m, TypePos::参数).unwrap(),
+            TypeMapping::指针
         );
         assert_eq!(
-            映射类型("struct Foo *", "struct Foo *", &m, 位置::参数).unwrap(),
-            映射::指针
+            map_c_type("struct Foo *", "struct Foo *", &m, TypePos::参数).unwrap(),
+            TypeMapping::指针
         );
     }
 
     #[test]
-    fn typedef展开() {
-        let mut m = 空表();
+    fn test_typedef_expand() {
+        let mut m = empty_typedefs();
         m.insert("Bytef".into(), "unsigned char".into());
         m.insert("uLong".into(), "unsigned long".into());
         m.insert("uLongf".into(), "uLong".into());
         m.insert("gzFile".into(), "struct gzFile_s *".into());
         assert_eq!(
-            映射类型("Bytef *", "Bytef *", &m, 位置::参数).unwrap(),
-            映射::指针
+            map_c_type("Bytef *", "Bytef *", &m, TypePos::参数).unwrap(),
+            TypeMapping::指针
         );
         assert_eq!(
-            映射类型("uLongf *", "uLongf *", &m, 位置::参数).unwrap(),
-            映射::指针
+            map_c_type("uLongf *", "uLongf *", &m, TypePos::参数).unwrap(),
+            TypeMapping::指针
         );
         assert_eq!(
-            映射类型("uLong", "uLong", &m, 位置::参数).unwrap(),
-            映射::整数
+            map_c_type("uLong", "uLong", &m, TypePos::参数).unwrap(),
+            TypeMapping::整数
         );
         assert_eq!(
-            映射类型("gzFile", "gzFile", &m, 位置::参数).unwrap(),
-            映射::指针
+            map_c_type("gzFile", "gzFile", &m, TypePos::参数).unwrap(),
+            TypeMapping::指针
         );
     }
 
     #[test]
-    fn 自指typedef不死循环() {
-        let mut m = 空表();
+    fn test_self_ref_typedef_no_loop() {
+        let mut m = empty_typedefs();
         m.insert("Foo".into(), "struct Foo".into());
-        assert_eq!(解别名("Foo *", &m), "struct Foo *");
+        assert_eq!(resolve_typedef("Foo *", &m), "struct Foo *");
     }
 
     #[test]
-    fn 函数指针typedef展开() {
+    fn test_fn_ptr_typedef_expand() {
         // zlib 的 in_func：typedef 后面藏着函数指针，展开时不能被「星号挪末尾」压坏
-        let mut m = 空表();
+        let mut m = empty_typedefs();
         m.insert(
             "in_func".into(),
             "unsigned int (*)(void *, unsigned char **)".into(),
         );
-        let t = 映射类型("in_func", "in_func", &m, 位置::参数).unwrap();
-        assert_eq!(t.写法(), "函数(指针, 指针): 整数");
+        let t = map_c_type("in_func", "in_func", &m, TypePos::参数).unwrap();
+        assert_eq!(t.qi_syntax(), "函数(指针, 指针): 整数");
     }
 
     #[test]
-    fn 函数指针参数() {
-        let m = 空表();
-        let t = 映射类型(
+    fn test_fn_ptr_param() {
+        let m = empty_typedefs();
+        let t = map_c_type(
             "int (*)(const char *, void *)",
             "int (*)(const char *, void *)",
             &m,
-            位置::参数,
+            TypePos::参数,
         )
         .unwrap();
-        assert_eq!(t.写法(), "函数(指针, 指针): 整数");
-        let v = 映射类型("void (*)(void)", "void (*)(void)", &m, 位置::参数).unwrap();
-        assert_eq!(v.写法(), "函数(): 空");
+        assert_eq!(t.qi_syntax(), "函数(指针, 指针): 整数");
+        let v = map_c_type("void (*)(void)", "void (*)(void)", &m, TypePos::参数).unwrap();
+        assert_eq!(v.qi_syntax(), "函数(): 空");
     }
 
     #[test]
-    fn 结构体按值被拒() {
-        let m = 空表();
-        assert!(映射类型("struct Pair", "struct Pair", &m, 位置::参数).is_err());
-        assert!(映射类型("va_list", "char *", &m, 位置::参数).is_err());
+    fn test_struct_by_val_rejected() {
+        let m = empty_typedefs();
+        assert!(map_c_type("struct Pair", "struct Pair", &m, TypePos::参数).is_err());
+        assert!(map_c_type("va_list", "char *", &m, TypePos::参数).is_err());
     }
 
     #[test]
-    fn 返回类型切分() {
-        assert_eq!(拆返回类型("int (int, int)").unwrap(), "int");
-        assert_eq!(拆返回类型("const char *(void)").unwrap(), "const char *");
+    fn test_split_ret_type() {
+        assert_eq!(split_ret_type("int (int, int)").unwrap(), "int");
         assert_eq!(
-            拆返回类型("void (int *, size_t, int (*)(const char *, void *), void *)").unwrap(),
+            split_ret_type("const char *(void)").unwrap(),
+            "const char *"
+        );
+        assert_eq!(
+            split_ret_type("void (int *, size_t, int (*)(const char *, void *), void *)").unwrap(),
             "void"
         );
         // 返回函数指针：判不出干净的返回类型，直接不要
-        assert!(拆返回类型("int (*(int))(void)").is_none());
+        assert!(split_ret_type("int (*(int))(void)").is_none());
     }
 
     #[test]
-    fn 宏字面量() {
-        assert_eq!(数字字面量("0").unwrap(), "0");
-        assert_eq!(数字字面量("(-1)").unwrap(), "-1");
-        assert_eq!(数字字面量("0x12c0").unwrap(), "4800");
-        assert_eq!(数字字面量("16U").unwrap(), "16");
-        assert_eq!(数字字面量("1L").unwrap(), "1");
-        assert_eq!(数字字面量("3.5").unwrap(), "3.5");
+    fn test_macro_literals() {
+        assert_eq!(parse_numeric_macro("0").unwrap(), "0");
+        assert_eq!(parse_numeric_macro("(-1)").unwrap(), "-1");
+        assert_eq!(parse_numeric_macro("0x12c0").unwrap(), "4800");
+        assert_eq!(parse_numeric_macro("16U").unwrap(), "16");
+        assert_eq!(parse_numeric_macro("1L").unwrap(), "1");
+        assert_eq!(parse_numeric_macro("3.5").unwrap(), "3.5");
         // qi 没有科学计数法字面量，得展成十进制（math.h 的 X_TLOSS 就长这样）
         assert_eq!(
-            数字字面量("1.414847550405688e16").unwrap(),
+            parse_numeric_macro("1.414847550405688e16").unwrap(),
             "14148475504056880.0"
         );
-        assert_eq!(数字字面量("2.0e0").unwrap(), "2.0");
-        assert_eq!(数字字面量("0755").unwrap(), "493");
-        assert!(数字字面量("\"1.2.12\"").is_none());
-        assert!(数字字面量("some_call(x)").is_none());
+        assert_eq!(parse_numeric_macro("2.0e0").unwrap(), "2.0");
+        assert_eq!(parse_numeric_macro("0755").unwrap(), "493");
+        assert!(parse_numeric_macro("\"1.2.12\"").is_none());
+        assert!(parse_numeric_macro("some_call(x)").is_none());
     }
 
     #[test]
-    fn 窄返回识别() {
-        assert!(是窄有符号整数("int"));
-        assert!(是窄有符号整数("short"));
-        assert!(是窄有符号整数("enum Color"));
-        assert!(!是窄有符号整数("long"));
-        assert!(!是窄有符号整数("unsigned long"));
-        assert!(!是窄有符号整数("double"));
+    fn test_narrow_ret_detection() {
+        assert!(is_narrow_signed_int("int"));
+        assert!(is_narrow_signed_int("short"));
+        assert!(is_narrow_signed_int("enum Color"));
+        assert!(!is_narrow_signed_int("long"));
+        assert!(!is_narrow_signed_int("unsigned long"));
+        assert!(!is_narrow_signed_int("double"));
     }
 }

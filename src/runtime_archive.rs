@@ -173,14 +173,14 @@ impl QiCompiler {
     pub(crate) fn find_host_runtime_library(&self, gui: bool) -> Result<PathBuf, CompilerError> {
         if gui {
             if let Some(p) = Self::find_gui_runtime_library() {
-                Self::提醒归档过期(&p);
+                Self::warn_stale_archive(&p);
                 return Ok(p);
             }
         }
         if let Ok(p) = std::env::var("QI_RUNTIME_LIB") {
             let path = PathBuf::from(p);
             if path.exists() {
-                Self::提醒归档过期(&path);
+                Self::warn_stale_archive(&path);
                 return Ok(path);
             }
         }
@@ -191,7 +191,7 @@ impl QiCompiler {
         if let Some(prefix) = exe.parent().and_then(|p| p.parent()) {
             let p = prefix.join("lib/qi").join(归档名);
             if p.exists() {
-                Self::提醒归档过期(&p);
+                Self::warn_stale_archive(&p);
                 return Ok(p);
             }
         }
@@ -200,7 +200,7 @@ impl QiCompiler {
             for profile in ["debug", "release"] {
                 let p = ws.join("qi-runtime/target").join(profile).join(归档名);
                 if p.exists() {
-                    Self::提醒归档过期(&p);
+                    Self::warn_stale_archive(&p);
                     return Ok(p);
                 }
             }

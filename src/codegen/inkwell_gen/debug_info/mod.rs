@@ -602,7 +602,7 @@ mod tests {
         let fi = FileDebugInfo::new(f, 源.to_string());
         for 偏移 in 0..源.len() {
             let (行1, 列1) = fi.line_col(偏移);
-            let (行2, 列2) = crate::parser::span::偏移转行列(源, 偏移);
+            let (行2, 列2) = crate::parser::span::offset_to_line_col(源, 偏移);
             assert_eq!(
                 (行1, 列1),
                 (行2 as u32, 列2 as u32),

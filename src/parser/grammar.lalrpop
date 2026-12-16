@@ -812,10 +812,10 @@ DeferExpr: AstNode = {
         name,
         span: Span::new(sp_l, sp_r),
     }),
-    <sp_l:@L> <callee:DeferExpr> "::" "<" <targs:GenericArgsClosed> "(" <args:ExprList> ")" <sp_r:@R> =>? 泛型调用动作3(callee, targs, args, sp_l, sp_r),
-    <sp_l:@L> <callee:DeferExpr> "::" "<" <targs:GenericArgsClosed> "(" ")" <sp_r:@R> =>? 泛型调用动作3(callee, targs, vec![], sp_l, sp_r),
-    <sp_l:@L> <callee:DeferExpr> "::" "<" <targs:GenericArgsClosed> "（" <args:ExprList> "）" <sp_r:@R> =>? 泛型调用动作3(callee, targs, args, sp_l, sp_r),
-    <sp_l:@L> <callee:DeferExpr> "::" "<" <targs:GenericArgsClosed> "（" "）" <sp_r:@R> =>? 泛型调用动作3(callee, targs, vec![], sp_l, sp_r),
+    <sp_l:@L> <callee:DeferExpr> "::" "<" <targs:GenericArgsClosed> "(" <args:ExprList> ")" <sp_r:@R> =>? make_generic_call(callee, targs, args, sp_l, sp_r),
+    <sp_l:@L> <callee:DeferExpr> "::" "<" <targs:GenericArgsClosed> "(" ")" <sp_r:@R> =>? make_generic_call(callee, targs, vec![], sp_l, sp_r),
+    <sp_l:@L> <callee:DeferExpr> "::" "<" <targs:GenericArgsClosed> "（" <args:ExprList> "）" <sp_r:@R> =>? make_generic_call(callee, targs, args, sp_l, sp_r),
+    <sp_l:@L> <callee:DeferExpr> "::" "<" <targs:GenericArgsClosed> "（" "）" <sp_r:@R> =>? make_generic_call(callee, targs, vec![], sp_l, sp_r),
     <sp_l:@L> <base:DeferExpr> "::" <method:MethodIdentifier> <sp_r:@R> => AstNode::字段访问表达式(FieldAccessExpression {
         object: Box::new(base),
         field: format!("::{}", method),
@@ -1644,10 +1644,10 @@ Precedence7: AstNode = {
 Precedence8: AstNode = {
     // 显式泛型调用（turbofish）：最大::<整数>(3, 5) / 嵌套 最大::<盒装<整数>>(...)
     // 纯 LR(1) 下 `最大<整数>(3,5)` 与比较 `a<b` 单 token 前瞻不可判定（Rust 同因取舍）。
-    <sp_l:@L> <callee:Precedence8> "::" "<" <targs:GenericArgsClosed> "(" <args:ExprList> ")" <sp_r:@R> =>? 泛型调用动作3(callee, targs, args, sp_l, sp_r),
-    <sp_l:@L> <callee:Precedence8> "::" "<" <targs:GenericArgsClosed> "(" ")" <sp_r:@R> =>? 泛型调用动作3(callee, targs, vec![], sp_l, sp_r),
-    <sp_l:@L> <callee:Precedence8> "::" "<" <targs:GenericArgsClosed> "（" <args:ExprList> "）" <sp_r:@R> =>? 泛型调用动作3(callee, targs, args, sp_l, sp_r),
-    <sp_l:@L> <callee:Precedence8> "::" "<" <targs:GenericArgsClosed> "（" "）" <sp_r:@R> =>? 泛型调用动作3(callee, targs, vec![], sp_l, sp_r),
+    <sp_l:@L> <callee:Precedence8> "::" "<" <targs:GenericArgsClosed> "(" <args:ExprList> ")" <sp_r:@R> =>? make_generic_call(callee, targs, args, sp_l, sp_r),
+    <sp_l:@L> <callee:Precedence8> "::" "<" <targs:GenericArgsClosed> "(" ")" <sp_r:@R> =>? make_generic_call(callee, targs, vec![], sp_l, sp_r),
+    <sp_l:@L> <callee:Precedence8> "::" "<" <targs:GenericArgsClosed> "（" <args:ExprList> "）" <sp_r:@R> =>? make_generic_call(callee, targs, args, sp_l, sp_r),
+    <sp_l:@L> <callee:Precedence8> "::" "<" <targs:GenericArgsClosed> "（" "）" <sp_r:@R> =>? make_generic_call(callee, targs, vec![], sp_l, sp_r),
     <sp_l:@L> <base:Precedence8> "::" <method:MethodIdentifier> <sp_r:@R> => {
         // Static method call: Type::method parsed as a field access for now
         // The codegen layer will convert this to the appropriate static method call

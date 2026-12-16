@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 
 /// 一个外部块解析出来的链接目标。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum 链接项 {
+pub enum LinkItem {
     /// 按名字找：`-l<名>`，配合 `-L` 搜索路径。
     库名(String),
     /// 直链文件：绝对路径直接放进链接命令（不经过 `-l` 的命名约定）。
@@ -30,10 +30,10 @@ pub enum 链接项 {
 /// `lib` 是 Windows/MSVC 的静态库后缀（`qitest.lib`）。少了它，Windows 上写
 /// `外部 "qitest.lib"` 会被当成库名 → `-lqitest.lib` → clang 再补一次后缀
 /// 变成 `qitest.lib.lib`，报的是「打不开 qitest.lib.lib」这种没人写过的名字。
-const 直链后缀: &[&str] = &["a", "dylib", "so", "dll", "o", "lib"];
+const DIRECT_LINK_EXTS: &[&str] = &["a", "dylib", "so", "dll", "o", "lib"];
 
 /// framework 写法的两种前缀（英文的是文档写法，中文的顺手也认）。
-const 框架前缀: &[&str] = &["framework:", "框架:"];
+const FRAMEWORK_PREFIXES: &[&str] = &["framework:", "框架:"];
 
 /// 解析一个 `外部 "..."` 的库名。
 ///
@@ -43,7 +43,7 @@ const 框架前缀: &[&str] = &["framework:", "框架:"];
 /// 会变成常态。这跟导入解析用源文件位置找 qi_packages 是同一个道理。
 ///
 /// 空串返回 `Ok(None)`（历史语义：不额外链接任何东西）。
-pub fn 解析外部库名(原始: &str, 源目录: &Path) -> Result<Option<链接项>, String> {
+pub fn parse_extern_lib_name(原始: &str, 源目录: &Path) -> Result<Option<LinkItem>, String> {
     let 名 = 原始.trim();
     if 名.is_empty() {
         return Ok(None);
@@ -51,7 +51,7 @@ pub fn 解析外部库名(原始: &str, 源目录: &Path) -> Result<Option<链�
 
     // ① framework:Name —— macOS 专属，非 mac 上到发参数那一步再报错（这里只管解析，
     //    因为交叉编译时「宿主是 mac、目标是 linux」也该报错，判断得看目标而非宿主）。
-    for 前缀 in 框架前缀 {
+    for 前缀 in FRAMEWORK_PREFIXES {
         if let Some(余) = 名.strip_prefix(前缀) {
             let 框架名 = 余.trim();
             if 框架名.is_empty() {
@@ -60,12 +60,12 @@ pub fn 解析外部库名(原始: &str, 源目录: &Path) -> Result<Option<链�
                     原始, 前缀
                 ));
             }
-            return Ok(Some(链接项::框架(框架名.to_string())));
+            return Ok(Some(LinkItem::框架(框架名.to_string())));
         }
     }
 
     // ② 直链文件：含路径分隔符，或以库文件后缀结尾。
-    if 是直链写法(名) {
+    if is_direct_link_spec(名) {
         let 原路径 = PathBuf::from(名);
         let 全路径 = if 原路径.is_absolute() {
             原路径
@@ -82,22 +82,22 @@ pub fn 解析外部库名(原始: &str, 源目录: &Path) -> Result<Option<链�
         }
         // 规范化成绝对路径：链接命令的工作目录不保证等于源目录。
         let 全路径 = std::fs::canonicalize(&全路径).unwrap_or(全路径);
-        return Ok(Some(链接项::文件(全路径)));
+        return Ok(Some(LinkItem::文件(全路径)));
     }
 
     // ③ 普通库名 → -l<名>
-    Ok(Some(链接项::库名(名.to_string())))
+    Ok(Some(LinkItem::库名(名.to_string())))
 }
 
 /// 库名看着像个文件路径吗？含路径分隔符，或后缀是已知的库文件后缀。
-fn 是直链写法(名: &str) -> bool {
+fn is_direct_link_spec(名: &str) -> bool {
     if 名.contains('/') || 名.contains(std::path::MAIN_SEPARATOR) {
         return true;
     }
     Path::new(名)
         .extension()
         .and_then(|e| e.to_str())
-        .map(|e| 直链后缀.contains(&e.to_ascii_lowercase().as_str()))
+        .map(|e| DIRECT_LINK_EXTS.contains(&e.to_ascii_lowercase().as_str()))
         .unwrap_or(false)
 }
 
@@ -109,7 +109,7 @@ fn 是直链写法(名: &str) -> bool {
 /// 存在性：**CLI 传的目录不存在直接报错**（人手写的，写错就该当场说）；
 /// 环境变量里的不存在则静默跳过 —— 这是 PATH 类变量的惯例，一台机器上的
 /// 通用配置不该因为某个可选目录没装就让所有编译失败。
-pub fn 库搜索路径(cli路径: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
+pub fn lib_search_paths(cli路径: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
     let mut 结果: Vec<PathBuf> = Vec::new();
     for p in cli路径 {
         if !p.exists() {
@@ -125,7 +125,7 @@ pub fn 库搜索路径(cli路径: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
                 p.display()
             ));
         }
-        加入去重(&mut 结果, p.clone());
+        push_unique_path(&mut 结果, p.clone());
     }
     if let Ok(值) = std::env::var("QI_LIBRARY_PATH") {
         // PATH 式多路径（Unix `:`、Windows `;`）；split_paths 对单路径原样返回。
@@ -133,13 +133,13 @@ pub fn 库搜索路径(cli路径: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
             if p.as_os_str().is_empty() || !p.is_dir() {
                 continue;
             }
-            加入去重(&mut 结果, p);
+            push_unique_path(&mut 结果, p);
         }
     }
     Ok(结果)
 }
 
-fn 加入去重(列表: &mut Vec<PathBuf>, p: PathBuf) {
+fn push_unique_path(列表: &mut Vec<PathBuf>, p: PathBuf) {
     if !列表.iter().any(|x| *x == p) {
         列表.push(p);
     }
@@ -152,35 +152,35 @@ fn 加入去重(列表: &mut Vec<PathBuf>, p: PathBuf) {
 /// 于是 `外部 "c" { 函数 qsort(...); }` 这种完全正常的写法在 Windows 上会
 /// 挂在 `LNK1104: cannot open file 'c.lib'` —— 报错还指向一个用户没写过的文件名。
 /// unix 上 `-lc`/`-lm` 是对的，所以只在目标是 Windows 时丢。
-const WINDOWS_内建库: &[&str] = &["c", "m"];
+const WINDOWS_BUILTIN_LIBS: &[&str] = &["c", "m"];
 
 /// 把搜索路径 + 链接项追加到链接命令上。`-L` 全部排在前面，再是各链接项。
 ///
 /// `目标是mac` / `目标是windows` 看的都是**编译目标**而非宿主：mac 上交叉编译到
 /// Linux 时 `framework:` 一样是错的。
-pub fn 追加链接参数(
+pub fn append_link_args(
     命令: &mut std::process::Command,
     搜索路径: &[PathBuf],
-    链接项列表: &[链接项],
-    目标是mac: bool,
-    目标是windows: bool,
+    链接项列表: &[LinkItem],
+    is_mac_target: bool,
+    is_windows_target: bool,
 ) -> Result<(), String> {
     for p in 搜索路径 {
         命令.arg(format!("-L{}", p.display()));
     }
     for 项 in 链接项列表 {
         match 项 {
-            链接项::库名(名) => {
-                if 目标是windows && WINDOWS_内建库.contains(&名.as_str()) {
+            LinkItem::库名(名) => {
+                if is_windows_target && WINDOWS_BUILTIN_LIBS.contains(&名.as_str()) {
                     continue;
                 }
                 命令.arg(format!("-l{}", 名));
             }
-            链接项::文件(路径) => {
+            LinkItem::文件(路径) => {
                 命令.arg(路径);
             }
-            链接项::框架(名) => {
-                if !目标是mac {
+            LinkItem::框架(名) => {
+                if !is_mac_target {
                     return Err(format!(
                         "外部 \"framework:{}\"：framework 是 macOS 专有的链接方式，\n\
                          当前编译目标不是 macOS。改用 `外部 \"{}\"`（-l）或换成该平台上的等价库。",
@@ -199,59 +199,64 @@ mod 测试 {
     use super::*;
 
     #[test]
-    fn 普通库名走短横l() {
+    fn plain_lib_uses_dash_l() {
         let d = std::env::temp_dir();
         assert_eq!(
-            解析外部库名("m", &d).unwrap(),
-            Some(链接项::库名("m".into()))
+            parse_extern_lib_name("m", &d).unwrap(),
+            Some(LinkItem::库名("m".into()))
         );
         // 前后空白无所谓
         assert_eq!(
-            解析外部库名("  pq  ", &d).unwrap(),
-            Some(链接项::库名("pq".into()))
+            parse_extern_lib_name("  pq  ", &d).unwrap(),
+            Some(LinkItem::库名("pq".into()))
         );
     }
 
     #[test]
-    fn 空串不链接() {
-        assert_eq!(解析外部库名("   ", &std::env::temp_dir()).unwrap(), None);
+    fn empty_name_skips_link() {
+        assert_eq!(
+            parse_extern_lib_name("   ", &std::env::temp_dir()).unwrap(),
+            None
+        );
     }
 
     #[test]
-    fn framework前缀() {
+    fn framework_prefix() {
         let d = std::env::temp_dir();
         assert_eq!(
-            解析外部库名("framework:Accelerate", &d).unwrap(),
-            Some(链接项::框架("Accelerate".into()))
+            parse_extern_lib_name("framework:Accelerate", &d).unwrap(),
+            Some(LinkItem::框架("Accelerate".into()))
         );
         assert_eq!(
-            解析外部库名("框架:CoreFoundation", &d).unwrap(),
-            Some(链接项::框架("CoreFoundation".into()))
+            parse_extern_lib_name("框架:CoreFoundation", &d).unwrap(),
+            Some(LinkItem::框架("CoreFoundation".into()))
         );
-        assert!(解析外部库名("framework:", &d).is_err());
+        assert!(parse_extern_lib_name("framework:", &d).is_err());
     }
 
     #[test]
-    fn 直链相对路径以源目录为基准() {
+    fn direct_link_rel_path_from_src_dir() {
         let 临时 = std::env::temp_dir().join(format!("qi链接测试_{}", std::process::id()));
         let 子 = 临时.join("本地库");
         std::fs::create_dir_all(&子).unwrap();
         let 库 = 子.join("libfoo.a");
         std::fs::write(&库, b"not really an archive").unwrap();
 
-        let 项 = 解析外部库名("本地库/libfoo.a", &临时).unwrap().unwrap();
+        let 项 = parse_extern_lib_name("本地库/libfoo.a", &临时)
+            .unwrap()
+            .unwrap();
         match 项 {
-            链接项::文件(p) => assert!(p.ends_with("本地库/libfoo.a"), "得到 {}", p.display()),
+            LinkItem::文件(p) => assert!(p.ends_with("本地库/libfoo.a"), "得到 {}", p.display()),
             其他 => panic!("应当解析成直链文件，实际 {:?}", 其他),
         }
         // 换个基准目录就找不到 —— 证明基准确实是源目录而非 CWD
-        assert!(解析外部库名("本地库/libfoo.a", &std::env::temp_dir()).is_err());
+        assert!(parse_extern_lib_name("本地库/libfoo.a", &std::env::temp_dir()).is_err());
         std::fs::remove_dir_all(&临时).ok();
     }
 
     #[test]
-    fn 后缀也算直链且文件不存在要报人话() {
-        let e = 解析外部库名("libfoo.a", &std::env::temp_dir()).unwrap_err();
+    fn ext_counts_as_direct_link_and_missing_errors() {
+        let e = parse_extern_lib_name("libfoo.a", &std::env::temp_dir()).unwrap_err();
         assert!(e.contains("找不到这个库文件"), "错误信息: {}", e);
         assert!(
             e.contains("源文件所在目录"),
@@ -261,12 +266,12 @@ mod 测试 {
     }
 
     #[test]
-    fn 非mac目标遇到框架要报错() {
+    fn non_mac_rejects_framework() {
         let mut cmd = std::process::Command::new("true");
-        let e = 追加链接参数(
+        let e = append_link_args(
             &mut cmd,
             &[],
-            &[链接项::框架("Accelerate".into())],
+            &[LinkItem::框架("Accelerate".into())],
             false,
             false,
         )
@@ -277,15 +282,15 @@ mod 测试 {
     /// Windows 目标上 `外部 "c"`/`外部 "m"` 不该发 -l（MSVC 没有 c.lib/m.lib），
     /// 别的库名照发；非 Windows 目标一律照发。
     #[test]
-    fn windows目标丢掉内建库名() {
+    fn windows_drops_builtin_libs() {
         let 项 = [
-            链接项::库名("c".into()),
-            链接项::库名("m".into()),
-            链接项::库名("qitest".into()),
+            LinkItem::库名("c".into()),
+            LinkItem::库名("m".into()),
+            LinkItem::库名("qitest".into()),
         ];
 
         let mut win = std::process::Command::new("clang");
-        追加链接参数(&mut win, &[], &项, false, true).unwrap();
+        append_link_args(&mut win, &[], &项, false, true).unwrap();
         let win参数: Vec<String> = win
             .get_args()
             .map(|a| a.to_string_lossy().into_owned())
@@ -293,7 +298,7 @@ mod 测试 {
         assert_eq!(win参数, vec!["-lqitest".to_string()]);
 
         let mut nix = std::process::Command::new("clang");
-        追加链接参数(&mut nix, &[], &项, false, false).unwrap();
+        append_link_args(&mut nix, &[], &项, false, false).unwrap();
         let nix参数: Vec<String> = nix
             .get_args()
             .map(|a| a.to_string_lossy().into_owned())
@@ -302,11 +307,11 @@ mod 测试 {
     }
 
     #[test]
-    fn 搜索路径去重且拒绝不存在的目录() {
+    fn search_paths_dedup_and_reject_missing() {
         let d = std::env::temp_dir();
-        let 路径 = 库搜索路径(&[d.clone(), d.clone()]).unwrap();
+        let 路径 = lib_search_paths(&[d.clone(), d.clone()]).unwrap();
         assert_eq!(路径.iter().filter(|p| **p == d).count(), 1);
-        let e = 库搜索路径(&[d.join("这个目录一定不存在_qi链接测试")]).unwrap_err();
+        let e = lib_search_paths(&[d.join("这个目录一定不存在_qi链接测试")]).unwrap_err();
         assert!(e.contains("不存在"), "错误信息: {}", e);
     }
 }

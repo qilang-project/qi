@@ -265,7 +265,7 @@ fn build_unexpected_token_hint<T: std::fmt::Display>(
         .iter()
         .any(|s| s.contains("u4e00") || s.contains("\\u4e00"));
     if 想要标识符 {
-        if let Some(hint) = 保留字提示(tok) {
+        if let Some(hint) = reserved_word_hint(tok) {
             return hint;
         }
     }
@@ -290,7 +290,7 @@ fn build_unexpected_token_hint<T: std::fmt::Display>(
     String::new()
 }
 
-fn 保留字提示(tok: &str) -> Option<String> {
+fn reserved_word_hint(tok: &str) -> Option<String> {
     // 词表只有一份：parser/reserved.rs，与 grammar.lalrpop 的终结符由
     // tests/关键字表一致性.rs 双向对齐。这里以前是第三份手抄清单，2.0 放开
     // 十三个词之后它立刻过期 —— 会对 `结果`、`列表` 这些已经合法的名字继续
@@ -1105,7 +1105,7 @@ impl Parser {
         //   · 洞里再套 `${…}` —— 嵌套插值 v1 不支持
         //   · 洞里的字符串字面量里又有 `${…}` —— 洞会交给 ExprParser 解析，那里的
         //     字面量不再插值，写了也只会原样输出 `${…}` 几个字，同样按嵌套报错
-        fn 检查洞内容(hole: &[char], line: usize) -> Result<(), String> {
+        fn check_interp_hole_content(hole: &[char], line: usize) -> Result<(), String> {
             let 嵌套错 = || {
                 format!(
                     "字符串插值暂不支持嵌套：第 {line} 行的 ${{…}} 里又出现了 ${{…}}，请把内层表达式先存到变量再插值"
@@ -1144,7 +1144,7 @@ impl Parser {
             Ok(())
         }
 
-        fn 改写插值体(content: &[char], line: usize) -> Result<Option<String>, String> {
+        fn rewrite_interp_body(content: &[char], line: usize) -> Result<Option<String>, String> {
             let n = content.len();
             let mut out = String::with_capacity(n + 8);
             let mut found = false;
@@ -1180,7 +1180,7 @@ impl Parser {
                     // j 指向配对的 `}`（下面沿用原来的写法）
                     let j = 配对.unwrap_or(n);
                     if 闭合 {
-                        检查洞内容(&content[hole_start..j], line)?;
+                        check_interp_hole_content(&content[hole_start..j], line)?;
                     }
                     if !闭合 {
                         return Err(format!(
@@ -1295,7 +1295,7 @@ impl Parser {
                             }
                             continue;
                         }
-                        match 改写插值体(content, 起行)? {
+                        match rewrite_interp_body(content, 起行)? {
                             Some(体) => {
                                 out.push('f');
                                 out.push('"');

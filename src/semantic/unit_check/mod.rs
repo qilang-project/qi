@@ -80,7 +80,7 @@
 
 use crate::codegen::module_registry::ModuleRegistry;
 use crate::parser::ast::*;
-use crate::semantic::diag_render::类型显示;
+use crate::semantic::diag_render::format_type_display;
 use crate::semantic::type_checker::TypeError;
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
@@ -92,10 +92,10 @@ mod return_paths;
 mod rules;
 
 /// 推断结果：`None` = 未知。未知参与的任何比对一律沉默。
-type 推断 = Option<TypeNode>;
+type Inferred = Option<TypeNode>;
 
 /// 标准库注册表单例（与 codegen 同一份真值，只读复用）。
-fn 注册表() -> &'static ModuleRegistry {
+fn stdlib_registry() -> &'static ModuleRegistry {
     static REG: OnceLock<ModuleRegistry> = OnceLock::new();
     REG.get_or_init(ModuleRegistry::new)
 }
@@ -103,7 +103,7 @@ fn 注册表() -> &'static ModuleRegistry {
 /// 注册表返回类型 → 推断（保守映射）：
 /// 只有明确的 字符串/浮点数/布尔/空 可信；`整数` 在注册表里常是**句柄**
 /// （哈希表/文件/数据库连接…），映射为未知，避免「句柄赋给字典变量」类误报。
-fn 注册表返回保守(t: &str) -> 推断 {
+fn registry_ret_conservative(t: &str) -> Inferred {
     match t {
         // "ptr" 就是 C 字符串：审计过注册表全部 46 个 ptr 返回
         // （正则/路径/环境变量/DB/Redis/gRPC 元数据…），实现清一色
@@ -137,12 +137,12 @@ fn 注册表返回保守(t: &str) -> 推断 {
 }
 
 /// 无模块限定时在**所有**注册表模块里找同名函数（镜像 codegen 的 查任意模块函数）。
-fn 注册表任意模块(name: &str) -> Option<推断> {
-    let reg = 注册表();
+fn registry_any_module(name: &str) -> Option<Inferred> {
+    let reg = stdlib_registry();
     for path in reg.module_paths() {
         if let Some(m) = reg.get_module(path) {
             if let Some(f) = m.get_function(name) {
-                return Some(注册表返回保守(&f.return_type));
+                return Some(registry_ret_conservative(&f.return_type));
             }
         }
     }
@@ -153,7 +153,7 @@ fn 注册表任意模块(name: &str) -> Option<推断> {
 /// 与 注册表返回保守 不同：这里 `整数` 是可信的——句柄本身就是整数，
 /// 传整数进去永远合法；能抓到的是「把 数组/字符串/浮点 传给整数形参」这类。
 /// ptr/数组/未知类型串一律返回 None（不校验），避免误报。
-fn 注册表形参保守(t: &str) -> 推断 {
+fn registry_param_conservative(t: &str) -> Inferred {
     match t {
         "字符串" => Some(TypeNode::基础类型(BasicType::字符串)),
         "整数" | "i64" | "i32" => Some(TypeNode::基础类型(BasicType::整数)),
@@ -165,8 +165,8 @@ fn 注册表形参保守(t: &str) -> 推断 {
 
 /// 查注册表函数签名：限定模块则只查该模块（含 `标准库.` 前缀形式），
 /// 否则镜像 codegen 在所有模块里按名找第一个。返回 (形参类型串, 返回类型串)。
-pub(super) fn 注册表签名(模块: Option<&str>, 名: &str) -> Option<(Vec<String>, String)> {
-    let reg = 注册表();
+pub(super) fn registry_sig(模块: Option<&str>, 名: &str) -> Option<(Vec<String>, String)> {
+    let reg = stdlib_registry();
     if let Some(m) = 模块 {
         let f = reg
             .get_function(m, 名)
@@ -185,7 +185,7 @@ pub(super) fn 注册表签名(模块: Option<&str>, 名: &str) -> Option<(Vec<St
 
 /// 内置函数表（镜像 codegen 特殊分发）。返回 Some(返回类型推断) 表示是内置。
 /// 覆盖：打印族、类型转换、同步/定时器原语、协程原语、AI 语法糖、内建长度。
-fn 内置函数(name: &str) -> Option<推断> {
+fn is_builtin_fn(name: &str) -> Option<Inferred> {
     match name {
         // 打印族（变参，任意类型）
         "打印行" | "打印" | "println" | "print" | "printf" => {
@@ -243,14 +243,14 @@ fn 内置函数(name: &str) -> Option<推断> {
 
 /// 类型家族：只有 数值/字符串/容器 三族之间的交叉才报错；其他一律沉默。
 #[derive(PartialEq, Clone, Copy)]
-enum 家族 {
+enum TypeFamily {
     数值,
     字符串族,
     容器,
     沉默, // 结构体/枚举/未来/选项/结果/通道/指针/函数/空/自定义 …
 }
 
-fn 类型家族(t: &TypeNode) -> 家族 {
+fn type_family(t: &TypeNode) -> TypeFamily {
     match t {
         TypeNode::基础类型(b) => match b {
             BasicType::整数
@@ -259,18 +259,18 @@ fn 类型家族(t: &TypeNode) -> 家族 {
             | BasicType::字节
             | BasicType::浮点数
             | BasicType::布尔
-            | BasicType::字符 => 家族::数值,
-            BasicType::字符串 => 家族::字符串族,
+            | BasicType::字符 => TypeFamily::数值,
+            BasicType::字符串 => TypeFamily::字符串族,
             BasicType::数组 | BasicType::列表 | BasicType::集合 | BasicType::字典 => {
-                家族::容器
+                TypeFamily::容器
             }
-            _ => 家族::沉默,
+            _ => TypeFamily::沉默,
         },
         TypeNode::数组类型(_)
         | TypeNode::列表类型(_)
         | TypeNode::集合类型(_)
-        | TypeNode::字典类型(_) => 家族::容器,
-        _ => 家族::沉默,
+        | TypeNode::字典类型(_) => TypeFamily::容器,
+        _ => TypeFamily::沉默,
     }
 }
 
@@ -288,9 +288,9 @@ fn 类型家族(t: &TypeNode) -> 家族 {
 ///
 /// 一个结构体值不可能是字符串/数字/数组，所以只要**确认它是本单元声明过的
 /// 结构体**（不是泛型参数 T、不是没见过的名字）就可以放心报。
-fn 是已知结构体名(
+fn is_known_struct_name(
     名: &str,
-    结构体表: &HashMap<String, 结构体信息>,
+    结构体表: &HashMap<String, StructInfo>,
     类型参数: &HashSet<String>,
 ) -> bool {
     !类型参数.contains(名) && 结构体表.contains_key(名)
@@ -298,23 +298,23 @@ fn 是已知结构体名(
 
 /// 两个**已知**类型是否可放行（宽容矩阵）：任一侧家族为沉默 → 放行；
 /// 同族 → 放行（整数↔浮点↔布尔互转、数组尺寸差异等都在族内）。
-fn 家族相容(a: &TypeNode, b: &TypeNode) -> bool {
-    let fa = 类型家族(a);
-    let fb = 类型家族(b);
-    fa == 家族::沉默 || fb == 家族::沉默 || fa == fb
+fn families_compatible(a: &TypeNode, b: &TypeNode) -> bool {
+    let fa = type_family(a);
+    let fb = type_family(b);
+    fa == TypeFamily::沉默 || fb == TypeFamily::沉默 || fa == fb
 }
 
 /// 用户函数签名（含元数重载所需信息）。
 #[derive(Clone)]
-struct 函数签名 {
+struct FnSig {
     参数: Vec<Parameter>,
     返回: Option<TypeNode>,
     类型参数: Vec<String>,
     变参: bool,
 }
 
-impl 函数签名 {
-    fn 从函数声明(f: &FunctionDeclaration) -> Self {
+impl FnSig {
+    fn from_fn_decl(f: &FunctionDeclaration) -> Self {
         Self {
             参数: f.parameters.clone(),
             返回: f.return_type.clone(),
@@ -324,7 +324,7 @@ impl 函数签名 {
     }
 
     /// 实参个数是否可被本签名接受（默认值可省、变参吃尾部任意多）。
-    fn 接受个数(&self, n: usize) -> bool {
+    fn accepts_arity(&self, n: usize) -> bool {
         let 必需 = self
             .参数
             .iter()
@@ -339,7 +339,7 @@ impl 函数签名 {
 }
 
 /// 结构体信息（字段名/类型检查所需的最小集）。
-struct 结构体信息 {
+struct StructInfo {
     字段: Vec<StructField>,
     类型参数: Vec<String>,
     /// 有嵌入字段（Go 式匿名字段）时字段集不封闭 → 字段名检查沉默。
@@ -347,10 +347,10 @@ struct 结构体信息 {
 }
 
 /// 全编译单元检查器。见模块级文档。
-pub struct 单元检查器 {
+pub struct UnitChecker {
     // ===== 全局（跨文件）符号，声明收集 pass 填充 =====
-    函数表: HashMap<String, Vec<函数签名>>,
-    结构体表: HashMap<String, 结构体信息>,
+    函数表: HashMap<String, Vec<FnSig>>,
+    结构体表: HashMap<String, StructInfo>,
     /// 枚举名 → 变体名集合
     枚举表: HashMap<String, HashSet<String>>,
     /// 变体名 → 所属枚举名（裸变体构造/引用；首见优先，重名不覆盖）
@@ -366,9 +366,9 @@ pub struct 单元检查器 {
     特性集: HashSet<String>,
     联合体集: HashSet<String>,
     /// (类型名, 方法名) → 方法签名重载集（结构体方法/实现块/独立方法声明）
-    类型方法: HashMap<(String, String), Vec<函数签名>>,
+    类型方法: HashMap<(String, String), Vec<FnSig>>,
     /// 顶层 变量/常量：名 → 类型（注解或字面量直推；推不出为未知）
-    全局变量: HashMap<String, 推断>,
+    全局变量: HashMap<String, Inferred>,
     /// 编译单元里出现过的包名（`包 X;`）——`导入 X;` 后 `X.函数(...)` 用
     包名集: HashSet<String>,
 
@@ -381,7 +381,7 @@ pub struct 单元检查器 {
     导入符号: HashSet<String>,
 
     // ===== 检查 pass 状态 =====
-    作用域: Vec<HashMap<String, 推断>>,
+    作用域: Vec<HashMap<String, Inferred>>,
     /// 与 作用域 平行：本层被标记为「字面量来源」的变量名。
     /// 变量由字面量初始化/赋值 → 标记；被非字面量赋值 → 清除。
     /// 家族比对对「解析到字面量变量的标识符」也开火（红码 b01/b12 类）。
@@ -397,7 +397,7 @@ pub struct 单元检查器 {
 }
 
 /// 顶层全局变量的字面量直推（声明收集 pass 用，不依赖作用域/函数表）。
-fn 字面量直推(node: &AstNode) -> 推断 {
+fn literal_direct_type(node: &AstNode) -> Inferred {
     match node {
         AstNode::字面量表达式(l) => Some(match &l.value {
             LiteralValue::整数(_) => TypeNode::基础类型(BasicType::整数),
@@ -422,37 +422,43 @@ fn 字面量直推(node: &AstNode) -> 推断 {
 ///
 /// 别的检查仍然是度量性质（默认不跑，QI_TYPECHECK=1 打印、strict 才致命）：
 /// 仓库里还有一批历史写法过不了，现在就全上会让所有项目当场编不过。
-pub fn 是硬错(e: &TypeError) -> bool {
+pub fn is_hard_error(e: &TypeError) -> bool {
     matches!(e, TypeError::TypeMismatch { actual, .. } if actual.starts_with("实参却是结构体"))
 }
 
 /// 只跑硬错那一档。编译路径每次都调它 —— 比全量检查便宜，且零误报。
-pub fn 硬错检查(programs: &[Program]) -> Vec<TypeError> {
-    分析编译单元(programs).into_iter().filter(是硬错).collect()
+pub fn check_hard_errors(programs: &[Program]) -> Vec<TypeError> {
+    analyze_unit(programs)
+        .into_iter()
+        .filter(is_hard_error)
+        .collect()
 }
 
-pub fn 分析编译单元(programs: &[Program]) -> Vec<TypeError> {
-    分析编译单元_分组(programs).into_iter().flatten().collect()
+pub fn analyze_unit(programs: &[Program]) -> Vec<TypeError> {
+    analyze_unit_grouped(programs)
+        .into_iter()
+        .flatten()
+        .collect()
 }
 
 /// 同 分析编译单元，但错误按 Program 分组返回（返回值[i] 是 programs[i] 的错误）。
 /// `qi check` 渲染「文件:行:列」时需要知道错误属于哪份源码——span 是相对
 /// 各自文件的字节偏移，拿 entry 源码换算被导入模块的错误会得到错行列。
-pub fn 分析编译单元_分组(programs: &[Program]) -> Vec<Vec<TypeError>> {
-    let mut c = 单元检查器::新建();
+pub fn analyze_unit_grouped(programs: &[Program]) -> Vec<Vec<TypeError>> {
+    let mut c = UnitChecker::new();
     for p in programs {
-        c.收集声明(p);
+        c.collect_decls(p);
     }
     let mut 组 = Vec::with_capacity(programs.len());
     for p in programs {
-        c.检查程序(p);
+        c.check_program(p);
         组.push(std::mem::take(&mut c.错误));
     }
     组
 }
 
-impl 单元检查器 {
-    fn 新建() -> Self {
+impl UnitChecker {
+    fn new() -> Self {
         Self {
             函数表: HashMap::new(),
             结构体表: HashMap::new(),
@@ -479,7 +485,7 @@ impl 单元检查器 {
         }
     }
 
-    fn 报(&mut self, e: TypeError) {
+    fn report(&mut self, e: TypeError) {
         self.错误.push(e);
     }
 
@@ -488,11 +494,11 @@ impl 单元检查器 {
     // =====================================================================
 
     /// 结构体方法/实现块方法/独立方法声明 → 类型方法重载集。
-    fn 收集方法(&mut self, 类型名: &str, m: &MethodDeclaration) {
+    fn collect_methods(&mut self, 类型名: &str, m: &MethodDeclaration) {
         self.类型方法
             .entry((类型名.to_string(), m.method_name.clone()))
             .or_default()
-            .push(函数签名 {
+            .push(FnSig {
                 参数: m.parameters.clone(),
                 返回: m.return_type.clone(),
                 类型参数: vec![],
@@ -500,49 +506,46 @@ impl 单元检查器 {
             });
     }
 
-    fn 收集声明(&mut self, p: &Program) {
+    fn collect_decls(&mut self, p: &Program) {
         if let Some(pkg) = &p.package_name {
             self.包名集.insert(pkg.clone());
         }
         for stmt in &p.statements {
-            self.收集声明节点(stmt);
+            self.collect_decl_node(stmt);
         }
     }
 
-    fn 收集声明节点(&mut self, node: &AstNode) {
+    fn collect_decl_node(&mut self, node: &AstNode) {
         match node {
             AstNode::函数声明(f) => {
                 self.函数表
                     .entry(f.name.clone())
                     .or_default()
-                    .push(函数签名::从函数声明(f));
+                    .push(FnSig::from_fn_decl(f));
             }
-            AstNode::导出函数(ef) => self.收集声明节点(&ef.decl),
+            AstNode::导出函数(ef) => self.collect_decl_node(&ef.decl),
             // 外部 C FFI：签名可信（变参用 is_variadic 标注）
             AstNode::外部声明(块) => {
                 for f in &块.functions {
-                    self.函数表
-                        .entry(f.name.clone())
-                        .or_default()
-                        .push(函数签名 {
-                            参数: f.parameters.clone(),
-                            返回: f.return_type.clone(),
-                            类型参数: vec![],
-                            变参: f.parameters.iter().any(|p| p.is_variadic),
-                        });
+                    self.函数表.entry(f.name.clone()).or_default().push(FnSig {
+                        参数: f.parameters.clone(),
+                        返回: f.return_type.clone(),
+                        类型参数: vec![],
+                        变参: f.parameters.iter().any(|p| p.is_variadic),
+                    });
                 }
             }
             AstNode::结构体声明(s) => {
                 self.结构体表.insert(
                     s.name.clone(),
-                    结构体信息 {
+                    StructInfo {
                         字段: s.fields.clone(),
                         类型参数: s.type_params.clone(),
                         有嵌入: s.fields.iter().any(|f| f.is_embedded),
                     },
                 );
                 for m in &s.methods {
-                    self.收集方法(&s.name, m);
+                    self.collect_methods(&s.name, m);
                 }
             }
             AstNode::枚举声明(e) => {
@@ -575,18 +578,18 @@ impl 单元检查器 {
             }
             AstNode::实现块(imp) => {
                 for m in &imp.methods {
-                    self.收集方法(&imp.target_type, m);
+                    self.collect_methods(&imp.target_type, m);
                 }
             }
             AstNode::方法声明(m) => {
-                self.收集方法(&m.receiver_type, m);
+                self.collect_methods(&m.receiver_type, m);
             }
             // 顶层全局变量/常量：类型 = 注解，否则字面量直推，否则未知
             AstNode::变量声明(d) => {
-                let t: 推断 = d
+                let t: Inferred = d
                     .type_annotation
                     .clone()
-                    .or_else(|| d.initializer.as_deref().and_then(字面量直推));
+                    .or_else(|| d.initializer.as_deref().and_then(literal_direct_type));
                 self.全局变量.insert(d.name.clone(), t);
             }
             _ => {}
@@ -597,7 +600,7 @@ impl 单元检查器 {
     // 检查 pass
     // =====================================================================
 
-    fn 检查程序(&mut self, p: &Program) {
+    fn check_program(&mut self, p: &Program) {
         // 每个文件重建导入环境（导入是文件作用域）
         self.模块别名.clear();
         self.不透明别名.clear();
@@ -628,28 +631,28 @@ impl 单元检查器 {
 
         self.作用域.clear();
         self.字面量变量.clear();
-        self.进作用域();
+        self.push_scope();
         for stmt in &p.statements {
-            self.走语句(stmt);
+            self.walk_stmt(stmt);
         }
-        self.出作用域();
+        self.pop_scope();
     }
 
     // ---------------------------------------------------------------------
     // 作用域与符号解析
     // ---------------------------------------------------------------------
 
-    fn 进作用域(&mut self) {
+    fn push_scope(&mut self) {
         self.作用域.push(HashMap::new());
         self.字面量变量.push(HashSet::new());
         self.常量集.push(HashSet::new());
     }
-    fn 出作用域(&mut self) {
+    fn pop_scope(&mut self) {
         self.作用域.pop();
         self.字面量变量.pop();
         self.常量集.pop();
     }
-    fn 绑定(&mut self, name: &str, t: 推断) {
+    fn bind_var(&mut self, name: &str, t: Inferred) {
         if let Some(top) = self.作用域.last_mut() {
             top.insert(name.to_string(), t);
         }
@@ -663,7 +666,7 @@ impl 单元检查器 {
     }
 
     /// 名字是否解析到「常量绑定」（按最近绑定层判定；遮蔽正确性同 是字面量变量）。
-    fn 是常量(&self, name: &str) -> bool {
+    fn is_const_var(&self, name: &str) -> bool {
         for (i, s) in self.作用域.iter().enumerate().rev() {
             if s.contains_key(name) {
                 return self
@@ -678,7 +681,7 @@ impl 单元检查器 {
 
     /// 在名字的**绑定层**上打/清「字面量来源」标记（遮蔽正确性）。
     /// 顶层（文件作用域，即全局变量）不追踪——跨函数赋值顺序不可知。
-    fn 设字面量(&mut self, name: &str, on: bool) {
+    fn mark_literal_var(&mut self, name: &str, on: bool) {
         for (i, s) in self.作用域.iter().enumerate().rev() {
             if s.contains_key(name) {
                 if i == 0 {
@@ -697,7 +700,7 @@ impl 单元检查器 {
     }
 
     /// 名字是否解析到「字面量来源变量」（按最近绑定层判定）。
-    fn 是字面量变量(&self, name: &str) -> bool {
+    fn is_literal_var(&self, name: &str) -> bool {
         for (i, s) in self.作用域.iter().enumerate().rev() {
             if s.contains_key(name) {
                 return self
@@ -719,32 +722,32 @@ impl 单元检查器 {
     ///
     /// 只认已声明的结构体名：泛型参数 T、没见过的名字（可能是别的包的类型别名）
     /// 一律放过，宁可漏报也不误报。
-    pub(super) fn 结构体喂给标量(&self, 形参: &TypeNode, 实参: &TypeNode) -> bool {
-        let 形参族 = 类型家族(形参);
-        if 形参族 == 家族::沉默 {
+    pub(super) fn check_struct_fed_to_scalar(&self, 形参: &TypeNode, 实参: &TypeNode) -> bool {
+        let 形参族 = type_family(形参);
+        if 形参族 == TypeFamily::沉默 {
             return false;
         }
         match 实参 {
             TypeNode::自定义类型(名) => {
-                是已知结构体名(名, &self.结构体表, &self.当前类型参数)
+                is_known_struct_name(名, &self.结构体表, &self.当前类型参数)
             }
             _ => false,
         }
     }
 
-    pub(super) fn 是字面量来源(&self, node: &AstNode) -> bool {
+    pub(super) fn is_literal_origin(&self, node: &AstNode) -> bool {
         match node {
             AstNode::字面量表达式(_)
             | AstNode::格式字符串表达式(_)
             | AstNode::数组字面量表达式(_) => true,
             AstNode::字符串连接表达式(sc) => {
-                self.是字面量来源(&sc.left) || self.是字面量来源(&sc.right)
+                self.is_literal_origin(&sc.left) || self.is_literal_origin(&sc.right)
             }
-            AstNode::一元操作表达式(u) => self.是字面量来源(&u.operand),
+            AstNode::一元操作表达式(u) => self.is_literal_origin(&u.operand),
             AstNode::二元操作表达式(b) => {
-                self.是字面量来源(&b.left) && self.是字面量来源(&b.right)
+                self.is_literal_origin(&b.left) && self.is_literal_origin(&b.right)
             }
-            AstNode::标识符表达式(id) => self.是字面量变量(&id.name),
+            AstNode::标识符表达式(id) => self.is_literal_var(&id.name),
             // 模块限定的注册表调用，返回类型是**具体值类型**（字符串/浮点/布尔）
             // 时也算可信来源：这个类型来自注册表标注，跟字面量一样确定。
             // 整数返回不算 —— 那是句柄语义（列表句柄/连接句柄…），存进什么
@@ -753,15 +756,15 @@ impl 单元检查器 {
             AstNode::函数调用表达式(call) => call
                 .module_qualifier
                 .as_deref()
-                .map(|q| self.是注册表具体返回(q, &call.callee))
+                .map(|q| self.is_concrete_registry_ret(q, &call.callee))
                 .unwrap_or(false),
             // 点号形式（数据库.执行参数(…)）解析成方法调用：接收者是裸标识符
             // 且不是变量时，就是模块限定调用（与 限定调用 的判定一致）
             AstNode::方法调用表达式(mc) => {
                 if let AstNode::标识符表达式(id) = mc.object.as_ref() {
-                    let 是变量 =
-                        self.查局部(&id.name).is_some() || self.全局变量.contains_key(&id.name);
-                    !是变量 && self.是注册表具体返回(&id.name, &mc.method_name)
+                    let 是变量 = self.lookup_local(&id.name).is_some()
+                        || self.全局变量.contains_key(&id.name);
+                    !是变量 && self.is_concrete_registry_ret(&id.name, &mc.method_name)
                 } else {
                     false
                 }
@@ -772,13 +775,13 @@ impl 单元检查器 {
 
     /// 无副作用版的「这个模块限定调用返回具体值类型吗」。
     /// 不能复用 推断表达式 —— 那个会顺手报实参的错（&mut + 重复报）。
-    fn 是注册表具体返回(&self, 限定名: &str, 函数名: &str) -> bool {
+    fn is_concrete_registry_ret(&self, 限定名: &str, 函数名: &str) -> bool {
         let 模块 = self
             .模块别名
             .get(限定名)
             .cloned()
             .unwrap_or_else(|| 限定名.to_string());
-        let Some((_, 返回)) = 注册表签名(Some(&模块), 函数名.trim_start_matches(':'))
+        let Some((_, 返回)) = registry_sig(Some(&模块), 函数名.trim_start_matches(':'))
         else {
             return false;
         };
@@ -787,19 +790,19 @@ impl 单元检查器 {
         // 返回类型这一侧不成立 —— 句柄存进 整数 变量，整数对整数不冲突。
         // 时间.年() 返回的是年份，`变量 岁: 字符串 = 时间.年(t)` 必错。
         matches!(
-            注册表返回保守(&返回),
+            registry_ret_conservative(&返回),
             Some(TypeNode::基础类型(
                 BasicType::字符串 | BasicType::浮点数 | BasicType::布尔 | BasicType::整数
             ))
         )
     }
 
-    fn 查局部(&self, name: &str) -> Option<&推断> {
+    fn lookup_local(&self, name: &str) -> Option<&Inferred> {
         self.作用域.iter().rev().find_map(|s| s.get(name))
     }
 
     /// 名字是否可解析为「某种已知实体」（不含局部变量）——用于沉默判定。
-    fn 是已知非变量实体(&self, name: &str) -> bool {
+    fn is_known_non_var_entity(&self, name: &str) -> bool {
         self.函数表.contains_key(name)
             || self.结构体表.contains_key(name)
             || self.枚举表.contains_key(name)
@@ -811,13 +814,13 @@ impl 单元检查器 {
             || self.导入符号.contains(name)
             || self.包名集.contains(name)
             || self.当前类型参数.contains(name)
-            || 注册表().has_module(name)
-            || 注册表().has_module(&format!("标准库.{}", name))
+            || stdlib_registry().has_module(name)
+            || stdlib_registry().has_module(&format!("标准库.{}", name))
     }
 
     /// 表达式位置的标识符解析。`要报错=false` 用于接收者等可能是模块名的位置。
-    fn 解析标识符(&mut self, id: &IdentifierExpression, 要报错: bool) -> 推断 {
-        if let Some(t) = self.查局部(&id.name) {
+    fn resolve_ident(&mut self, id: &IdentifierExpression, 要报错: bool) -> Inferred {
+        if let Some(t) = self.lookup_local(&id.name) {
             return t.clone();
         }
         if let Some(t) = self.全局变量.get(&id.name) {
@@ -827,7 +830,7 @@ impl 单元检查器 {
         if let Some(枚举名) = self.变体归属.get(&id.name) {
             return Some(TypeNode::自定义类型(枚举名.clone()));
         }
-        if self.是已知非变量实体(&id.name) {
+        if self.is_known_non_var_entity(&id.name) {
             return None; // 函数当值/类型名/模块名/导入符号 → 未知但合法
         }
         // 内建常量/类名兜底（未来::就绪 等静态接收者、裸 无 构造子、空值字面量等）
@@ -838,7 +841,7 @@ impl 单元检查器 {
             return None;
         }
         if 要报错 {
-            self.报(TypeError::UndefinedVariable {
+            self.report(TypeError::UndefinedVariable {
                 name: id.name.clone(),
                 span: id.span,
             });
@@ -847,43 +850,43 @@ impl 单元检查器 {
     }
 
     /// 类型注解 → 推断：涉及当前泛型类型参数的注解视为未知（体内 T 是类型变量）。
-    fn 解析类型(&self, t: &TypeNode) -> 推断 {
-        if self.含类型参数(t) {
+    fn resolve_type_node(&self, t: &TypeNode) -> Inferred {
+        if self.contains_type_param(t) {
             None
         } else {
             Some(t.clone())
         }
     }
 
-    fn 含类型参数(&self, t: &TypeNode) -> bool {
+    fn contains_type_param(&self, t: &TypeNode) -> bool {
         if self.当前类型参数.is_empty() {
             return false;
         }
         match t {
             TypeNode::自定义类型(n) => self.当前类型参数.contains(n),
-            TypeNode::数组类型(a) => self.含类型参数(&a.element_type),
-            TypeNode::列表类型(l) => self.含类型参数(&l.element_type),
-            TypeNode::集合类型(s) => self.含类型参数(&s.element_type),
+            TypeNode::数组类型(a) => self.contains_type_param(&a.element_type),
+            TypeNode::列表类型(l) => self.contains_type_param(&l.element_type),
+            TypeNode::集合类型(s) => self.contains_type_param(&s.element_type),
             TypeNode::字典类型(d) => {
-                self.含类型参数(&d.key_type) || self.含类型参数(&d.value_type)
+                self.contains_type_param(&d.key_type) || self.contains_type_param(&d.value_type)
             }
-            TypeNode::通道类型(c) => self.含类型参数(&c.element_type),
-            TypeNode::指针类型(p) => self.含类型参数(&p.target_type),
-            TypeNode::引用类型(r) => self.含类型参数(&r.target_type),
-            TypeNode::未来类型(inner) => self.含类型参数(inner),
-            TypeNode::选项类型(o) => self.含类型参数(&o.inner_type),
+            TypeNode::通道类型(c) => self.contains_type_param(&c.element_type),
+            TypeNode::指针类型(p) => self.contains_type_param(&p.target_type),
+            TypeNode::引用类型(r) => self.contains_type_param(&r.target_type),
+            TypeNode::未来类型(inner) => self.contains_type_param(inner),
+            TypeNode::选项类型(o) => self.contains_type_param(&o.inner_type),
             TypeNode::结果类型(r) => {
-                self.含类型参数(&r.ok_type) || self.含类型参数(&r.err_type)
+                self.contains_type_param(&r.ok_type) || self.contains_type_param(&r.err_type)
             }
             TypeNode::泛型类型(g) => {
                 self.当前类型参数.contains(&g.base_type)
-                    || g.type_arguments.iter().any(|a| self.含类型参数(a))
+                    || g.type_arguments.iter().any(|a| self.contains_type_param(a))
             }
             TypeNode::函数类型(f) => {
-                f.parameters.iter().any(|p| self.含类型参数(p))
-                    || self.含类型参数(&f.return_type)
+                f.parameters.iter().any(|p| self.contains_type_param(p))
+                    || self.contains_type_param(&f.return_type)
             }
-            TypeNode::元组类型(elems) => elems.iter().any(|e| self.含类型参数(e)),
+            TypeNode::元组类型(elems) => elems.iter().any(|e| self.contains_type_param(e)),
             _ => false,
         }
     }
@@ -892,21 +895,21 @@ impl 单元检查器 {
     // 语句
     // ---------------------------------------------------------------------
 
-    fn 走语句(&mut self, node: &AstNode) {
+    fn walk_stmt(&mut self, node: &AstNode) {
         match node {
-            AstNode::变量声明(d) => self.检查变量声明(d),
+            AstNode::变量声明(d) => self.check_var_decl(d),
             AstNode::元组解构声明(td) => {
-                let init_t = self.推断表达式(&td.initializer);
+                let init_t = self.infer_expr(&td.initializer);
                 let elem_types: Vec<Option<TypeNode>> = match init_t {
                     Some(TypeNode::元组类型(elems)) => {
-                        elems.iter().map(|t| self.解析类型(t)).collect()
+                        elems.iter().map(|t| self.resolve_type_node(t)).collect()
                     }
                     _ => vec![None; td.names.len()],
                 };
                 for (i, name) in td.names.iter().enumerate() {
                     if name != "_" {
                         let ty = elem_types.get(i).cloned().flatten();
-                        self.绑定(name, ty);
+                        self.bind_var(name, ty);
                     }
                 }
             }
@@ -915,46 +918,49 @@ impl 单元检查器 {
                 // 顶层函数已进全局函数表 —— 不能再绑成局部变量，否则调用点
                 // 会被当成「函数值间接调用」而跳过元数/类型检查。
                 if self.作用域.len() > 1 && !self.函数表.contains_key(&f.name) {
-                    self.绑定(&f.name, None);
+                    self.bind_var(&f.name, None);
                 }
-                self.检查函数体(&f.type_params, &f.parameters, &f.return_type, &f.body, None);
+                self.check_fn_body(&f.type_params, &f.parameters, &f.return_type, &f.body, None);
                 self.check_missing_return("函数", &f.name, &f.return_type, &f.body, f.span);
                 // 异步函数必须返回 未来<T>（镜像 codegen 语义规则）
                 if f.is_async && !matches!(f.return_type, Some(TypeNode::未来类型(_))) {
-                    self.报(TypeError::General {
+                    self.report(TypeError::General {
                         message: format!("函数 `{}`：异步函数必须返回 未来<T>", f.name),
                         span: f.span,
                     });
                 }
             }
-            AstNode::导出函数(ef) => self.走语句(&ef.decl),
+            AstNode::导出函数(ef) => self.walk_stmt(&ef.decl),
             AstNode::结构体声明(s) => {
                 for m in &s.methods {
-                    self.检查方法体(m);
+                    self.check_method_body(m);
                 }
             }
             AstNode::实现块(imp) => {
                 for m in &imp.methods {
-                    self.检查方法体(m);
+                    self.check_method_body(m);
                 }
             }
-            AstNode::方法声明(m) => self.检查方法体(m),
+            AstNode::方法声明(m) => self.check_method_body(m),
             AstNode::特性声明(t) => {
                 // 特性默认实现体：接收者环境不完整，宽容起见只走不报（静默检查）
                 for m in &t.methods {
                     if let Some(body) = &m.default_body {
                         let 起 = self.错误.len();
-                        self.进作用域();
-                        self.绑定("自己", None);
-                        self.绑定("自身", None);
+                        self.push_scope();
+                        self.bind_var("自己", None);
+                        self.bind_var("自身", None);
                         for p in &m.parameters {
-                            let t = p.type_annotation.as_ref().and_then(|a| self.解析类型(a));
-                            self.绑定(&p.name, t);
+                            let t = p
+                                .type_annotation
+                                .as_ref()
+                                .and_then(|a| self.resolve_type_node(a));
+                            self.bind_var(&p.name, t);
                         }
                         for stmt in body {
-                            self.走语句(stmt);
+                            self.walk_stmt(stmt);
                         }
-                        self.出作用域();
+                        self.pop_scope();
                         self.错误.truncate(起); // 默认体报错全部丢弃（沉默）
                     }
                 }
@@ -965,92 +971,92 @@ impl 单元检查器 {
             | AstNode::跳出语句(_)
             | AstNode::继续语句(_) => {}
             AstNode::如果语句(s) => {
-                self.推断表达式(&s.condition);
-                self.进作用域();
+                self.infer_expr(&s.condition);
+                self.push_scope();
                 for st in &s.then_branch {
-                    self.走语句(st);
+                    self.walk_stmt(st);
                 }
-                self.出作用域();
+                self.pop_scope();
                 if let Some(e) = &s.else_branch {
-                    self.进作用域();
-                    self.走语句(e);
-                    self.出作用域();
+                    self.push_scope();
+                    self.walk_stmt(e);
+                    self.pop_scope();
                 }
             }
             AstNode::当语句(s) => {
-                self.推断表达式(&s.condition);
-                self.进作用域();
+                self.infer_expr(&s.condition);
+                self.push_scope();
                 for st in &s.body {
-                    self.走语句(st);
+                    self.walk_stmt(st);
                 }
-                self.出作用域();
+                self.pop_scope();
             }
             AstNode::循环语句(s) => {
-                self.进作用域();
+                self.push_scope();
                 for st in &s.body {
-                    self.走语句(st);
+                    self.walk_stmt(st);
                 }
-                self.出作用域();
+                self.pop_scope();
             }
-            AstNode::对于语句(s) => self.检查对于(s),
-            AstNode::返回语句(s) => self.检查返回(s),
+            AstNode::对于语句(s) => self.check_for_stmt(s),
+            AstNode::返回语句(s) => self.check_return_stmt(s),
             AstNode::块语句(s) => {
-                self.进作用域();
+                self.push_scope();
                 for st in &s.statements {
-                    self.走语句(st);
+                    self.walk_stmt(st);
                 }
-                self.出作用域();
+                self.pop_scope();
             }
             AstNode::表达式语句(s) => {
-                self.推断表达式(&s.expression);
+                self.infer_expr(&s.expression);
             }
             AstNode::延迟语句(d) => {
-                self.进作用域();
+                self.push_scope();
                 for st in &d.body {
-                    self.走语句(st);
+                    self.walk_stmt(st);
                 }
-                self.出作用域();
+                self.pop_scope();
             }
             AstNode::尝试语句(s) => {
-                self.进作用域();
+                self.push_scope();
                 for st in &s.try_body {
-                    self.走语句(st);
+                    self.walk_stmt(st);
                 }
-                self.出作用域();
+                self.pop_scope();
                 for c in &s.catch_clauses {
-                    self.进作用域();
+                    self.push_scope();
                     if let Some(v) = &c.error_var {
-                        self.绑定(v, None); // 错误值类型不定 → 未知
+                        self.bind_var(v, None); // 错误值类型不定 → 未知
                     }
                     for st in &c.body {
-                        self.走语句(st);
+                        self.walk_stmt(st);
                     }
-                    self.出作用域();
+                    self.pop_scope();
                 }
                 if let Some(fin) = &s.finally_body {
-                    self.进作用域();
+                    self.push_scope();
                     for st in fin {
-                        self.走语句(st);
+                        self.walk_stmt(st);
                     }
-                    self.出作用域();
+                    self.pop_scope();
                 }
             }
             AstNode::抛出语句(s) => {
-                self.推断表达式(&s.expression);
+                self.infer_expr(&s.expression);
             }
             // 其余（表达式直接当语句等）→ 走表达式推断
             other => {
-                self.推断表达式(other);
+                self.infer_expr(other);
             }
         }
     }
 
-    fn 检查变量声明(&mut self, d: &VariableDeclaration) {
+    fn check_var_decl(&mut self, d: &VariableDeclaration) {
         // `C整数` / `C无符号整数` 是给 `外部` 块标 C 侧 32 位用的，别处写了不会变成
         // 32 位类型，只会静默退化成 整数 —— 名字骗人，所以在这里挡住。
         if let Some(TypeNode::自定义类型(名)) = d.type_annotation.as_ref() {
             if 名 == "C整数" || 名 == "C无符号整数" {
-                self.报(TypeError::InvalidOperation {
+                self.report(TypeError::InvalidOperation {
                     operation: format!("把 `{}` 当普通类型用", 名),
                     type_name: format!(
                         "`{}` 只能写在 `外部` 块的签名里（标明 C 那边是 32 位）。\
@@ -1061,25 +1067,28 @@ impl 单元检查器 {
                 });
             }
         }
-        let 初值型: 推断 = d.initializer.as_deref().and_then(|e| self.推断表达式(e));
-        let 声明型: 推断 = d.type_annotation.as_ref().and_then(|t| self.解析类型(t));
+        let 初值型: Inferred = d.initializer.as_deref().and_then(|e| self.infer_expr(e));
+        let 声明型: Inferred = d
+            .type_annotation
+            .as_ref()
+            .and_then(|t| self.resolve_type_node(t));
         let 可报 = d
             .initializer
             .as_deref()
-            .map(|e| self.是字面量来源(e))
+            .map(|e| self.is_literal_origin(e))
             .unwrap_or(false);
         if let (Some(dt), Some(it), true) = (&声明型, &初值型, 可报) {
-            if !家族相容(dt, it) {
-                self.报(TypeError::TypeMismatch {
-                    expected: format!("变量 `{}` 声明为 {}", d.name, 类型显示(dt)),
-                    actual: format!("初值却是 {}", 类型显示(it)),
+            if !families_compatible(dt, it) {
+                self.report(TypeError::TypeMismatch {
+                    expected: format!("变量 `{}` 声明为 {}", d.name, format_type_display(dt)),
+                    actual: format!("初值却是 {}", format_type_display(it)),
                     span: d.span,
                 });
             }
         }
-        self.绑定(&d.name, 声明型.or(初值型));
+        self.bind_var(&d.name, 声明型.or(初值型));
         if 可报 {
-            self.设字面量(&d.name, true); // 字面量初始化 → 变量成为字面量来源载体
+            self.mark_literal_var(&d.name, true); // 字面量初始化 → 变量成为字面量来源载体
         }
         if !d.is_mutable {
             if let Some(top) = self.常量集.last_mut() {
@@ -1088,65 +1097,66 @@ impl 单元检查器 {
         }
     }
 
-    fn 检查对于(&mut self, s: &ForStatement) {
+    fn check_for_stmt(&mut self, s: &ForStatement) {
         if let Some(val_var) = &s.value_variable {
-            let (k_ty, v_ty) = match self.推断表达式(&s.range) {
-                Some(TypeNode::字典类型(d)) => {
-                    (self.解析类型(&d.key_type), self.解析类型(&d.value_type))
-                }
+            let (k_ty, v_ty) = match self.infer_expr(&s.range) {
+                Some(TypeNode::字典类型(d)) => (
+                    self.resolve_type_node(&d.key_type),
+                    self.resolve_type_node(&d.value_type),
+                ),
                 Some(TypeNode::数组类型(a)) => (
                     Some(TypeNode::基础类型(BasicType::整数)),
-                    self.解析类型(&a.element_type),
+                    self.resolve_type_node(&a.element_type),
                 ),
                 Some(TypeNode::列表类型(l)) => (
                     Some(TypeNode::基础类型(BasicType::整数)),
-                    self.解析类型(&l.element_type),
+                    self.resolve_type_node(&l.element_type),
                 ),
                 _ => (None, None),
             };
-            self.进作用域();
+            self.push_scope();
             if s.variable != "_" {
-                self.绑定(&s.variable, k_ty);
+                self.bind_var(&s.variable, k_ty);
             }
             if val_var != "_" {
-                self.绑定(val_var, v_ty);
+                self.bind_var(val_var, v_ty);
             }
             for st in &s.body {
-                self.走语句(st);
+                self.walk_stmt(st);
             }
-            self.出作用域();
+            self.pop_scope();
             return;
         }
-        let 元素型: 推断 = match s.range.as_ref() {
+        let 元素型: Inferred = match s.range.as_ref() {
             // 整数区间：起..止 / 起 到 止 / 起 直到 止
             AstNode::区间表达式(r) => {
-                self.推断表达式(&r.start);
-                self.推断表达式(&r.end);
+                self.infer_expr(&r.start);
+                self.infer_expr(&r.end);
                 Some(TypeNode::基础类型(BasicType::整数))
             }
-            other => match self.推断表达式(other) {
-                Some(TypeNode::数组类型(a)) => self.解析类型(&a.element_type),
-                Some(TypeNode::列表类型(l)) => self.解析类型(&l.element_type),
-                Some(TypeNode::字典类型(d)) => self.解析类型(&d.key_type),
+            other => match self.infer_expr(other) {
+                Some(TypeNode::数组类型(a)) => self.resolve_type_node(&a.element_type),
+                Some(TypeNode::列表类型(l)) => self.resolve_type_node(&l.element_type),
+                Some(TypeNode::字典类型(d)) => self.resolve_type_node(&d.key_type),
                 // 字符串/流式/未知 → 循环变量未知
                 _ => None,
             },
         };
-        self.进作用域();
-        self.绑定(&s.variable, 元素型);
+        self.push_scope();
+        self.bind_var(&s.variable, 元素型);
         for st in &s.body {
-            self.走语句(st);
+            self.walk_stmt(st);
         }
-        self.出作用域();
+        self.pop_scope();
     }
 
-    fn 检查返回(&mut self, s: &ReturnStatement) {
-        let 值型 = s.value.as_deref().and_then(|v| self.推断表达式(v));
+    fn check_return_stmt(&mut self, s: &ReturnStatement) {
+        let 值型 = s.value.as_deref().and_then(|v| self.infer_expr(v));
         // 只对字面量来源的返回值做家族比对（句柄惯用法沉默）
         if !s
             .value
             .as_deref()
-            .map(|v| self.是字面量来源(v))
+            .map(|v| self.is_literal_origin(v))
             .unwrap_or(false)
         {
             return;
@@ -1161,10 +1171,10 @@ impl 单元检查器 {
             if matches!(实际, TypeNode::未来类型(_)) {
                 return;
             }
-            if !家族相容(目标, &实际) {
-                self.报(TypeError::TypeMismatch {
-                    expected: format!("函数返回类型声明为 {}", 类型显示(目标)),
-                    actual: format!("返回值却是 {}", 类型显示(&实际)),
+            if !families_compatible(目标, &实际) {
+                self.report(TypeError::TypeMismatch {
+                    expected: format!("函数返回类型声明为 {}", format_type_display(目标)),
+                    actual: format!("返回值却是 {}", format_type_display(&实际)),
                     span: s.span,
                 });
             }
@@ -1172,48 +1182,51 @@ impl 单元检查器 {
     }
 
     /// 函数体检查（含泛型环境与返回类型环境的建立/恢复）。
-    fn 检查函数体(
+    fn check_fn_body(
         &mut self,
         type_params: &[String],
         params: &[Parameter],
         return_type: &Option<TypeNode>,
         body: &[AstNode],
-        receiver: Option<(&str, 推断)>,
+        receiver: Option<(&str, Inferred)>,
     ) {
         let 旧类型参数 = std::mem::replace(
             &mut self.当前类型参数,
             type_params.iter().cloned().collect(),
         );
         let 旧返回 = self.当前返回.take();
-        self.当前返回 = return_type.as_ref().and_then(|t| self.解析类型(t));
+        self.当前返回 = return_type.as_ref().and_then(|t| self.resolve_type_node(t));
 
-        self.进作用域();
+        self.push_scope();
         if let Some((名, 型)) = receiver {
-            self.绑定(名, 型);
+            self.bind_var(名, 型);
         }
         for p in params {
-            let t = p.type_annotation.as_ref().and_then(|a| self.解析类型(a));
-            self.绑定(&p.name, t);
+            let t = p
+                .type_annotation
+                .as_ref()
+                .and_then(|a| self.resolve_type_node(a));
+            self.bind_var(&p.name, t);
         }
         for st in body {
-            self.走语句(st);
+            self.walk_stmt(st);
         }
-        self.出作用域();
+        self.pop_scope();
 
         self.当前类型参数 = 旧类型参数;
         self.当前返回 = 旧返回;
     }
 
-    fn 检查方法体(&mut self, m: &MethodDeclaration) {
+    fn check_method_body(&mut self, m: &MethodDeclaration) {
         // 接收者类型已知（本单元结构体/枚举）→ 绑定具体类型，否则未知
-        let 接收者型: 推断 = if self.结构体表.contains_key(&m.receiver_type)
+        let 接收者型: Inferred = if self.结构体表.contains_key(&m.receiver_type)
             || self.枚举表.contains_key(&m.receiver_type)
         {
             Some(TypeNode::自定义类型(m.receiver_type.clone()))
         } else {
             None
         };
-        self.检查函数体(
+        self.check_fn_body(
             &[],
             &m.parameters,
             &m.return_type,

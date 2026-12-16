@@ -9,7 +9,7 @@ pub mod symbol_table;
 pub mod type_checker;
 pub mod unit_check;
 
-pub use unit_check::{分析编译单元, 分析编译单元_分组};
+pub use unit_check::{analyze_unit, analyze_unit_grouped};
 
 use crate::lexer::Span;
 use crate::parser::AstNode;

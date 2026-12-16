@@ -12,7 +12,7 @@
 
 use super::*;
 
-impl 单元检查器 {
+impl UnitChecker {
     /// 枚举变体载荷的按位类型检查（裸构造与 `枚举.变体(...)` 限定构造共用）。
     ///
     /// 开火条件（全部满足才比对，任一不满足 → 沉默）：
@@ -20,11 +20,11 @@ impl 单元检查器 {
     /// - 该位实参是字面量来源且类型已知；
     /// - 该位载荷声明类型不含枚举的泛型类型参数；
     /// - 两侧家族均非「沉默」且不同族。
-    pub(super) fn 检查变体载荷类型(
+    pub(super) fn check_variant_payload_types(
         &mut self,
         枚举名: &str,
         变体名: &str,
-        实参型: &[推断],
+        实参型: &[Inferred],
         实参节点: &[AstNode],
         span: crate::lexer::Span,
     ) {
@@ -48,7 +48,7 @@ impl 单元检查器 {
         for (i, 声明) in 载荷.iter().enumerate() {
             if !实参节点
                 .get(i)
-                .map(|n| self.是字面量来源(n))
+                .map(|n| self.is_literal_origin(n))
                 .unwrap_or(false)
             {
                 continue;
@@ -58,21 +58,21 @@ impl 单元检查器 {
             };
             // 载荷类型含枚举类型参数（如 盒装<T> 的 T）→ 沉默
             let 旧 = std::mem::replace(&mut self.当前类型参数, 枚举参数.clone());
-            let 已知声明 = self.解析类型(声明);
+            let 已知声明 = self.resolve_type_node(声明);
             self.当前类型参数 = 旧;
             let Some(声明) = 已知声明 else {
                 continue;
             };
-            if !家族相容(&声明, 实际) {
-                self.报(TypeError::TypeMismatch {
+            if !families_compatible(&声明, 实际) {
+                self.report(TypeError::TypeMismatch {
                     expected: format!(
                         "枚举变体 '{}.{}' 第 {} 个载荷声明为 {}",
                         枚举名,
                         变体名,
                         i + 1,
-                        类型显示(&声明)
+                        format_type_display(&声明)
                     ),
-                    actual: format!("实参却是 {}", 类型显示(实际)),
+                    actual: format!("实参却是 {}", format_type_display(实际)),
                     span,
                 });
             }
@@ -90,31 +90,31 @@ impl 单元检查器 {
     /// 放宽是安全的：`是字面量来源` 认的是「由字面量初始化且未被非字面量覆写
     /// 的局部变量」，它的类型跟字面量一样确定，句柄惯用法（函数返回值存进
     /// 整数变量再传）仍然落在沉默面里。
-    pub(super) fn 检查纯字面量数组(
+    pub(super) fn check_pure_literal_array(
         &mut self,
         al: &ArrayLiteralExpression,
-        各元素型: &[推断],
+        各元素型: &[Inferred],
     ) {
         if al.elements.len() < 2 {
             return;
         }
         // 门槛：所有元素都是字面量来源（字面量本体、字面量变量、字面量组合式）
-        if !al.elements.iter().all(|e| self.是字面量来源(e)) {
+        if !al.elements.iter().all(|e| self.is_literal_origin(e)) {
             return;
         }
-        let mut 首元素: Option<(家族, TypeNode)> = None;
+        let mut 首元素: Option<(TypeFamily, TypeNode)> = None;
         for (i, t) in 各元素型.iter().enumerate() {
             let Some(t) = t else { return }; // 字面量类型必已知，保险起见
-            let f = 类型家族(t);
-            if f == 家族::沉默 {
+            let f = type_family(t);
+            if f == TypeFamily::沉默 {
                 return;
             }
             match &首元素 {
                 None => 首元素 = Some((f, t.clone())),
                 Some((f0, t0)) if *f0 != f => {
-                    self.报(TypeError::TypeMismatch {
-                        expected: format!("数组元素第 1 个是 {}", 类型显示(t0)),
-                        actual: format!("第 {} 个却是 {}", i + 1, 类型显示(t)),
+                    self.report(TypeError::TypeMismatch {
+                        expected: format!("数组元素第 1 个是 {}", format_type_display(t0)),
+                        actual: format!("第 {} 个却是 {}", i + 1, format_type_display(t)),
                         span: al.span,
                     });
                     return; // 报一次即止，避免长数组刷屏
@@ -138,18 +138,18 @@ impl 单元检查器 {
     ///
     /// span：洞内节点的 span 是洞文本内的相对偏移（ExprParser 从 0 起算），
     /// 换算不回原文件 → 统一改指模板串本体（grammar 给 f.span 回填了真值）。
-    pub(super) fn 检查模板串(&mut self, f: &FormatStringExpression) {
+    pub(super) fn check_template_string(&mut self, f: &FormatStringExpression) {
         let 起 = self.错误.len();
         for part in &f.parts {
             if let FormatStringPart::表达式 { expr, .. } = part {
                 match expr.as_ref() {
                     AstNode::标识符表达式(id) => {
                         if let Ok(节) = crate::parser::cached_expr_parser().parse(&id.name) {
-                            self.推断表达式(&节);
+                            self.infer_expr(&节);
                         }
                     }
                     other => {
-                        self.推断表达式(other);
+                        self.infer_expr(other);
                     }
                 }
             }
@@ -162,7 +162,7 @@ impl 单元检查器 {
                 _ => false,
             };
             if 留 {
-                e.设span(f.span);
+                e.with_span(f.span);
                 self.错误.push(e);
             }
         }
@@ -175,34 +175,34 @@ impl 单元检查器 {
     /// - **每个**候选在该位都有形参（不是变参位、没有越界吃默认值的歧义）、
     ///   形参类型已知（不含该候选的泛型参数）、家族非沉默；
     /// - 所有候选在该位期望的家族一致，且与实参家族不同。
-    pub(super) fn 检查多候选实参(
+    pub(super) fn check_multi_candidate_args(
         &mut self,
         名: &str,
-        匹配: &[&函数签名],
-        实参型: &[推断],
+        匹配: &[&FnSig],
+        实参型: &[Inferred],
         实参节点: &[AstNode],
         span: crate::lexer::Span,
     ) {
-        let 族名 = |f: 家族| match f {
-            家族::数值 => "数值",
-            家族::字符串族 => "字符串",
-            家族::容器 => "容器",
-            家族::沉默 => "未知",
+        let 族名 = |f: TypeFamily| match f {
+            TypeFamily::数值 => "数值",
+            TypeFamily::字符串族 => "字符串",
+            TypeFamily::容器 => "容器",
+            TypeFamily::沉默 => "未知",
         };
         for (i, at) in 实参型.iter().enumerate() {
             if !实参节点
                 .get(i)
-                .map(|n| self.是字面量来源(n))
+                .map(|n| self.is_literal_origin(n))
                 .unwrap_or(false)
             {
                 continue;
             }
             let Some(at) = at else { continue };
-            let 实参族 = 类型家族(at);
-            if 实参族 == 家族::沉默 {
+            let 实参族 = type_family(at);
+            if 实参族 == TypeFamily::沉默 {
                 continue;
             }
-            let mut 期望族: Option<家族> = None;
+            let mut 期望族: Option<TypeFamily> = None;
             let mut 有把握 = true;
             for sig in 匹配 {
                 let Some(p) = sig.参数.get(i) else {
@@ -217,14 +217,17 @@ impl 单元检查器 {
                     &mut self.当前类型参数,
                     sig.类型参数.iter().cloned().collect(),
                 );
-                let 形参型 = p.type_annotation.as_ref().and_then(|t| self.解析类型(t));
+                let 形参型 = p
+                    .type_annotation
+                    .as_ref()
+                    .and_then(|t| self.resolve_type_node(t));
                 self.当前类型参数 = 旧;
                 let Some(pt) = 形参型 else {
                     有把握 = false;
                     break;
                 };
-                let pf = 类型家族(&pt);
-                if pf == 家族::沉默 {
+                let pf = type_family(&pt);
+                if pf == TypeFamily::沉默 {
                     有把握 = false;
                     break;
                 }
@@ -239,14 +242,14 @@ impl 单元检查器 {
             }
             if let (true, Some(f0)) = (有把握, 期望族) {
                 if f0 != 实参族 {
-                    self.报(TypeError::TypeMismatch {
+                    self.report(TypeError::TypeMismatch {
                         expected: format!(
                             "函数 '{}' 第 {} 个参数各重载均期望{}类型",
                             名,
                             i + 1,
                             族名(f0)
                         ),
-                        actual: format!("实参却是 {}", 类型显示(at)),
+                        actual: format!("实参却是 {}", format_type_display(at)),
                         span,
                     });
                 }

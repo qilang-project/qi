@@ -537,18 +537,18 @@ impl Cli {
             }) => crate::cli::get::run(spec, name, config.verbose),
             Some(Commands::Pkg { command }) => match command {
                 PkgCommands::Install { verbose } => {
-                    crate::cli::pkg::安装(verbose || config.verbose)
+                    crate::cli::pkg::cmd_install(verbose || config.verbose)
                 }
                 PkgCommands::Add {
                     name,
                     version,
                     verbose,
-                } => crate::cli::pkg::添加(name, version, verbose || config.verbose),
+                } => crate::cli::pkg::cmd_add(name, version, verbose || config.verbose),
                 PkgCommands::Publish { dry_run, verbose } => {
-                    crate::cli::pkg::发布(dry_run, verbose || config.verbose)
+                    crate::cli::pkg::cmd_publish(dry_run, verbose || config.verbose)
                 }
-                PkgCommands::Search { keyword } => crate::cli::pkg::搜索(keyword),
-                PkgCommands::List => crate::cli::pkg::列出(),
+                PkgCommands::Search { keyword } => crate::cli::pkg::cmd_search(keyword),
+                PkgCommands::List => crate::cli::pkg::cmd_list(),
             },
             Some(Commands::Doctor {
                 file,
@@ -576,7 +576,7 @@ impl Cli {
                 no_consts,
                 include,
                 clang_arg,
-            }) => Self::生成绑定(
+            }) => Self::cmd_bindgen(
                 header,
                 library,
                 prefix,
@@ -658,12 +658,12 @@ impl Cli {
                     // `-o 程序.wasm`：编译器自己把链接做掉（wasm-ld + wasi sysroot +
                     // wasm 运行时归档）；`-o 程序.o` 或不给 -o 则只出目标文件。
                     if output_path.extension().and_then(|e| e.to_str()) == Some("wasm") {
-                        链接wasm(obj, output_path, config.verbose)?;
+                        link_wasm(obj, output_path, config.verbose)?;
                         let _ = std::fs::remove_file(obj);
                         println!("生成 WebAssembly 模块: {:?}", output_path);
                         continue;
                     }
-                    移动产物(obj, output_path)?;
+                    move_artifact(obj, output_path)?;
                     output_path.clone()
                 } else {
                     obj.clone()
@@ -693,7 +693,7 @@ impl Cli {
             if let Some(output_path) = &output {
                 if files.len() == 1 {
                     // Single file: rename the output
-                    移动产物(&final_executable, output_path)?;
+                    move_artifact(&final_executable, output_path)?;
                     if config.verbose {
                         println!("  输出文件: {:?}", output_path);
                     }
@@ -1184,7 +1184,7 @@ impl Cli {
     }
 
     /// 递归收集目录下所有 *_测.qi 测试文件（按路径排序，结果稳定）
-    fn 收集测试文件(path: &std::path::Path, 结果: &mut Vec<PathBuf>) {
+    fn collect_test_files(path: &std::path::Path, 结果: &mut Vec<PathBuf>) {
         if path.is_file() {
             结果.push(path.to_path_buf());
             return;
@@ -1204,7 +1204,7 @@ impl Cli {
                 if 名 == "qi_packages" || 名 == "target" || 名.starts_with('.') {
                     continue;
                 }
-                Self::收集测试文件(&p, 结果);
+                Self::collect_test_files(&p, 结果);
             } else if p.extension().map(|e| e == "qi").unwrap_or(false)
                 && p.file_stem()
                     .map(|s| s.to_string_lossy().ends_with("_测"))
@@ -1218,7 +1218,7 @@ impl Cli {
     /// `qi 绑定 <头文件> --库 <名>` —— 把 C 头文件翻成一份 qi 外部块（见 cli/绑定生成.rs）。
     /// 不给 `-o` 就打到标准输出，方便 `qi 绑定 x.h --库 x | less` 先看看再落盘。
     #[allow(clippy::too_many_arguments)]
-    fn 生成绑定(
+    fn cmd_bindgen(
         header: PathBuf,
         library: String,
         prefix: Vec<String>,
@@ -1252,7 +1252,7 @@ impl Cli {
             命令行.push_str(&format!(" -o {}", o.display()));
         }
 
-        let opts = crate::cli::bindgen::选项 {
+        let opts = crate::cli::bindgen::BindgenOptions {
             头文件: header,
             库: library,
             前缀: prefix,
@@ -1262,7 +1262,7 @@ impl Cli {
             clang参数: clang_arg,
             命令行,
         };
-        let 产物 = crate::cli::bindgen::运行(&opts).map_err(CliError::Package)?;
+        let 产物 = crate::cli::bindgen::run_bindgen(&opts).map_err(CliError::Package)?;
 
         match output {
             Some(路径) => {
@@ -1295,7 +1295,7 @@ impl Cli {
         }
 
         let mut 文件: Vec<PathBuf> = Vec::new();
-        Self::收集测试文件(&path, &mut 文件);
+        Self::collect_test_files(&path, &mut 文件);
 
         if 文件.is_empty() {
             eprintln!("没有找到测试文件（约定：*_测.qi）于 {:?}", path);
@@ -1406,7 +1406,7 @@ impl Cli {
                 // 导入解析失败等一律静默跳过——check 的语义警告是尽力而为。
                 // 用「不跑内置检查」版本：strict 语义由本函数统一管理，
                 // 避免 collect 内部先 Err 被吞掉导致 strict 漏报。
-                let Ok(programs) = compiler.collect_programs_带检查(file, false) else {
+                let Ok(programs) = compiler.collect_programs_checked(file, false) else {
                     continue;
                 };
                 // 库文件（包名不是「主程序」）以前整个跳过类型检查，于是库作者
@@ -1417,7 +1417,7 @@ impl Cli {
                 //
                 // 按 Program 分组：span 是相对各自文件的字节偏移，所以下面每组
                 // 各读各的源码换算行列。
-                let 错误组 = crate::semantic::分析编译单元_分组(&programs);
+                let 错误组 = crate::semantic::analyze_unit_grouped(&programs);
                 let 总数: usize = 错误组.iter().map(|g| g.len()).sum();
                 if 总数 > 0 {
                     // 每组一个编译单元，各读各的源码。以前只读主文件、且只给第 0 组
@@ -2161,7 +2161,7 @@ impl Cli {
 /// Unix 上同样会炸（EXDEV），只是 mac/Linux 的 CI 里 /tmp 和仓库恰好同卷，
 /// 一直没撞上 —— codegen 回归的「编译 5 次产物一致」正是编到 /tmp，
 /// 在 Windows 上就成了「第 1 次编译失败」。
-fn 移动产物(源: &std::path::Path, 目标: &std::path::Path) -> Result<(), std::io::Error> {
+fn move_artifact(源: &std::path::Path, 目标: &std::path::Path) -> Result<(), std::io::Error> {
     match std::fs::rename(源, 目标) {
         Ok(()) => Ok(()),
         Err(_) => {
@@ -2261,7 +2261,7 @@ fn program_failure(status: std::process::ExitStatus) -> CliError {
 // 第三样在 qi-runtime/wasm 里 `cargo build --release --target wasm32-wasip1` 出来。
 // 每一样都能用环境变量指定：QI_WASM_LD / QI_WASM_SYSROOT / QI_WASM_RUNTIME_LIB。
 
-fn 运行取输出(cmd: &str, args: &[&str]) -> Option<String> {
+fn run_capture_output(cmd: &str, args: &[&str]) -> Option<String> {
     let out = std::process::Command::new(cmd).args(args).output().ok()?;
     if !out.status.success() {
         return None;
@@ -2269,14 +2269,14 @@ fn 运行取输出(cmd: &str, args: &[&str]) -> Option<String> {
     Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
-fn 找wasm_sysroot() -> Result<std::path::PathBuf, CliError> {
+fn find_wasm_sysroot() -> Result<std::path::PathBuf, CliError> {
     if let Ok(p) = std::env::var("QI_WASM_SYSROOT") {
         let p = std::path::PathBuf::from(p);
         if p.join("libc.a").exists() {
             return Ok(p);
         }
     }
-    if let Some(root) = 运行取输出("rustc", &["--print", "sysroot"]) {
+    if let Some(root) = run_capture_output("rustc", &["--print", "sysroot"]) {
         let p = std::path::PathBuf::from(root).join("lib/rustlib/wasm32-wasip1/lib/self-contained");
         if p.join("libc.a").exists() && p.join("crt1-command.o").exists() {
             return Ok(p);
@@ -2305,7 +2305,7 @@ fn 找wasm_sysroot() -> Result<std::path::PathBuf, CliError> {
     )))
 }
 
-fn 找wasm_ld() -> Result<std::path::PathBuf, CliError> {
+fn find_wasm_ld() -> Result<std::path::PathBuf, CliError> {
     if let Ok(p) = std::env::var("QI_WASM_LD") {
         let p = std::path::PathBuf::from(p);
         if p.exists() {
@@ -2314,8 +2314,8 @@ fn 找wasm_ld() -> Result<std::path::PathBuf, CliError> {
     }
     // rustup 自带的 rust-lld（gcc-ld/wasm-ld 是它的一个别名）
     if let (Some(root), Some(vv)) = (
-        运行取输出("rustc", &["--print", "sysroot"]),
-        运行取输出("rustc", &["-vV"]),
+        run_capture_output("rustc", &["--print", "sysroot"]),
+        run_capture_output("rustc", &["-vV"]),
     ) {
         if let Some(host) = vv
             .lines()
@@ -2338,7 +2338,7 @@ fn 找wasm_ld() -> Result<std::path::PathBuf, CliError> {
         "wasm-ld-19",
         "wasm-ld-18",
     ] {
-        if 运行取输出(name, &["--version"]).is_some() {
+        if run_capture_output(name, &["--version"]).is_some() {
             return Ok(std::path::PathBuf::from(name));
         }
     }
@@ -2351,7 +2351,7 @@ fn 找wasm_ld() -> Result<std::path::PathBuf, CliError> {
     )))
 }
 
-fn 找wasm运行时() -> Result<std::path::PathBuf, CliError> {
+fn find_wasm_runtime() -> Result<std::path::PathBuf, CliError> {
     if let Ok(p) = std::env::var("QI_WASM_RUNTIME_LIB") {
         let p = std::path::PathBuf::from(p);
         if p.exists() {
@@ -2405,10 +2405,10 @@ fn 找wasm运行时() -> Result<std::path::PathBuf, CliError> {
     )))
 }
 
-fn 链接wasm(obj: &std::path::Path, out: &std::path::Path, verbose: bool) -> Result<(), CliError> {
-    let sysroot = 找wasm_sysroot()?;
-    let ld = 找wasm_ld()?;
-    let rt = 找wasm运行时()?;
+fn link_wasm(obj: &std::path::Path, out: &std::path::Path, verbose: bool) -> Result<(), CliError> {
+    let sysroot = find_wasm_sysroot()?;
+    let ld = find_wasm_ld()?;
+    let rt = find_wasm_runtime()?;
     let mut cmd = std::process::Command::new(&ld);
     cmd.arg(sysroot.join("crt1-command.o"))
         .arg(obj)

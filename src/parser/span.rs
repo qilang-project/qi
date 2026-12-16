@@ -9,7 +9,7 @@
 /// - 列按**字符**计数（非字节），中文等多字节字符占 1 列，报错读起来自然。
 /// - `偏移` 落在多字节字符中间时，归到该字符本身（不会 panic、不切坏 UTF-8）。
 /// - `偏移` 超过源码长度时，返回末尾位置（最后一行的行尾再 +1 列）。
-pub fn 偏移转行列(源码: &str, 偏移: usize) -> (usize, usize) {
+pub fn offset_to_line_col(源码: &str, 偏移: usize) -> (usize, usize) {
     let mut 行 = 1usize;
     let mut 列 = 1usize;
     for (字节位, 字符) in 源码.char_indices() {
@@ -33,67 +33,67 @@ pub fn 偏移转行列(源码: &str, 偏移: usize) -> (usize, usize) {
 
 #[cfg(test)]
 mod tests {
-    use super::偏移转行列;
+    use super::offset_to_line_col;
 
     #[test]
-    fn 空源码_偏移零() {
-        assert_eq!(偏移转行列("", 0), (1, 1));
+    fn empty_source_offset_zero() {
+        assert_eq!(offset_to_line_col("", 0), (1, 1));
     }
 
     #[test]
-    fn 首行首列() {
-        assert_eq!(偏移转行列("变量 x = 1;\n", 0), (1, 1));
+    fn first_line_first_col() {
+        assert_eq!(offset_to_line_col("变量 x = 1;\n", 0), (1, 1));
     }
 
     #[test]
-    fn 中文多字节_同行列按字符数() {
+    fn cjk_multibyte_col_by_chars() {
         // "变量 x" —— 变(3B) 量(3B) 空格(1B) x(1B)
         // 偏移 6 = 空格 → 第 1 行第 3 列；偏移 7 = x → 第 1 行第 4 列
         let src = "变量 x = 1;";
-        assert_eq!(偏移转行列(src, 6), (1, 3));
-        assert_eq!(偏移转行列(src, 7), (1, 4));
+        assert_eq!(offset_to_line_col(src, 6), (1, 3));
+        assert_eq!(offset_to_line_col(src, 7), (1, 4));
     }
 
     #[test]
-    fn 偏移落在多字节字符中间_归到该字符() {
+    fn mid_multibyte_offset_snaps_to_char() {
         // 偏移 1、2 都在「变」(0..3) 内部 → 与偏移 0 同位置
         let src = "变量";
-        assert_eq!(偏移转行列(src, 0), (1, 1));
-        assert_eq!(偏移转行列(src, 1), (1, 1));
-        assert_eq!(偏移转行列(src, 2), (1, 1));
-        assert_eq!(偏移转行列(src, 3), (1, 2));
+        assert_eq!(offset_to_line_col(src, 0), (1, 1));
+        assert_eq!(offset_to_line_col(src, 1), (1, 1));
+        assert_eq!(offset_to_line_col(src, 2), (1, 1));
+        assert_eq!(offset_to_line_col(src, 3), (1, 2));
     }
 
     #[test]
-    fn 跨行_行首() {
+    fn cross_line_start() {
         // 第 1 行 "包 主程序;"（3+1+9+1 = 14 字节）+ '\n'（1 字节）
         let src = "包 主程序;\n变量 x = 1;\n";
         let 第二行首 = "包 主程序;\n".len(); // 15
-        assert_eq!(偏移转行列(src, 第二行首), (2, 1));
+        assert_eq!(offset_to_line_col(src, 第二行首), (2, 1));
     }
 
     #[test]
-    fn 行尾换行符本身() {
+    fn eol_newline_itself() {
         // 偏移指向 '\n'：位于该行行尾（最后字符的下一列）
         let src = "ab\ncd";
-        assert_eq!(偏移转行列(src, 2), (1, 3)); // '\n' 在第 1 行第 3 列
-        assert_eq!(偏移转行列(src, 3), (2, 1)); // 'c'
-        assert_eq!(偏移转行列(src, 4), (2, 2)); // 'd'
+        assert_eq!(offset_to_line_col(src, 2), (1, 3)); // '\n' 在第 1 行第 3 列
+        assert_eq!(offset_to_line_col(src, 3), (2, 1)); // 'c'
+        assert_eq!(offset_to_line_col(src, 4), (2, 2)); // 'd'
     }
 
     #[test]
-    fn 偏移超出末尾_收敛到文件尾() {
+    fn offset_past_end_clamps_to_eof() {
         let src = "ab\ncd";
-        assert_eq!(偏移转行列(src, 5), (2, 3));
-        assert_eq!(偏移转行列(src, 999), (2, 3));
+        assert_eq!(offset_to_line_col(src, 5), (2, 3));
+        assert_eq!(offset_to_line_col(src, 999), (2, 3));
     }
 
     #[test]
-    fn 第三行中文声明_典型诊断场景() {
+    fn third_line_cjk_decl_diag() {
         let src = "包 主程序;\n函数 入口() {\n    变量 x: 整数 = \"你好\";\n}\n";
         // 第 3 行的「变量」起点 = 前两行字节数 + 4 个空格缩进
         let 第三行首 = src.lines().take(2).map(|l| l.len() + 1).sum::<usize>();
         let 变量偏移 = 第三行首 + 4;
-        assert_eq!(偏移转行列(src, 变量偏移), (3, 5));
+        assert_eq!(offset_to_line_col(src, 变量偏移), (3, 5));
     }
 }

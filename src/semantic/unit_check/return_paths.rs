@@ -16,13 +16,13 @@
 //! 宁可漏报不可误报：拿不准的结构（闭包、异步块里的跳出等）一律往「终结」
 //! 那边靠，只在能证明有路径落底时才报。
 
-use super::单元检查器;
+use super::UnitChecker;
 use crate::lexer::Span;
 use crate::parser::ast::*;
-use crate::semantic::diag_render::类型显示;
+use crate::semantic::diag_render::format_type_display;
 use crate::semantic::type_checker::TypeError;
 
-impl 单元检查器 {
+impl UnitChecker {
     /// 声明了非 `空` 返回类型、却有路径走到结尾没 `返回` → 报错。
     /// codegen 会在落底处补「返回零值」，不拦就是静默返回 0。
     pub(super) fn check_missing_return(
@@ -39,8 +39,11 @@ impl 单元检查器 {
         if !falls_off_end(body) {
             return;
         }
-        let shown = return_type.as_ref().map(类型显示).unwrap_or_default();
-        self.报(TypeError::General {
+        let shown = return_type
+            .as_ref()
+            .map(format_type_display)
+            .unwrap_or_default();
+        self.report(TypeError::General {
             message: format!(
                 "{} `{}` 声明返回 {}，但有路径走到结尾没有 `返回`",
                 kind, name, shown
