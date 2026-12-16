@@ -31,11 +31,11 @@ impl<'ctx> CodegenBackend<'ctx> {
         if method != "添加" && method != "弹出" {
             return Ok(None);
         }
-        let rt = super::super::type_check::infer_expr_type(recv, &self.符号);
-        let Some(元素) = rt.array_elem() else {
+        let rt = super::super::type_check::infer_expr_type(recv, &self.symbol);
+        let Some(elem) = rt.array_elem() else {
             return Ok(None);
         };
-        let 元素qi = 元素.scalar();
+        let elem_qi = elem.scalar();
         if method == "添加" {
             if args.len() != 1 {
                 return Err(format!(
@@ -43,7 +43,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                     args.len()
                 ));
             }
-            self.emit_array_push(recv, 元素qi, &args[0])?;
+            self.emit_array_push(recv, elem_qi, &args[0])?;
             Ok(Some(None))
         } else {
             if !args.is_empty() {
@@ -52,23 +52,23 @@ impl<'ctx> CodegenBackend<'ctx> {
                     args.len()
                 ));
             }
-            Ok(Some(Some(self.emit_array_pop(recv, 元素qi)?)))
+            Ok(Some(Some(self.emit_array_pop(recv, elem_qi)?)))
         }
     }
 
     /// 接收者存放数组指针的那个位置（alloca / 全局 / 结构体字段）。
     fn array_receiver_slot(&mut self, recv: &AstNode) -> Result<PointerValue<'ctx>, String> {
         match recv {
-            AstNode::标识符表达式(id) => {
-                if let Some((p, _)) = self.变量表.get(&id.name) {
+            AstNode::IdentExpr(id) => {
+                if let Some((p, _)) = self.var_table.get(&id.name) {
                     return Ok(*p);
                 }
-                if let Some((g, _)) = self.全局变量表.get(&id.name) {
+                if let Some((g, _)) = self.global_vars.get(&id.name) {
                     return Ok(g.as_pointer_value());
                 }
                 Err(format!("未声明的变量 {}", id.name))
             }
-            AstNode::字段访问表达式(fa) => {
+            AstNode::FieldAccessExpr(fa) => {
                 if self.field_base_is_temp(&fa.object) {
                     return Err(format!(
                         "对临时值的字段 `{}` 调 添加/弹出 没有意义（改完就丢了）。先存进变量再改",
@@ -78,7 +78,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                 let (base, idx) = self.eval_struct_ptr(&fa.object)?;
                 let st = self.get_struct_llvm(idx)?;
                 let (fidx, _) = self
-                    .符号
+                    .symbol
                     .struct_info(idx)
                     .and_then(|s| s.lookup_field(&fa.field))
                     .ok_or_else(|| format!("结构体无字段 {}", fa.field))?;
@@ -96,9 +96,9 @@ impl<'ctx> CodegenBackend<'ctx> {
     /// `qi_array_prepare_mut(arr, extra, elem_rc, arc) -> arr'`，并把结果写回槽。
     fn array_prepare_mut(
         &mut self,
-        槽: PointerValue<'ctx>,
+        slot: PointerValue<'ctx>,
         extra: u64,
-        元素qi: QiType,
+        elem_qi: QiType,
     ) -> Result<PointerValue<'ctx>, String> {
         let ptrt = self.ctx.ptr_type(AddressSpace::default());
         let i64t = self.ctx.i64_type();
@@ -112,9 +112,9 @@ impl<'ctx> CodegenBackend<'ctx> {
         };
         let old = self
             .builder
-            .build_load(ptrt, 槽, "arr.old")
+            .build_load(ptrt, slot, "arr.old")
             .map_err(|e| e.to_string())?;
-        let 元素rc = u64::from(self.arc_enabled() && is_rc_type(元素qi));
+        let elem_rc = u64::from(self.arc_enabled() && is_rc_type(elem_qi));
         let arc = u64::from(self.arc_enabled());
         let new = self
             .builder
@@ -123,7 +123,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                 &[
                     old.into(),
                     i64t.const_int(extra, false).into(),
-                    i64t.const_int(元素rc, false).into(),
+                    i64t.const_int(elem_rc, false).into(),
                     i64t.const_int(arc, false).into(),
                 ],
                 "arr.mut",
@@ -134,7 +134,7 @@ impl<'ctx> CodegenBackend<'ctx> {
             .ok_or_else(|| "qi_array_prepare_mut 未返回".to_string())?
             .into_pointer_value();
         self.builder
-            .build_store(槽, new)
+            .build_store(slot, new)
             .map_err(|e| e.to_string())?;
         Ok(new)
     }
@@ -144,15 +144,15 @@ impl<'ctx> CodegenBackend<'ctx> {
     fn emit_array_push(
         &mut self,
         recv: &AstNode,
-        元素qi: QiType,
-        值: &AstNode,
+        elem_qi: QiType,
+        val: &AstNode,
     ) -> Result<(), String> {
         let (mut v, vt) = self
-            .emit_expr(值)?
+            .emit_expr(val)?
             .ok_or_else(|| "添加 的参数没有值".to_string())?;
-        Self::check_elem_type(元素qi, vt)?;
-        v = self.coerce_to_type(v, vt, 元素qi)?;
-        if 元素qi == QiType::布尔 && v.is_int_value() {
+        Self::check_elem_type(elem_qi, vt)?;
+        v = self.coerce_to_type(v, vt, elem_qi)?;
+        if elem_qi == QiType::Bool && v.is_int_value() {
             // 数组里的布尔按 i1 存（元素llvm类型）；整数/比较结果收窄成 i1
             let iv = v.into_int_value();
             if iv.get_type().get_bit_width() != 1 {
@@ -166,10 +166,10 @@ impl<'ctx> CodegenBackend<'ctx> {
         }
         // ARC：BORROWED 的 RC 值进槽前 retain 一次；OWNED 直接转移
         if self.arc_enabled() && v.is_pointer_value() {
-            self.arc_store_rc_slot(v, 值, 元素qi);
+            self.arc_store_rc_slot(v, val, elem_qi);
         }
-        let 槽 = self.array_receiver_slot(recv)?;
-        let arr = self.array_prepare_mut(槽, 1, 元素qi)?;
+        let slot = self.array_receiver_slot(recv)?;
+        let arr = self.array_prepare_mut(slot, 1, elem_qi)?;
         let i64t = self.ctx.i64_type();
         let head = self.slot_ptr(arr, i64t.into(), 0)?;
         let len_val = self
@@ -180,13 +180,13 @@ impl<'ctx> CodegenBackend<'ctx> {
             self.tag_array_len_tbaa(inst);
         }
         let len = len_val.into_int_value();
-        let 新长 = self
+        let new_len = self
             .builder
             .build_int_add(len, i64t.const_int(1, false), "arr.len1")
             .map_err(|e| e.to_string())?;
         // 第 len 个元素在第 len+1 号槽
-        let 元素llvm = self.elem_llvm_type(super::super::types::ElemType::from_scalar(元素qi));
-        let slot = self.slot_ptr_dyn(arr, 元素llvm, 新长)?;
+        let elem_llvm = self.elem_llvm_type(super::super::types::ElemType::from_scalar(elem_qi));
+        let slot = self.slot_ptr_dyn(arr, elem_llvm, new_len)?;
         let est = self
             .builder
             .build_store(slot, v)
@@ -194,7 +194,7 @@ impl<'ctx> CodegenBackend<'ctx> {
         self.tag_array_elem_tbaa(est);
         let hst = self
             .builder
-            .build_store(head, 新长)
+            .build_store(head, new_len)
             .map_err(|e| e.to_string())?;
         self.tag_array_len_tbaa(hst);
         Ok(())
@@ -204,10 +204,10 @@ impl<'ctx> CodegenBackend<'ctx> {
     fn emit_array_pop(
         &mut self,
         recv: &AstNode,
-        元素qi: QiType,
+        elem_qi: QiType,
     ) -> Result<(BasicValueEnum<'ctx>, QiType), String> {
-        let 槽 = self.array_receiver_slot(recv)?;
-        let arr = self.array_prepare_mut(槽, 0, 元素qi)?;
+        let slot = self.array_receiver_slot(recv)?;
+        let arr = self.array_prepare_mut(slot, 0, elem_qi)?;
         let i64t = self.ctx.i64_type();
         let head = self.slot_ptr(arr, i64t.into(), 0)?;
         let len_val = self
@@ -223,9 +223,9 @@ impl<'ctx> CodegenBackend<'ctx> {
             .get_insert_block()
             .and_then(|bb| bb.get_parent())
             .ok_or_else(|| "弹出：不在函数体内".to_string())?;
-        let 空块 = self.ctx.append_basic_block(func, "pop.empty");
-        let 取块 = self.ctx.append_basic_block(func, "pop.take");
-        let 是空 = self
+        let empty_bb = self.ctx.append_basic_block(func, "pop.empty");
+        let take_bb = self.ctx.append_basic_block(func, "pop.take");
+        let is_empty = self
             .builder
             .build_int_compare(
                 inkwell::IntPredicate::SLE,
@@ -235,31 +235,31 @@ impl<'ctx> CodegenBackend<'ctx> {
             )
             .map_err(|e| e.to_string())?;
         self.builder
-            .build_conditional_branch(是空, 空块, 取块)
+            .build_conditional_branch(is_empty, empty_bb, take_bb)
             .map_err(|e| e.to_string())?;
 
-        self.builder.position_at_end(空块);
-        let 消息 = ThrowStatement {
-            expression: Box::new(AstNode::字面量表达式(LiteralExpression {
-                value: LiteralValue::字符串("弹出：数组是空的".to_string()),
+        self.builder.position_at_end(empty_bb);
+        let msg = ThrowStatement {
+            expression: Box::new(AstNode::LiteralExpr(LiteralExpression {
+                value: LiteralValue::String("弹出：数组是空的".to_string()),
                 span: Default::default(),
             })),
             span: Default::default(),
         };
-        self.emit_throw(&消息)?;
+        self.emit_throw(&msg)?;
 
-        self.builder.position_at_end(取块);
-        let 元素llvm = self.elem_llvm_type(super::super::types::ElemType::from_scalar(元素qi));
+        self.builder.position_at_end(take_bb);
+        let elem_llvm = self.elem_llvm_type(super::super::types::ElemType::from_scalar(elem_qi));
         // 末元素在第 len 号槽
-        let slot = self.slot_ptr_dyn(arr, 元素llvm, len)?;
+        let slot = self.slot_ptr_dyn(arr, elem_llvm, len)?;
         let v = self
             .builder
-            .build_load(元素llvm, slot, "arr.pop")
+            .build_load(elem_llvm, slot, "arr.pop")
             .map_err(|e| e.to_string())?;
         if let Some(inst) = v.as_instruction_value() {
             self.tag_array_elem_tbaa(inst);
         }
-        if self.arc_enabled() && is_rc_type(元素qi) {
+        if self.arc_enabled() && is_rc_type(elem_qi) {
             // 引用随返回值移交：槽清零，数组释放时不会再放它一次
             let ptrt = self.ctx.ptr_type(AddressSpace::default());
             let cst = self
@@ -268,44 +268,44 @@ impl<'ctx> CodegenBackend<'ctx> {
                 .map_err(|e| e.to_string())?;
             self.tag_array_elem_tbaa(cst);
         }
-        let 新长 = self
+        let new_len = self
             .builder
             .build_int_sub(len, i64t.const_int(1, false), "arr.len0")
             .map_err(|e| e.to_string())?;
         let hst = self
             .builder
-            .build_store(head, 新长)
+            .build_store(head, new_len)
             .map_err(|e| e.to_string())?;
         self.tag_array_len_tbaa(hst);
-        Ok((v, 元素qi))
+        Ok((v, elem_qi))
     }
 
     /// 明显放错类型的元素直接报错（例：往 数组<点> 里添加 整数）。
     /// 只拦有把握的组合；未知类型放行，交给类型检查器。
-    fn check_elem_type(元素qi: QiType, 实际: QiType) -> Result<(), String> {
-        let 名 = |t: QiType| match t {
-            QiType::整数 => "整数",
-            QiType::浮点数 => "浮点数",
-            QiType::布尔 => "布尔",
-            QiType::字符串 => "字符串",
-            QiType::结构体(_) => "结构体",
+    fn check_elem_type(elem_qi: QiType, actual: QiType) -> Result<(), String> {
+        let nm = |t: QiType| match t {
+            QiType::Int => "整数",
+            QiType::Float => "浮点数",
+            QiType::Bool => "布尔",
+            QiType::String => "字符串",
+            QiType::Struct(_) => "结构体",
             _ => "其它类型",
         };
-        let 冲突 = match (元素qi, 实际) {
-            (_, QiType::未知) => false,
-            (QiType::结构体(a), QiType::结构体(b)) => a != b,
-            (QiType::结构体(_), QiType::整数 | QiType::浮点数 | QiType::字符串 | QiType::布尔) => {
+        let conflict = match (elem_qi, actual) {
+            (_, QiType::Unknown) => false,
+            (QiType::Struct(a), QiType::Struct(b)) => a != b,
+            (QiType::Struct(_), QiType::Int | QiType::Float | QiType::String | QiType::Bool) => {
                 true
             }
-            (QiType::整数 | QiType::浮点数 | QiType::布尔, QiType::字符串 | QiType::结构体(_)) => {
+            (QiType::Int | QiType::Float | QiType::Bool, QiType::String | QiType::Struct(_)) => {
                 true
             }
-            (QiType::整数, QiType::浮点数) => true,
-            (QiType::字符串, QiType::整数 | QiType::浮点数 | QiType::结构体(_)) => true,
+            (QiType::Int, QiType::Float) => true,
+            (QiType::String, QiType::Int | QiType::Float | QiType::Struct(_)) => true,
             _ => false,
         };
-        if 冲突 {
-            let 说明 = if matches!((元素qi, 实际), (QiType::结构体(a), QiType::结构体(b)) if a != b)
+        if conflict {
+            let note = if matches!((elem_qi, actual), (QiType::Struct(a), QiType::Struct(b)) if a != b)
             {
                 "（另一种结构体）"
             } else {
@@ -313,9 +313,9 @@ impl<'ctx> CodegenBackend<'ctx> {
             };
             return Err(format!(
                 "添加 的元素类型不对：数组元素是 {}，这里给的是 {}{}",
-                名(元素qi),
-                名(实际),
-                说明
+                nm(elem_qi),
+                nm(actual),
+                note
             ));
         }
         Ok(())

@@ -55,8 +55,7 @@ fn exclusive_copy(src_path: &Path, tag: &str) -> (tempfile::TempDir, PathBuf) {
 
 /// 跑一份源码，返回 stdout。走 FFI 时置 QI_STDLIB_FFI。
 fn run_qi(src_path: &Path, force_ffi: Option<&str>) -> String {
-    let (_临时, src_path) =
-        exclusive_copy(src_path, if force_ffi.is_some() { "ffi" } else { "qi" });
+    let (_tmp, src_path) = exclusive_copy(src_path, if force_ffi.is_some() { "ffi" } else { "qi" });
     let src_path = &src_path;
     let mut cmd = Command::new(qi_binary());
     cmd.arg("run").arg(src_path);

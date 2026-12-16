@@ -77,7 +77,7 @@ fn same_name_module_in_parent_dir(
         return None;
     }
     let mut dir = parent_dir.to_path_buf();
-    for 层数 in 1..=3 {
+    for levels in 1..=3 {
         if !dir.pop() || dir.as_os_str().is_empty() {
             return None;
         }
@@ -87,7 +87,7 @@ fn same_name_module_in_parent_dir(
         }
         candidate.set_extension("qi");
         if candidate.is_file() {
-            return Some((层数, candidate));
+            return Some((levels, candidate));
         }
     }
     None
@@ -165,9 +165,9 @@ impl QiCompiler {
     pub fn collect_programs_checked(
         &self,
         source_file: &PathBuf,
-        跑类型检查: bool,
+        run_type_check: bool,
     ) -> Result<Vec<crate::parser::ast::Program>, CompilerError> {
-        self.collect_programs_with_digests(source_file, 跑类型检查)
+        self.collect_programs_with_digests(source_file, run_type_check)
             .map(|(programs, _)| programs)
     }
 
@@ -177,7 +177,7 @@ impl QiCompiler {
     fn collect_programs_with_digests(
         &self,
         source_file: &PathBuf,
-        跑类型检查: bool,
+        run_type_check: bool,
     ) -> Result<(Vec<crate::parser::ast::Program>, Vec<String>), CompilerError> {
         let mut module_registry = crate::semantic::module::ModuleRegistry::new();
         let mut compiled_modules: std::collections::HashMap<PathBuf, crate::parser::ast::AstNode> =
@@ -197,7 +197,7 @@ impl QiCompiler {
             .canonicalize()
             .unwrap_or_else(|_| source_file.clone());
         let mut programs: Vec<crate::parser::ast::Program> = Vec::new();
-        if let Some(crate::parser::ast::AstNode::程序(p)) = compiled_modules.remove(&entry_key) {
+        if let Some(crate::parser::ast::AstNode::Program(p)) = compiled_modules.remove(&entry_key) {
             programs.push(p);
             digests.push(state.source_digests.remove(&entry_key).unwrap_or_default());
         } else {
@@ -210,14 +210,14 @@ impl QiCompiler {
             digests.push(sha256_hex(content.as_bytes()));
         }
         // 按路径排序保证确定性；entry 已在上面 remove 掉。所有权直接移出，不克隆。
-        let mut 其余: Vec<(PathBuf, crate::parser::ast::AstNode)> =
+        let mut rest: Vec<(PathBuf, crate::parser::ast::AstNode)> =
             compiled_modules.into_iter().collect();
-        其余.sort_by(|a, b| a.0.cmp(&b.0));
-        for (path, node) in 其余 {
+        rest.sort_by(|a, b| a.0.cmp(&b.0));
+        for (path, node) in rest {
             if path == entry_key {
                 continue;
             }
-            if let crate::parser::ast::AstNode::程序(p) = node {
+            if let crate::parser::ast::AstNode::Program(p) = node {
                 programs.push(p);
                 digests.push(state.source_digests.remove(&path).unwrap_or_default());
             }
@@ -251,8 +251,8 @@ impl QiCompiler {
         // 运行时静默返回空值：真事是「保存后『已保存』永远不出现，cookie 却存对了」，
         // 没有任何报错，查了很久。off 档也拦它。
         let t = crate::phase_timer::mark("整理模块", t);
-        if 跑类型检查 && std::env::var("QI_TYPECHECK").as_deref() != Ok("off") {
-            let 硬组: Vec<Vec<crate::semantic::type_checker::TypeError>> =
+        if run_type_check && std::env::var("QI_TYPECHECK").as_deref() != Ok("off") {
+            let hard_group: Vec<Vec<crate::semantic::type_checker::TypeError>> =
                 crate::semantic::analyze_unit_grouped(&programs)
                     .into_iter()
                     .map(|g| {
@@ -261,21 +261,21 @@ impl QiCompiler {
                             .collect()
                     })
                     .collect();
-            let 硬数: usize = 硬组.iter().map(|g| g.len()).sum();
-            if 硬数 > 0 {
-                for (组号, 组) in 硬组.iter().enumerate() {
-                    let 路径 = programs[组号]
+            let hard_count: usize = hard_group.iter().map(|g| g.len()).sum();
+            if hard_count > 0 {
+                for (group_id, group) in hard_group.iter().enumerate() {
+                    let path = programs[group_id]
                         .source_path
                         .clone()
                         .unwrap_or_else(|| source_file.display().to_string());
-                    let 源码 = std::fs::read_to_string(&路径).unwrap_or_default();
-                    for e in 组 {
+                    let source = std::fs::read_to_string(&path).unwrap_or_default();
+                    for e in group {
                         eprintln!(
                             "{}",
                             crate::semantic::diag_render::render_diagnostic_line(
                                 "错误",
                                 e,
-                                Some((路径.as_str(), 源码.as_str()))
+                                Some((path.as_str(), source.as_str()))
                             )
                         );
                     }
@@ -283,30 +283,30 @@ impl QiCompiler {
                 return Err(CompilerError::Diagnosed(format!(
                     "共 {} 条错误（把结构体传给了标量形参，这一类一定是错的，\
                      QI_TYPECHECK 也绕不过；确实要这么传请先改函数签名）",
-                    硬数
+                    hard_count
                 )));
             }
         }
 
         // 档位：未设 → strict。off 在上面的硬错块之后就不再往下走。
-        let 档位 = std::env::var("QI_TYPECHECK").unwrap_or_else(|_| "strict".to_string());
-        if 跑类型检查 && 档位 != "off" {
+        let tier = std::env::var("QI_TYPECHECK").unwrap_or_else(|_| "strict".to_string());
+        if run_type_check && tier != "off" {
             // 分组而不是拉平：span 是各自文件内的字节偏移，每组对应一个编译单元
             // （分析编译单元_分组 与 programs 一一对应），各读各的源码换算行列。
             // 以前只读主文件，于是**导入模块里的报错全都不带文件行列**，一个
             // 几十个文件的包里出一条，等于让人肉眼全库找。
-            let 错误组 = crate::semantic::analyze_unit_grouped(&programs);
-            let 总数: usize = 错误组.iter().map(|g| g.len()).sum();
-            let 各组源码: Vec<(String, String)> = if 总数 > 0 {
+            let err_groups = crate::semantic::analyze_unit_grouped(&programs);
+            let total: usize = err_groups.iter().map(|g| g.len()).sum();
+            let group_sources: Vec<(String, String)> = if total > 0 {
                 programs
                     .iter()
                     .map(|p| {
-                        let 路径 = p
+                        let path = p
                             .source_path
                             .clone()
                             .unwrap_or_else(|| source_file.display().to_string());
-                        let 文本 = std::fs::read_to_string(&路径).unwrap_or_default();
-                        (路径, 文本)
+                        let text = std::fs::read_to_string(&path).unwrap_or_default();
+                        (path, text)
                     })
                     .collect()
             } else {
@@ -314,26 +314,28 @@ impl QiCompiler {
             };
             // strict（含默认）= 致命，标「错误」；warn / 1 / 其它值 = 只打印，标「警告」。
             // 红码/绿码断言与扫描脚本按行首「错误：」「警告：」认诊断行。
-            let 致命 = 档位 == "strict";
-            let 级别 = if 致命 { "错误" } else { "警告" };
-            for (组号, 组) in 错误组.iter().enumerate() {
-                let 位置 = 各组源码.get(组号).map(|(p, s)| (p.as_str(), s.as_str()));
-                for e in 组 {
+            let fatal = tier == "strict";
+            let level = if fatal { "错误" } else { "警告" };
+            for (group_id, group) in err_groups.iter().enumerate() {
+                let pos = group_sources
+                    .get(group_id)
+                    .map(|(p, s)| (p.as_str(), s.as_str()));
+                for e in group {
                     eprintln!(
                         "{}",
-                        crate::semantic::diag_render::render_diagnostic_line(级别, e, 位置)
+                        crate::semantic::diag_render::render_diagnostic_line(level, e, pos)
                     );
                 }
             }
-            if 总数 > 0 {
-                if 致命 {
+            if total > 0 {
+                if fatal {
                     return Err(CompilerError::Diagnosed(format!(
                         "共 {} 条错误\n{}",
-                        总数,
+                        total,
                         crate::semantic::diag_render::FALSE_POSITIVE_HINT
                     )));
                 }
-                eprintln!("共 {} 条警告（QI_TYPECHECK={}，不中止编译）", 总数, 档位);
+                eprintln!("共 {} 条警告（QI_TYPECHECK={}，不中止编译）", total, tier);
             }
         }
 
@@ -358,7 +360,7 @@ impl QiCompiler {
             self.config.target_arch.as_deref(),
             self.config.optimization_level,
             true, // 库模式：无 @main，生成导出包装 + 构造器
-            !self.config.无调试信息,
+            !self.config.no_debug_info,
         )
         .map_err(CompilerError::Codegen)?;
 
@@ -379,14 +381,14 @@ impl QiCompiler {
             .to_string();
         let lib_out = self.config.output_file.clone().unwrap_or_else(|| {
             let ext = match (kind, self.config.target_platform) {
-                (config::LibraryKind::静态, _) => "a".to_string(),
-                (config::LibraryKind::动态, config::CompilationTarget::MacOS) => {
+                (config::LibraryKind::Static, _) => "a".to_string(),
+                (config::LibraryKind::Dynamic, config::CompilationTarget::MacOS) => {
                     "dylib".to_string()
                 }
-                (config::LibraryKind::动态, config::CompilationTarget::Windows) => {
+                (config::LibraryKind::Dynamic, config::CompilationTarget::Windows) => {
                     "dll".to_string()
                 }
-                (config::LibraryKind::动态, _) => "so".to_string(),
+                (config::LibraryKind::Dynamic, _) => "so".to_string(),
             };
             source_file.with_file_name(format!("lib{}.{}", stem, ext))
         });
@@ -394,10 +396,10 @@ impl QiCompiler {
         match kind {
             // 静态库是 ar 打包，链接期才解析符号 —— 外部 C 库由**使用者**在最终链接时提供，
             // 这里无处可放，故只有动态库需要把 外部 "..." 的链接目标带上。
-            config::LibraryKind::静态 => self.build_static_library(&obj, &lib_out, gui)?,
-            config::LibraryKind::动态 => {
-                let 兜底目录 = source_file.parent().unwrap_or(std::path::Path::new("."));
-                let extern_libs = Self::collect_extern_libs(&programs, 兜底目录)?;
+            config::LibraryKind::Static => self.build_static_library(&obj, &lib_out, gui)?,
+            config::LibraryKind::Dynamic => {
+                let fallback_dir = source_file.parent().unwrap_or(std::path::Path::new("."));
+                let extern_libs = Self::collect_extern_libs(&programs, fallback_dir)?;
                 self.build_dynamic_library(&obj, &lib_out, &extern_libs, gui)?
             }
         }
@@ -550,10 +552,10 @@ impl QiCompiler {
         }
 
         // 库自身用到的 外部 "..." 目标（-L 搜索路径 + -l/直链文件/framework）。
-        let 搜索路径 = self.lib_search_paths()?;
+        let search_paths = self.lib_search_paths()?;
         crate::linker::append_link_args(
             &mut cmd,
-            &搜索路径,
+            &search_paths,
             extern_libs,
             self.is_mac_target(),
             self.is_windows_target(),
@@ -670,7 +672,7 @@ impl QiCompiler {
                 self.config.target_arch.as_deref(),
                 self.config.optimization_level,
                 false, // 可执行模式：生成 @main
-                !self.config.无调试信息,
+                !self.config.no_debug_info,
             )
         });
         let (_, objects) = codegen.map_err(CompilerError::Codegen)?;
@@ -688,8 +690,8 @@ impl QiCompiler {
             });
         }
         // 收集所有 外部 "库" 块声明的链接目标（-l / 直链文件 / framework）。
-        let 兜底目录 = source_file.parent().unwrap_or(std::path::Path::new("."));
-        let extern_libs = Self::collect_extern_libs(&programs, 兜底目录)?;
+        let fallback_dir = source_file.parent().unwrap_or(std::path::Path::new("."));
+        let extern_libs = Self::collect_extern_libs(&programs, fallback_dir)?;
         // 复用跨平台链接：mac frameworks / linux / windows / zig 交叉，链 libqi_runtime.a。
         let t = std::time::Instant::now();
         let gui = crate::runtime_archive::uses_gui(&programs);
@@ -753,24 +755,24 @@ impl QiCompiler {
     /// 否则同一份源码换个目录编译就链不上。source_path 缺失时退回 `兜底目录`（入口文件所在目录）。
     fn collect_extern_libs(
         programs: &[crate::parser::ast::Program],
-        兜底目录: &std::path::Path,
+        fallback_dir: &std::path::Path,
     ) -> Result<Vec<crate::linker::LinkItem>, CompilerError> {
         let mut libs: Vec<crate::linker::LinkItem> = Vec::new();
         for p in programs {
-            let 源目录 = p
+            let src_dir = p
                 .source_path
                 .as_ref()
                 .map(PathBuf::from)
                 .and_then(|p| p.parent().map(|d| d.to_path_buf()))
                 .filter(|d| !d.as_os_str().is_empty())
-                .unwrap_or_else(|| 兜底目录.to_path_buf());
+                .unwrap_or_else(|| fallback_dir.to_path_buf());
             for stmt in &p.statements {
-                if let crate::parser::ast::AstNode::外部声明(blk) = stmt {
-                    let 项 = crate::linker::parse_extern_lib_name(&blk.library, &源目录)
+                if let crate::parser::ast::AstNode::ExternDecl(blk) = stmt {
+                    let elem_item = crate::linker::parse_extern_lib_name(&blk.library, &src_dir)
                         .map_err(CompilerError::Codegen)?;
-                    if let Some(项) = 项 {
-                        if !libs.iter().any(|l| *l == 项) {
-                            libs.push(项);
+                    if let Some(elem_item) = elem_item {
+                        if !libs.iter().any(|l| *l == elem_item) {
+                            libs.push(elem_item);
                         }
                     }
                 }
@@ -804,7 +806,7 @@ impl QiCompiler {
         macos_tls: bool,
     ) -> Result<(), CompilerError> {
         // -L 搜索路径（CLI --库路径 优先，QI_LIBRARY_PATH 追加），两条链接路径共用。
-        let 搜索路径 = self.lib_search_paths()?;
+        let search_paths = self.lib_search_paths()?;
         // 交叉到 Linux：用 zig cc -target 链接，归档用交叉构建的 libqi_runtime.a。
         // rustls + bundled sqlite 已在归档里，无需 -lssl/-lcrypto/-lsqlite3；zig 自带 libc/pthread/m/dl。
         if self.is_cross_linux() {
@@ -827,7 +829,7 @@ impl QiCompiler {
                 .arg("-lm")
                 .arg("-ldl");
             // 外部块声明的链接目标（-L 搜索路径 + -l/直链文件；framework 在此目标上会报错）
-            crate::linker::append_link_args(&mut command, &搜索路径, extern_libs, false, false)
+            crate::linker::append_link_args(&mut command, &search_paths, extern_libs, false, false)
                 .map_err(CompilerError::Codegen)?;
 
             let output = command.output().map_err(CompilerError::Io)?;
@@ -916,7 +918,7 @@ impl QiCompiler {
                 // -L 搜索路径也在这里发（ld 对 -L 的位置不敏感，但排在 -l 前面更符合直觉）。
                 crate::linker::append_link_args(
                     &mut command,
-                    &搜索路径,
+                    &search_paths,
                     extern_libs,
                     self.is_mac_target(),
                     self.is_windows_target(),
@@ -1021,7 +1023,7 @@ impl QiCompiler {
     /// （踩过一次：WS 客户端的 bug 修完测了半天没反应）。
     ///
     /// 只在看得见源码树时提醒，发布包/普通用户不受影响。QI_NO_STALE_WARN=1 可关。
-    fn warn_stale_archive(归档: &std::path::Path) {
+    fn warn_stale_archive(archive: &std::path::Path) {
         if std::env::var("QI_NO_STALE_WARN").is_ok() {
             return;
         }
@@ -1035,7 +1037,7 @@ impl QiCompiler {
         let Ok(mut dir) = std::env::current_dir() else {
             return;
         };
-        let 源码目录 = loop {
+        let source_dir = loop {
             let p = dir.join("qi-runtime/src");
             if p.is_dir() {
                 break Some(p);
@@ -1044,27 +1046,27 @@ impl QiCompiler {
                 break None;
             }
         };
-        let Some(源码目录) = 源码目录 else {
+        let Some(source_dir) = source_dir else {
             return;
         };
-        let 取时间 = |p: &std::path::Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
-        let Some(t归档) = 取时间(归档) else {
+        let get_time = |p: &std::path::Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+        let Some(t_archive) = get_time(archive) else {
             return;
         };
         // 递归看有没有 .rs 比归档新
-        fn has_newer_source_file(目录: &std::path::Path, 基准: std::time::SystemTime) -> bool {
-            let Ok(项) = std::fs::read_dir(目录) else {
+        fn has_newer_source_file(dir: &std::path::Path, baseline: std::time::SystemTime) -> bool {
+            let Ok(elem_item) = std::fs::read_dir(dir) else {
                 return false;
             };
-            for 条目 in 项.flatten() {
-                let p = 条目.path();
+            for entry in elem_item.flatten() {
+                let p = entry.path();
                 if p.is_dir() {
-                    if has_newer_source_file(&p, 基准) {
+                    if has_newer_source_file(&p, baseline) {
                         return true;
                     }
                 } else if p.extension().is_some_and(|e| e == "rs") {
                     if let Ok(t) = std::fs::metadata(&p).and_then(|m| m.modified()) {
-                        if t > 基准 {
+                        if t > baseline {
                             return true;
                         }
                     }
@@ -1073,13 +1075,13 @@ impl QiCompiler {
             false
         }
 
-        if has_newer_source_file(&源码目录, t归档) {
+        if has_newer_source_file(&source_dir, t_archive) {
             eprintln!(
                 "警告: qi-runtime 源码比要链接的归档新，链进去的是旧运行时。\n\
              \x20 归档: {}\n\
              \x20 qi-runtime 不在 workspace 里，仓库根的 cargo build 编不到它。\n\
              \x20 跑 qi/scripts/同步本地构建.sh（或 cd qi-runtime && cargo build --release）。",
-                归档.display()
+                archive.display()
             );
         }
     }
@@ -1123,7 +1125,7 @@ impl QiCompiler {
         // Read and parse the file
         // 嵌入式标准库模块没有真实文件，源码从二进制里的内置表取（见 标准库qi.rs）。
         let source_code = match crate::qi_stdlib::virtual_path_source(file_path) {
-            Some(源) => 源,
+            Some(src) => src,
             None => std::fs::read_to_string(file_path).map_err(CompilerError::Io)?,
         };
         visited
@@ -1182,10 +1184,10 @@ impl QiCompiler {
             // 内建（老行为，不解析任何文件）。见 标准库qi.rs。
             let is_stdlib = import_stmt.module_path.get(0).map(|s| s.as_str()) == Some("标准库");
             if is_stdlib {
-                if let Some(模块名) = import_stmt.module_path.get(1) {
-                    if crate::qi_stdlib::source(模块名).is_some() {
+                if let Some(mod_name) = import_stmt.module_path.get(1) {
+                    if crate::qi_stdlib::source(mod_name).is_some() {
                         self.parse_and_collect_modules_internal(
-                            &crate::qi_stdlib::virtual_path(模块名),
+                            &crate::qi_stdlib::virtual_path(mod_name),
                             module_registry,
                             compiled_modules,
                             visited,
@@ -1235,7 +1237,7 @@ impl QiCompiler {
         // Store the compiled AST
         compiled_modules.insert(
             file_path.clone(),
-            crate::parser::ast::AstNode::程序(program),
+            crate::parser::ast::AstNode::Program(program),
         );
 
         Ok(())
@@ -1498,66 +1500,67 @@ impl QiCompiler {
         // 2.0 起祖先目录扫描没了，「找不到包」会比以前常见，所以这条报错必须
         // 直接说出下一步该做什么，而不是「尝试了相对路径、包目录结构和第三方包路径」。
         let alias = module_path.first().cloned().unwrap_or_default();
-        let mut 提示 = format!("无法找到导入模块: {}", module_path.join("."));
-        提示.push_str("\n找过这些地方：");
-        提示.push_str(&format!("\n  · 相对 {}", parent_dir.display()));
+        let mut hint = format!("无法找到导入模块: {}", module_path.join("."));
+        hint.push_str("\n找过这些地方：");
+        hint.push_str(&format!("\n  · 相对 {}", parent_dir.display()));
         match crate::package::project_root(current_file) {
-            Some(m) => 提示.push_str(&format!(
+            Some(m) => hint.push_str(&format!(
                 "\n  · 项目根 {}（最近的 qi.toml 所在目录）",
                 m.root_dir.display()
             )),
-            None => 提示.push_str(
+            None => hint.push_str(
                 "\n  · 项目根（没查：从这里往上到仓库根都没有 qi.toml，或文件本身就在项目根）",
             ),
         }
-        提示.push_str(&format!(
+        hint.push_str(&format!(
             "\n  · 本项目 qi.toml 的 [依赖] / [开发依赖] 里名为 `{}` 的条目",
             alias
         ));
         match crate::package::nearest_workspace_file(current_file) {
-            Some(ws) => 提示.push_str(&format!(
+            Some(ws) => hint.push_str(&format!(
                 "\n  · 工作区 {} 的 [覆盖]（里面没有 `{}`）",
                 ws.display(),
                 alias
             )),
             None => {
-                提示.push_str("\n  · 工作区 qi工作区.toml 的 [覆盖]（往上每一级都没有这个文件）")
+                hint.push_str("\n  · 工作区 qi工作区.toml 的 [覆盖]（往上每一级都没有这个文件）")
             }
         }
-        提示.push_str("\n  · QI_PACKAGES_PATH、./qi_packages、~/.qi/packages");
+        hint.push_str("\n  · QI_PACKAGES_PATH、./qi_packages、~/.qi/packages");
         // 文件其实就在上面几级目录里（典型：测试/xx.qi 想导入项目根的模块，但项目
         // 没有 qi.toml）—— 直接告诉用户两种写法，而不是让他去配工作区。
-        if let Some((层数, 找到)) = same_name_module_in_parent_dir(parent_dir, module_path) {
-            let 前缀 = "../".repeat(层数);
-            let 相对写法 = format!("导入 {}{};", 前缀, module_path.join("/"));
+        if let Some((levels, found_path)) = same_name_module_in_parent_dir(parent_dir, module_path)
+        {
+            let prefix = "../".repeat(levels);
+            let rel_notation = format!("导入 {}{};", prefix, module_path.join("/"));
             match crate::package::project_root(current_file) {
                 // 有项目根还没找到 = 那个文件在项目根外面：项目根查找不越界，只能显式写
-                Some(m) => 提示.push_str(&format!(
+                Some(m) => hint.push_str(&format!(
                     "\n\n在项目根 {} 之外找到了 {}。项目根查找不会越过 qi.toml 所在目录，\n要用它请写相对导入 `{}`",
                     m.root_dir.display(),
-                    找到.display(),
-                    相对写法
+                    found_path.display(),
+                    rel_notation
                 )),
-                None => 提示.push_str(&format!(
+                None => hint.push_str(&format!(
                     "\n\n在上级目录找到了 {}：\n  · 写成相对导入 `{}`\n  · 或者在项目根放一个 qi.toml（`[包]` 下写 `名称 = \"…\"`），子目录里就能直接 `导入 {};`",
-                    找到.display(),
-                    相对写法,
+                    found_path.display(),
+                    rel_notation,
                     module_path.join(".")
                 )),
             }
         }
-        提示.push_str(&format!(
+        hint.push_str(&format!(
             "\n\n怎么办：本地源码就在同一个仓库里 → 在仓库根的 qi工作区.toml 写 `[覆盖]` 下 `{} = \"./目录\"`；",
             alias
         ));
-        提示.push_str(&format!(
+        hint.push_str(&format!(
             "\n         来自注册中心 → qi.toml 里 `[依赖] {} = \"版本\"` 再 `qi 包 安装`。",
             alias
         ));
-        提示.push_str("\n         （QI_RESOLVE_TRACE=1 可以看到每个导入实际读了哪个文件）");
+        hint.push_str("\n         （QI_RESOLVE_TRACE=1 可以看到每个导入实际读了哪个文件）");
         Err(CompilerError::Io(std::io::Error::new(
             std::io::ErrorKind::NotFound,
-            提示,
+            hint,
         )))
     }
 
@@ -1642,13 +1645,13 @@ impl QiCompiler {
 
                 // 装好的版本跟 qi.toml 写的对不上，说明改了 qi.toml 还没重装。
                 // 不拦下来的话，编译用的是旧代码，报错会指向完全不相干的地方。
-                if let Some(标记) = crate::package::install::read_marker(&package_root) {
-                    if 标记.版本 != version {
+                if let Some(marker) = crate::package::install::read_marker(&package_root) {
+                    if marker.version != version {
                         return Some(Err(CompilerError::Io(std::io::Error::new(
                             std::io::ErrorKind::InvalidInput,
                             format!(
                                 "注册中心依赖 `{}` 已装的是 {}，qi.toml 要的是 {}。\n  请运行: qi 包 安装",
-                                alias, 标记.版本, version
+                                alias, marker.version, version
                             ),
                         ))));
                     }

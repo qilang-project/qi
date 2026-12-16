@@ -22,57 +22,57 @@ impl UnitChecker {
     /// - 两侧家族均非「沉默」且不同族。
     pub(super) fn check_variant_payload_types(
         &mut self,
-        枚举名: &str,
-        变体名: &str,
-        实参型: &[Inferred],
-        实参节点: &[AstNode],
+        enum_name: &str,
+        variant_name: &str,
+        arg_tys: &[Inferred],
+        arg_nodes: &[AstNode],
         span: crate::lexer::Span,
     ) {
-        let Some(载荷) = self
-            .变体载荷
-            .get(&(枚举名.to_string(), 变体名.to_string()))
+        let Some(payload) = self
+            .variant_payload
+            .get(&(enum_name.to_string(), variant_name.to_string()))
             .cloned()
         else {
             return;
         };
-        if 载荷.len() != 实参节点.len() {
+        if payload.len() != arg_nodes.len() {
             return; // 元数不匹配已在调用方报过
         }
-        let 枚举参数: HashSet<String> = self
-            .枚举类型参数
-            .get(枚举名)
+        let enum_params: HashSet<String> = self
+            .enum_type_params
+            .get(enum_name)
             .cloned()
             .unwrap_or_default()
             .into_iter()
             .collect();
-        for (i, 声明) in 载荷.iter().enumerate() {
-            if !实参节点
+        for (i, decl) in payload.iter().enumerate() {
+            if !arg_nodes
                 .get(i)
                 .map(|n| self.is_literal_origin(n))
                 .unwrap_or(false)
             {
                 continue;
             }
-            let Some(Some(实际)) = 实参型.get(i) else {
+            let Some(Some(actual)) = arg_tys.get(i) else {
                 continue;
             };
             // 载荷类型含枚举类型参数（如 盒装<T> 的 T）→ 沉默
-            let 旧 = std::mem::replace(&mut self.当前类型参数, 枚举参数.clone());
-            let 已知声明 = self.resolve_type_node(声明);
-            self.当前类型参数 = 旧;
-            let Some(声明) = 已知声明 else {
+            let old = std::mem::replace(&mut self.current_type_params, enum_params.clone());
+            let known_decl = self.resolve_type_node(decl);
+            self.current_type_params = old;
+            let Some(decl) = known_decl else {
                 continue;
             };
-            if !families_compatible(&声明, 实际) {
+            if !families_compatible(&decl, actual) {
                 self.report(TypeError::TypeMismatch {
                     expected: format!(
                         "枚举变体 '{}.{}' 第 {} 个载荷声明为 {}",
-                        枚举名,
-                        变体名,
+                        enum_name,
+                        variant_name,
                         i + 1,
-                        format_type_display(&声明)
+                        format_type_display(&decl)
                     ),
-                    actual: format!("实参却是 {}", format_type_display(实际)),
+                    actual: format!("实参却是 {}", format_type_display(actual)),
                     span,
                 });
             }
@@ -93,7 +93,7 @@ impl UnitChecker {
     pub(super) fn check_pure_literal_array(
         &mut self,
         al: &ArrayLiteralExpression,
-        各元素型: &[Inferred],
+        elem_tys: &[Inferred],
     ) {
         if al.elements.len() < 2 {
             return;
@@ -102,15 +102,15 @@ impl UnitChecker {
         if !al.elements.iter().all(|e| self.is_literal_origin(e)) {
             return;
         }
-        let mut 首元素: Option<(TypeFamily, TypeNode)> = None;
-        for (i, t) in 各元素型.iter().enumerate() {
+        let mut first_elem: Option<(TypeFamily, TypeNode)> = None;
+        for (i, t) in elem_tys.iter().enumerate() {
             let Some(t) = t else { return }; // 字面量类型必已知，保险起见
             let f = type_family(t);
-            if f == TypeFamily::沉默 {
+            if f == TypeFamily::Silent {
                 return;
             }
-            match &首元素 {
-                None => 首元素 = Some((f, t.clone())),
+            match &first_elem {
+                None => first_elem = Some((f, t.clone())),
                 Some((f0, t0)) if *f0 != f => {
                     self.report(TypeError::TypeMismatch {
                         expected: format!("数组元素第 1 个是 {}", format_type_display(t0)),
@@ -139,13 +139,13 @@ impl UnitChecker {
     /// span：洞内节点的 span 是洞文本内的相对偏移（ExprParser 从 0 起算），
     /// 换算不回原文件 → 统一改指模板串本体（grammar 给 f.span 回填了真值）。
     pub(super) fn check_template_string(&mut self, f: &FormatStringExpression) {
-        let 起 = self.错误.len();
+        let start_pos = self.err.len();
         for part in &f.parts {
-            if let FormatStringPart::表达式 { expr, .. } = part {
+            if let FormatStringPart::Expr { expr, .. } = part {
                 match expr.as_ref() {
-                    AstNode::标识符表达式(id) => {
-                        if let Ok(节) = crate::parser::cached_expr_parser().parse(&id.name) {
-                            self.infer_expr(&节);
+                    AstNode::IdentExpr(id) => {
+                        if let Ok(section) = crate::parser::cached_expr_parser().parse(&id.name) {
+                            self.infer_expr(&section);
                         }
                     }
                     other => {
@@ -154,16 +154,16 @@ impl UnitChecker {
                 }
             }
         }
-        let 收 = self.错误.split_off(起);
-        for mut e in 收 {
-            let 留 = match &e {
+        let collected = self.err.split_off(start_pos);
+        for mut e in collected {
+            let kept = match &e {
                 TypeError::UndefinedVariable { .. } => true,
                 TypeError::FunctionCallError { message, .. } => message.contains("未定义的函数"),
                 _ => false,
             };
-            if 留 {
+            if kept {
                 e.with_span(f.span);
-                self.错误.push(e);
+                self.err.push(e);
             }
         }
     }
@@ -177,20 +177,20 @@ impl UnitChecker {
     /// - 所有候选在该位期望的家族一致，且与实参家族不同。
     pub(super) fn check_multi_candidate_args(
         &mut self,
-        名: &str,
-        匹配: &[&FnSig],
-        实参型: &[Inferred],
-        实参节点: &[AstNode],
+        nm: &str,
+        matched: &[&FnSig],
+        arg_tys: &[Inferred],
+        arg_nodes: &[AstNode],
         span: crate::lexer::Span,
     ) {
-        let 族名 = |f: TypeFamily| match f {
-            TypeFamily::数值 => "数值",
-            TypeFamily::字符串族 => "字符串",
-            TypeFamily::容器 => "容器",
-            TypeFamily::沉默 => "未知",
+        let family_name = |f: TypeFamily| match f {
+            TypeFamily::Numeric => "数值",
+            TypeFamily::StringFamily => "字符串",
+            TypeFamily::Container => "容器",
+            TypeFamily::Silent => "未知",
         };
-        for (i, at) in 实参型.iter().enumerate() {
-            if !实参节点
+        for (i, at) in arg_tys.iter().enumerate() {
+            if !arg_nodes
                 .get(i)
                 .map(|n| self.is_literal_origin(n))
                 .unwrap_or(false)
@@ -198,56 +198,56 @@ impl UnitChecker {
                 continue;
             }
             let Some(at) = at else { continue };
-            let 实参族 = type_family(at);
-            if 实参族 == TypeFamily::沉默 {
+            let arg_family = type_family(at);
+            if arg_family == TypeFamily::Silent {
                 continue;
             }
-            let mut 期望族: Option<TypeFamily> = None;
-            let mut 有把握 = true;
-            for sig in 匹配 {
-                let Some(p) = sig.参数.get(i) else {
-                    有把握 = false;
+            let mut expected_family: Option<TypeFamily> = None;
+            let mut certain = true;
+            for sig in matched {
+                let Some(p) = sig.params.get(i) else {
+                    certain = false;
                     break;
                 };
                 if p.is_variadic {
-                    有把握 = false;
+                    certain = false;
                     break;
                 }
-                let 旧 = std::mem::replace(
-                    &mut self.当前类型参数,
-                    sig.类型参数.iter().cloned().collect(),
+                let old = std::mem::replace(
+                    &mut self.current_type_params,
+                    sig.type_params.iter().cloned().collect(),
                 );
-                let 形参型 = p
+                let formal_tys = p
                     .type_annotation
                     .as_ref()
                     .and_then(|t| self.resolve_type_node(t));
-                self.当前类型参数 = 旧;
-                let Some(pt) = 形参型 else {
-                    有把握 = false;
+                self.current_type_params = old;
+                let Some(pt) = formal_tys else {
+                    certain = false;
                     break;
                 };
                 let pf = type_family(&pt);
-                if pf == TypeFamily::沉默 {
-                    有把握 = false;
+                if pf == TypeFamily::Silent {
+                    certain = false;
                     break;
                 }
-                match 期望族 {
-                    None => 期望族 = Some(pf),
+                match expected_family {
+                    None => expected_family = Some(pf),
                     Some(f0) if f0 == pf => {}
                     Some(_) => {
-                        有把握 = false;
+                        certain = false;
                         break;
                     }
                 }
             }
-            if let (true, Some(f0)) = (有把握, 期望族) {
-                if f0 != 实参族 {
+            if let (true, Some(f0)) = (certain, expected_family) {
+                if f0 != arg_family {
                     self.report(TypeError::TypeMismatch {
                         expected: format!(
                             "函数 '{}' 第 {} 个参数各重载均期望{}类型",
-                            名,
+                            nm,
                             i + 1,
-                            族名(f0)
+                            family_name(f0)
                         ),
                         actual: format!("实参却是 {}", format_type_display(at)),
                         span,

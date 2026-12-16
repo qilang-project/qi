@@ -71,89 +71,91 @@ const DW_ATE_SIGNED_CHAR: u32 = 0x06;
 
 /// 一个源文件的调试信息缓存：DIFile + 行首偏移表 + 源码（列号按字符数）。
 struct FileDebugInfo<'ctx> {
-    文件: DIFile<'ctx>,
-    源码: String,
+    file: DIFile<'ctx>,
+    source: String,
     /// 每行首字节偏移（行号 = 下标 + 1）。二分查找。
-    行首: Vec<usize>,
+    line_start: Vec<usize>,
 }
 
 impl<'ctx> FileDebugInfo<'ctx> {
-    fn new(文件: DIFile<'ctx>, 源码: String) -> Self {
-        let mut 行首 = vec![0usize];
-        for (i, b) in 源码.bytes().enumerate() {
+    fn new(file: DIFile<'ctx>, source: String) -> Self {
+        let mut line_start = vec![0usize];
+        for (i, b) in source.bytes().enumerate() {
             if b == b'\n' {
-                行首.push(i + 1);
+                line_start.push(i + 1);
             }
         }
         Self {
-            文件, 源码, 行首
+            file,
+            source,
+            line_start,
         }
     }
 
     /// 字节偏移 → (1-based 行, 1-based 列)。列按字符计（中文占 1 列）。
-    fn line_col(&self, 偏移: usize) -> (u32, u32) {
-        let 偏移 = 偏移.min(self.源码.len());
+    fn line_col(&self, offset: usize) -> (u32, u32) {
+        let offset = offset.min(self.source.len());
         // 最后一个 <= 偏移 的行首
-        let 行下标 = match self.行首.binary_search(&偏移) {
+        let line_idx = match self.line_start.binary_search(&offset) {
             Ok(i) => i,
             Err(i) => i.saturating_sub(1),
         };
-        let 行起 = self.行首[行下标];
+        let line_start_off = self.line_start[line_idx];
         // 偏移可能落在多字节字符中间（合成节点的 span 端点），退到字符边界，
         // 不能直接切 &str（会 panic）。
-        let mut 止 = 偏移;
-        while 止 > 行起 && !self.源码.is_char_boundary(止) {
-            止 -= 1;
+        let mut end_pos = offset;
+        while end_pos > line_start_off && !self.source.is_char_boundary(end_pos) {
+            end_pos -= 1;
         }
-        let 列 = self.源码[行起..止].chars().count() as u32 + 1;
-        (行下标 as u32 + 1, 列)
+        let col = self.source[line_start_off..end_pos].chars().count() as u32 + 1;
+        (line_idx as u32 + 1, col)
     }
 }
 
 /// 整个编译单元的调试信息状态。
 pub(super) struct DebugContext<'ctx> {
-    生成器: DebugInfoBuilder<'ctx>,
-    单元: DICompileUnit<'ctx>,
+    gen: DebugInfoBuilder<'ctx>,
+    unit: DICompileUnit<'ctx>,
     /// 源文件路径 → 文件信息（懒加载；读不到文件的退回编译单元主文件）。
-    文件表: HashMap<String, FileDebugInfo<'ctx>>,
+    file_table: HashMap<String, FileDebugInfo<'ctx>>,
     /// 当前函数的 DISubprogram —— 语句位置挂在它下面。None = 当前在合成函数里。
-    当前作用域: Option<DISubprogram<'ctx>>,
+    curr_scope: Option<DISubprogram<'ctx>>,
     /// 我们自己维护的 builder 当前调试位置，避免嵌套 调试_暂离 时调用
     /// LLVMGetCurrentDebugLocation 把空位置包成 `!{}`。
-    当前位置: Cell<Option<DILocation<'ctx>>>,
+    curr_pos: Cell<Option<DILocation<'ctx>>>,
     /// 当前函数所属文件（位置换算查 文件表 用）。
-    当前文件: Option<String>,
+    current_file: Option<String>,
     /// 基础 DIType 缓存。键是 DW_ATE 编码 + 位宽，够区分我们用到的那几个。
-    基础类型: HashMap<(u32, u64), DIBasicType<'ctx>>,
+    basic_type: HashMap<(u32, u64), DIBasicType<'ctx>>,
     /// 指针类 DIType（字符串统一近似成 `char*`；深度耗尽的复合类型退回 `void*`）。
-    字符指针: Option<DIType<'ctx>>,
-    不透明指针: Option<DIType<'ctx>>,
+    char_ptr: Option<DIType<'ctx>>,
+    opaque_ptr: Option<DIType<'ctx>>,
     /// 复合 DIType 缓存：(类型键, 剩余展开深度) → 引用类型。见 复合类型.rs。
     /// 键里必须带深度 —— 同一结构体在不同深度是不同的条目（深层那份字段更浅）。
-    复合类型: HashMap<(String, u8), DIType<'ctx>>,
+    compound_ty: HashMap<(String, u8), DIType<'ctx>>,
     /// 当前函数的中文显示名。闭包合成时拿它拼「外层·闭包N」，让 backtrace
     /// 里的闭包帧看得出是谁的闭包。
-    当前函数显示名: Option<String>,
+    curr_fn_display_name: Option<String>,
 }
 
 impl<'ctx> DebugContext<'ctx> {
     /// 取（必要时读盘建立）某个源文件的信息。路径读不到时返回 None ——
     /// 调用方退回不发位置，宁可缺行号也不给 lldb 假行号。
-    fn get_file(&mut self, 路径: &str) -> Option<&FileDebugInfo<'ctx>> {
-        if !self.文件表.contains_key(路径) {
-            let 源码 = std::fs::read_to_string(路径).ok()?;
-            let p = std::path::Path::new(路径);
-            let 名 = p.file_name()?.to_string_lossy().to_string();
-            let 目录 = p
+    fn get_file(&mut self, path: &str) -> Option<&FileDebugInfo<'ctx>> {
+        if !self.file_table.contains_key(path) {
+            let source = std::fs::read_to_string(path).ok()?;
+            let p = std::path::Path::new(path);
+            let nm = p.file_name()?.to_string_lossy().to_string();
+            let dir = p
                 .parent()
                 .map(|d| d.to_string_lossy().to_string())
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| ".".to_string());
-            let f = self.生成器.create_file(&名, &目录);
-            self.文件表
-                .insert(路径.to_string(), FileDebugInfo::new(f, 源码));
+            let f = self.gen.create_file(&nm, &dir);
+            self.file_table
+                .insert(path.to_string(), FileDebugInfo::new(f, source));
         }
-        self.文件表.get(路径)
+        self.file_table.get(path)
     }
 }
 
@@ -163,26 +165,26 @@ impl<'ctx> CodegenBackend<'ctx> {
     /// 必须同时打 "Debug Info Version" 模块标志，否则 LLVM 在写目标文件时
     /// 会把整份调试元数据当成过期格式直接丢掉 —— 表现是「一切正常但产物里
     /// 什么都没有」，最难查的那种。
-    pub(super) fn dbg_init_unit(&mut self, 主文件: Option<&str>) {
-        if !self.调试开 {
+    pub(super) fn dbg_init_unit(&mut self, main_file: Option<&str>) {
+        if !self.debug_enabled {
             return;
         }
-        let 三 = self.ctx.i32_type().const_int(3, false);
+        let three = self.ctx.i32_type().const_int(3, false);
         self.module.add_basic_value_flag(
             "Debug Info Version",
             inkwell::module::FlagBehavior::Warning,
-            三,
+            three,
         );
         // DWARF 版本：macOS 的 ld64/lldb 与 Linux 的 gdb 都稳吃 4；5 在部分
         // 老 dsymutil 上会退化。行号表这一层 4 和 5 没有差别，取稳的。
-        let 四 = self.ctx.i32_type().const_int(4, false);
+        let four = self.ctx.i32_type().const_int(4, false);
         self.module.add_basic_value_flag(
             "Dwarf Version",
             inkwell::module::FlagBehavior::Warning,
-            四,
+            four,
         );
 
-        let (名, 目录) = match 主文件.map(std::path::Path::new) {
+        let (nm, dir) = match main_file.map(std::path::Path::new) {
             Some(p) => (
                 p.file_name()
                     .map(|s| s.to_string_lossy().to_string())
@@ -194,13 +196,13 @@ impl<'ctx> CodegenBackend<'ctx> {
             ),
             None => ("qi_program.qi".to_string(), ".".to_string()),
         };
-        let 产出者 = format!("qi 编译器 {}", env!("CARGO_PKG_VERSION"));
-        let (生成器, 单元) = self.module.create_debug_info_builder(
+        let producer = format!("qi 编译器 {}", env!("CARGO_PKG_VERSION"));
+        let (gen, unit) = self.module.create_debug_info_builder(
             true,
             DWARFSourceLanguage::C99,
-            &名,
-            &目录,
-            &产出者,
+            &nm,
+            &dir,
+            &producer,
             false, // is_optimized：qi 默认 -O1，但标 true 只会让调试器提示「值可能被优化掉」
             "",
             0,
@@ -212,18 +214,18 @@ impl<'ctx> CodegenBackend<'ctx> {
             "",
             "",
         );
-        self.调试 = Some(DebugContext {
-            生成器,
-            单元,
-            文件表: HashMap::new(),
-            当前作用域: None,
-            当前位置: Cell::new(None),
-            当前文件: None,
-            基础类型: HashMap::new(),
-            字符指针: None,
-            不透明指针: None,
-            复合类型: HashMap::new(),
-            当前函数显示名: None,
+        self.debug = Some(DebugContext {
+            gen,
+            unit,
+            file_table: HashMap::new(),
+            curr_scope: None,
+            curr_pos: Cell::new(None),
+            current_file: None,
+            basic_type: HashMap::new(),
+            char_ptr: None,
+            opaque_ptr: None,
+            compound_ty: HashMap::new(),
+            curr_fn_display_name: None,
         });
     }
 
@@ -241,33 +243,36 @@ impl<'ctx> CodegenBackend<'ctx> {
         // 与深度耗尽时的兜底共用同一份构造。
         if matches!(
             t,
-            QiType::指针 | QiType::函数值(_) | QiType::通道(_) | QiType::未来(_)
+            QiType::Pointer | QiType::FnValue(_) | QiType::Channel(_) | QiType::Future(_)
         ) {
             return self.dbg_opaque_ptr();
         }
-        let d = self.调试.as_mut()?;
-        let 基础 =
-            |d: &mut DebugContext<'ctx>, 名: &str, 位宽: u64, 编码: u32| -> Option<DIType<'ctx>> {
-                if let Some(t) = d.基础类型.get(&(编码, 位宽)) {
-                    return Some(t.as_type());
-                }
-                let t = d
-                    .生成器
-                    .create_basic_type(名, 位宽, 编码, DIFlagsConstants::PUBLIC)
-                    .ok()?;
-                d.基础类型.insert((编码, 位宽), t);
-                Some(t.as_type())
-            };
+        let d = self.debug.as_mut()?;
+        let base = |d: &mut DebugContext<'ctx>,
+                    nm: &str,
+                    bit_width: u64,
+                    encoding: u32|
+         -> Option<DIType<'ctx>> {
+            if let Some(t) = d.basic_type.get(&(encoding, bit_width)) {
+                return Some(t.as_type());
+            }
+            let t = d
+                .gen
+                .create_basic_type(nm, bit_width, encoding, DIFlagsConstants::PUBLIC)
+                .ok()?;
+            d.basic_type.insert((encoding, bit_width), t);
+            Some(t.as_type())
+        };
         match t {
-            QiType::空 => None,
-            QiType::浮点数 => 基础(d, "浮点数", 64, DW_ATE_FLOAT),
+            QiType::Void => None,
+            QiType::Float => base(d, "浮点数", 64, DW_ATE_FLOAT),
             // LLVM 里布尔是 i1，但 DWARF 的最小可寻址单位是字节；标 8 位
             // boolean，lldb 打印出 true/false 而不是 0/1。
-            QiType::布尔 => 基础(d, "布尔", 8, DW_ATE_BOOLEAN),
-            QiType::字符串 => {
-                if d.字符指针.is_none() {
+            QiType::Bool => base(d, "布尔", 8, DW_ATE_BOOLEAN),
+            QiType::String => {
+                if d.char_ptr.is_none() {
                     let c = d
-                        .生成器
+                        .gen
                         // 基础类型名故意用英文 `char`：lldb 判断「这个指针要不要
                         // 按 C 字符串打印」是**按 DW_AT_name 匹配内建类型名**的
                         // （DWARFASTParserClang::GetBuiltinTypeForDWARFEncodingAndBitSize），
@@ -275,19 +280,19 @@ impl<'ctx> CodegenBackend<'ctx> {
                         // 外层指针类型名仍是「字符串」，用户看到的是 (字符串) 名字 = "小明"。
                         .create_basic_type("char", 8, DW_ATE_SIGNED_CHAR, DIFlagsConstants::PUBLIC)
                         .ok()?;
-                    let p = d.生成器.create_pointer_type(
+                    let p = d.gen.create_pointer_type(
                         "字符串",
                         c.as_type(),
                         64,
                         64,
                         inkwell::AddressSpace::default(),
                     );
-                    d.字符指针 = Some(p.as_type());
+                    d.char_ptr = Some(p.as_type());
                 }
-                d.字符指针
+                d.char_ptr
             }
             // 整数 / 未知 都是 i64（复合类型在 复合类型.rs 里真展开，不落到这里）
-            _ => 基础(d, "整数", 64, DW_ATE_SIGNED),
+            _ => base(d, "整数", 64, DW_ATE_SIGNED),
         }
     }
 
@@ -301,85 +306,88 @@ impl<'ctx> CodegenBackend<'ctx> {
     pub(super) fn dbg_enter_fn(
         &mut self,
         func: FunctionValue<'ctx>,
-        显示名: &str,
-        符号名: &str,
+        display_name: &str,
+        sym_name: &str,
         span: Span,
-        参数类型: &[QiType],
-        返回类型: QiType,
+        param_types: &[QiType],
+        ret_type: QiType,
     ) {
-        if self.调试.is_none() {
+        if self.debug.is_none() {
             return;
         }
-        let 文件路径 = match self.当前文件.clone() {
+        let file_path = match self.current_file.clone() {
             Some(p) => p,
             None => return,
         };
-        let (文件, 行) = {
-            let d = match self.调试.as_mut() {
+        let (file, line) = {
+            let d = match self.debug.as_mut() {
                 Some(d) => d,
                 None => return,
             };
-            match d.get_file(&文件路径) {
-                Some(fi) => (fi.文件, fi.line_col(span.start).0),
+            match d.get_file(&file_path) {
+                Some(fi) => (fi.file, fi.line_col(span.start).0),
                 None => return,
             }
         };
-        if 行 == 0 {
+        if line == 0 {
             return;
         }
 
-        let 返回di = self.dbg_type(返回类型);
-        let 参数di: Vec<DIType<'ctx>> = 参数类型.iter().filter_map(|t| self.dbg_type(*t)).collect();
+        let ret_di = self.dbg_type(ret_type);
+        let param_di: Vec<DIType<'ctx>> = param_types
+            .iter()
+            .filter_map(|t| self.dbg_type(*t))
+            .collect();
 
-        let d = match self.调试.as_mut() {
+        let d = match self.debug.as_mut() {
             Some(d) => d,
             None => return,
         };
-        let 子程序类型 =
-            d.生成器
-                .create_subroutine_type(文件, 返回di, &参数di, DIFlagsConstants::PUBLIC);
-        let sp = d.生成器.create_function(
-            d.单元.as_debug_info_scope(),
-            显示名,
-            Some(符号名),
-            文件,
-            行,
-            子程序类型,
+        let subroutine_ty =
+            d.gen
+                .create_subroutine_type(file, ret_di, &param_di, DIFlagsConstants::PUBLIC);
+        let sp = d.gen.create_function(
+            d.unit.as_debug_info_scope(),
+            display_name,
+            Some(sym_name),
+            file,
+            line,
+            subroutine_ty,
             false, // is_local_to_unit：qi 的符号跨文件可见，标 false
             true,  // is_definition
-            行,    // scope_line
+            line,  // scope_line
             DIFlagsConstants::PUBLIC,
             false,
         );
         func.set_subprogram(sp);
-        d.当前作用域 = Some(sp);
-        d.当前文件 = Some(文件路径);
-        d.当前函数显示名 = Some(显示名.to_string());
+        d.curr_scope = Some(sp);
+        d.current_file = Some(file_path);
+        d.curr_fn_display_name = Some(display_name.to_string());
 
         // 立刻设一个位置：形参落地 / ARC retain / 剖析计时都排在第一条语句
         // 之前，它们里面有 call —— 没位置会被 verifier 拦下（规则 2）。
         let loc = d
-            .生成器
-            .create_debug_location(self.ctx, 行, 1, sp.as_debug_info_scope(), None);
-        d.当前位置.set(Some(loc));
+            .gen
+            .create_debug_location(self.ctx, line, 1, sp.as_debug_info_scope(), None);
+        d.curr_pos.set(Some(loc));
         self.builder.set_current_debug_location(loc);
     }
 
     /// 当前正在生成的函数的中文显示名。闭包登记时拿它拼「外层·闭包N」。
     /// 关调试信息时恒为 None（闭包显示名退回合成符号，不影响生成的代码）。
     pub(super) fn dbg_current_fn_name(&self) -> Option<String> {
-        self.调试.as_ref()?.当前函数显示名.clone()
+        self.debug.as_ref()?.curr_fn_display_name.clone()
     }
 
     /// 离开一个有调试信息的函数：清作用域 + 清 builder 位置。
     /// 不清的话，下一个**没有** DISubprogram 的合成函数会继承这个位置，
     /// verifier 报「!dbg attachment points at wrong subprogram」。
     pub(super) fn dbg_leave_fn(&mut self) {
-        if let Some(d) = self.调试.as_mut() {
-            d.当前作用域 = None;
-            d.当前位置.set(None);
-            d.当前文件 = None;
-            d.当前函数显示名 = None;
+        if let Some(d) = self.debug.as_mut() {
+            d.curr_scope = None;
+            d.curr_pos.set(None);
+            d.current_file = None;
+            d.curr_fn_display_name = None;
             self.builder.unset_current_debug_location();
         }
     }
@@ -397,25 +405,25 @@ impl<'ctx> CodegenBackend<'ctx> {
     /// 发 0 行会让 lldb 的单步在「未知行」上打转。
     pub(super) fn dbg_location(&mut self, span: Span) {
         let ctx = self.ctx;
-        let d = match self.调试.as_mut() {
+        let d = match self.debug.as_mut() {
             Some(d) => d,
             None => return,
         };
-        let (作用域, 文件路径) = match (d.当前作用域, d.当前文件.clone()) {
+        let (scope, file_path) = match (d.curr_scope, d.current_file.clone()) {
             (Some(s), Some(f)) => (s, f),
             _ => return,
         };
-        let (行, 列) = match d.get_file(&文件路径) {
+        let (line, col) = match d.get_file(&file_path) {
             Some(fi) => fi.line_col(span.start),
             None => return,
         };
-        if 行 == 0 {
+        if line == 0 {
             return;
         }
         let loc = d
-            .生成器
-            .create_debug_location(ctx, 行, 列, 作用域.as_debug_info_scope(), None);
-        d.当前位置.set(Some(loc));
+            .gen
+            .create_debug_location(ctx, line, col, scope.as_debug_info_scope(), None);
+        d.curr_pos.set(Some(loc));
         self.builder.set_current_debug_location(loc);
     }
 
@@ -425,13 +433,13 @@ impl<'ctx> CodegenBackend<'ctx> {
     /// None 时建 DW_TAG_variable。`槽` 必须是变量的 alloca。
     pub(super) fn dbg_local_var(
         &mut self,
-        名: &str,
+        nm: &str,
         t: QiType,
-        槽: PointerValue<'ctx>,
+        slot: PointerValue<'ctx>,
         span: Span,
-        形参序号: Option<u32>,
+        param_seq: Option<u32>,
     ) {
-        if self.调试.is_none() {
+        if self.debug.is_none() {
             return;
         }
         let dt = match self.dbg_type(t) {
@@ -439,41 +447,41 @@ impl<'ctx> CodegenBackend<'ctx> {
             None => return,
         };
         let ctx = self.ctx;
-        let 块 = match self.builder.get_insert_block() {
+        let block = match self.builder.get_insert_block() {
             Some(b) => b,
             None => return,
         };
-        let d = match self.调试.as_mut() {
+        let d = match self.debug.as_mut() {
             Some(d) => d,
             None => return,
         };
-        let (作用域, 文件路径) = match (d.当前作用域, d.当前文件.clone()) {
+        let (scope, file_path) = match (d.curr_scope, d.current_file.clone()) {
             (Some(s), Some(f)) => (s, f),
             _ => return,
         };
-        let (文件, 行) = match d.get_file(&文件路径) {
-            Some(fi) => (fi.文件, fi.line_col(span.start).0),
+        let (file, line) = match d.get_file(&file_path) {
+            Some(fi) => (fi.file, fi.line_col(span.start).0),
             None => return,
         };
-        if 行 == 0 {
+        if line == 0 {
             return;
         }
-        let 变量 = match 形参序号 {
-            Some(n) => d.生成器.create_parameter_variable(
-                作用域.as_debug_info_scope(),
-                名,
+        let var = match param_seq {
+            Some(n) => d.gen.create_parameter_variable(
+                scope.as_debug_info_scope(),
+                nm,
                 n,
-                文件,
-                行,
+                file,
+                line,
                 dt,
                 true,
                 DIFlagsConstants::ZERO,
             ),
-            None => d.生成器.create_auto_variable(
-                作用域.as_debug_info_scope(),
-                名,
-                文件,
-                行,
+            None => d.gen.create_auto_variable(
+                scope.as_debug_info_scope(),
+                nm,
+                file,
+                line,
                 dt,
                 true,
                 DIFlagsConstants::ZERO,
@@ -481,21 +489,21 @@ impl<'ctx> CodegenBackend<'ctx> {
             ),
         };
         let loc = d
-            .生成器
-            .create_debug_location(ctx, 行, 1, 作用域.as_debug_info_scope(), None);
+            .gen
+            .create_debug_location(ctx, line, 1, scope.as_debug_info_scope(), None);
         // 挂在当前块末尾：调用点刚 alloca+store 完，dbg.declare 紧随其后。
         // LLVM 19+ 中 LLVMDIBuilderInsertDeclareAtEnd 返回的是 DbgRecord 而非 Instruction，
         // inkwell 0.11 的 insert_declare_at_end 会把它强转成 InstructionValue 并触发 debug_assert。
         // 这里直接调用 llvm-sys 并丢弃返回值（我们不需要它），同时避开 debug 构建 panic。
-        let expr = d.生成器.create_expression(vec![]);
+        let expr = d.gen.create_expression(vec![]);
         unsafe {
             inkwell::llvm_sys::debuginfo::LLVMDIBuilderInsertDeclareRecordAtEnd(
-                d.生成器.as_mut_ptr(),
-                inkwell::values::AsValueRef::as_value_ref(&槽),
-                变量.as_mut_ptr(),
+                d.gen.as_mut_ptr(),
+                inkwell::values::AsValueRef::as_value_ref(&slot),
+                var.as_mut_ptr(),
                 expr.as_mut_ptr(),
                 loc.as_mut_ptr(),
-                块.as_mut_ptr(),
+                block.as_mut_ptr(),
             );
         }
     }
@@ -503,24 +511,24 @@ impl<'ctx> CodegenBackend<'ctx> {
     /// 进合成函数（闭包 dtor / trampoline / qi.release.*）前调：摘下当前位置并返回。
     /// 与 [`调试_归位`] 成对使用 —— 见模块头「位置管理」。
     pub(super) fn dbg_suspend_loc(&self) -> Option<DILocation<'ctx>> {
-        let d = self.调试.as_ref()?;
-        if d.当前作用域.is_none() {
-            d.当前位置.set(None);
+        let d = self.debug.as_ref()?;
+        if d.curr_scope.is_none() {
+            d.curr_pos.set(None);
             self.builder.unset_current_debug_location();
             return None;
         }
-        let 旧 = d.当前位置.replace(None);
+        let old = d.curr_pos.replace(None);
         self.builder.unset_current_debug_location();
-        旧
+        old
     }
 
     /// 与 [`调试_暂离`] 配对：把位置放回去（None 表示原本就没有）。
-    pub(super) fn dbg_restore_loc(&self, 旧: Option<DILocation<'ctx>>) {
-        let Some(d) = self.调试.as_ref() else {
+    pub(super) fn dbg_restore_loc(&self, old: Option<DILocation<'ctx>>) {
+        let Some(d) = self.debug.as_ref() else {
             return;
         };
-        d.当前位置.set(旧);
-        match 旧 {
+        d.curr_pos.set(old);
+        match old {
             Some(l) => self.builder.set_current_debug_location(l),
             None => self.builder.unset_current_debug_location(),
         }
@@ -529,8 +537,8 @@ impl<'ctx> CodegenBackend<'ctx> {
     /// 收尾：把延迟构造的元数据落实。必须在 module.verify() 和写目标文件之前，
     /// 否则 verifier 看到的是半成品（inkwell 的 Drop 也会调，但那时已经太晚）。
     pub(super) fn dbg_finalize(&self) {
-        if let Some(d) = self.调试.as_ref() {
-            d.生成器.finalize();
+        if let Some(d) = self.debug.as_ref() {
+            d.gen.finalize();
         }
     }
 }
@@ -542,22 +550,22 @@ impl<'ctx> CodegenBackend<'ctx> {
 fn stmt_span(node: &AstNode) -> Option<Span> {
     use AstNode::*;
     let s = match node {
-        变量声明(x) => x.span,
-        如果语句(x) => x.span,
-        循环语句(x) => x.span,
-        当语句(x) => x.span,
-        对于语句(x) => x.span,
-        返回语句(x) => x.span,
-        跳出语句(x) => x.span,
-        继续语句(x) => x.span,
-        表达式语句(x) => x.span,
-        块语句(x) => x.span,
-        尝试语句(x) => x.span,
-        抛出语句(x) => x.span,
-        函数声明(x) => x.span,
-        结构体声明(x) => x.span,
-        方法声明(x) => x.span,
-        枚举声明(x) => x.span,
+        VarDecl(x) => x.span,
+        IfStmt(x) => x.span,
+        LoopStmt(x) => x.span,
+        WhileStmt(x) => x.span,
+        ForStmt(x) => x.span,
+        ReturnStmt(x) => x.span,
+        BreakStmt(x) => x.span,
+        ContinueStmt(x) => x.span,
+        ExprStmt(x) => x.span,
+        BlockStmt(x) => x.span,
+        TryStmt(x) => x.span,
+        ThrowStmt(x) => x.span,
+        FnDecl(x) => x.span,
+        StructDecl(x) => x.span,
+        MethodDecl(x) => x.span,
+        EnumDecl(x) => x.span,
         _ => return None,
     };
     // span(0,0) 是个别合成节点的默认值 —— 换算出来是第 1 行第 1 列，
@@ -598,16 +606,16 @@ mod tests {
             "",
         );
         let f = di.create_file("t.qi", ".");
-        let 源 = "包 主程序;\n\n函数 入口() {\n    变量 甲: 整数 = 1;\n    打印(甲);\n}\n";
-        let fi = FileDebugInfo::new(f, 源.to_string());
-        for 偏移 in 0..源.len() {
-            let (行1, 列1) = fi.line_col(偏移);
-            let (行2, 列2) = crate::parser::span::offset_to_line_col(源, 偏移);
+        let src = "包 主程序;\n\n函数 入口() {\n    变量 甲: 整数 = 1;\n    打印(甲);\n}\n";
+        let fi = FileDebugInfo::new(f, src.to_string());
+        for offset in 0..src.len() {
+            let (line1, col1) = fi.line_col(offset);
+            let (line2, col2) = crate::parser::span::offset_to_line_col(src, offset);
             assert_eq!(
-                (行1, 列1),
-                (行2 as u32, 列2 as u32),
+                (line1, col1),
+                (line2 as u32, col2 as u32),
                 "偏移 {} 换算不一致",
-                偏移
+                offset
             );
         }
     }

@@ -18,34 +18,34 @@ impl<'ctx> CodegenBackend<'ctx> {
     /// 必须在函数体生成之前跑，否则函数里引用全局会定型不到。
     pub(super) fn register_globals(&mut self, program: &Program) -> Result<(), String> {
         for stmt in &program.statements {
-            if let AstNode::变量声明(vd) = stmt {
+            if let AstNode::VarDecl(vd) = stmt {
                 // 幂等：同名全局已登记则跳过（跨文件合并）
-                if self.全局变量表.contains_key(&vd.name) {
+                if self.global_vars.contains_key(&vd.name) {
                     continue;
                 }
                 // 定型：注解优先（结构体感知），否则由初值推断
-                let 注解类型 = vd
+                let annot_type = vd
                     .type_annotation
                     .as_ref()
-                    .map(|t| self.符号.resolve_type(t));
-                let 初值类型 = vd
+                    .map(|t| self.symbol.resolve_type(t));
+                let init_type = vd
                     .initializer
                     .as_ref()
-                    .map(|init| infer_expr_type(init, &self.符号));
-                let 类型 = match (注解类型, 初值类型) {
-                    (Some(t), _) if t != QiType::未知 => t,
-                    (_, Some(t)) if t != QiType::未知 => t,
-                    _ => QiType::整数,
+                    .map(|init| infer_expr_type(init, &self.symbol));
+                let ty = match (annot_type, init_type) {
+                    (Some(t), _) if t != QiType::Unknown => t,
+                    (_, Some(t)) if t != QiType::Unknown => t,
+                    _ => QiType::Int,
                 };
 
                 let llvmt = self
-                    .llvm_basic_type(类型)
+                    .llvm_basic_type(ty)
                     .ok_or_else(|| format!("全局 {} 类型无效", vd.name))?;
                 let g = self.module.add_global(llvmt, None, &vd.name);
                 g.set_initializer(&llvmt.const_zero());
-                self.全局变量表.insert(vd.name.clone(), (g, 类型));
+                self.global_vars.insert(vd.name.clone(), (g, ty));
                 // 进符号表全局作用域（作用域栈底），供类型检查器在任意函数里定型
-                self.符号.declare_global(&vd.name, 类型);
+                self.symbol.declare_global(&vd.name, ty);
             }
         }
         Ok(())
@@ -56,20 +56,20 @@ impl<'ctx> CodegenBackend<'ctx> {
     pub(super) fn emit_global_inits(&mut self, programs: &[Program]) -> Result<(), String> {
         for program in programs {
             for stmt in &program.statements {
-                if let AstNode::变量声明(vd) = stmt {
+                if let AstNode::VarDecl(vd) = stmt {
                     let init = match &vd.initializer {
                         Some(i) => i,
                         None => continue,
                     };
-                    let (g, gt) = match self.全局变量表.get(&vd.name) {
+                    let (g, gt) = match self.global_vars.get(&vd.name) {
                         Some(x) => (x.0, x.1),
                         None => continue,
                     };
                     // 幂等：同名全局只初始化一次（用一个已见集合防重复 store）
-                    if self.已初始化全局.contains(&vd.name) {
+                    if self.initialized_globals.contains(&vd.name) {
                         continue;
                     }
-                    self.已初始化全局.insert(vd.name.clone());
+                    self.initialized_globals.insert(vd.name.clone());
 
                     let (mut v, vt) = self
                         .emit_expr(init)?
@@ -111,17 +111,17 @@ impl<'ctx> CodegenBackend<'ctx> {
         }
         // 全局变量表是 HashMap，按名字排序定序 —— 否则 release 序列跟着随机哈希种子走，
         // 同一个文件连编两次产物不同（同 所有权.rs 弧释放局部）。各槽独立 release，顺序不影响语义。
-        let mut 具名: Vec<(&String, inkwell::values::PointerValue<'ctx>, QiType)> = self
-            .全局变量表
+        let mut named: Vec<(&String, inkwell::values::PointerValue<'ctx>, QiType)> = self
+            .global_vars
             .iter()
             .filter(|(_, (_, t))| is_rc_type(*t))
-            .map(|(名, (g, t))| (名, g.as_pointer_value(), *t))
+            .map(|(nm, (g, t))| (nm, g.as_pointer_value(), *t))
             .collect();
-        具名.sort_by(|a, b| a.0.cmp(b.0));
-        let 槽们: Vec<(inkwell::values::PointerValue<'ctx>, QiType)> =
-            具名.into_iter().map(|(_, p, t)| (p, t)).collect();
+        named.sort_by(|a, b| a.0.cmp(b.0));
+        let slots: Vec<(inkwell::values::PointerValue<'ctx>, QiType)> =
+            named.into_iter().map(|(_, p, t)| (p, t)).collect();
         let ptrt = self.ctx.ptr_type(inkwell::AddressSpace::default());
-        for (p, t) in 槽们 {
+        for (p, t) in slots {
             let v = self
                 .builder
                 .build_load(ptrt, p, "arc.global.exit")

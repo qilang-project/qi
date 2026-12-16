@@ -603,9 +603,9 @@ impl crate::QiCompiler {
         }
         for item in &libs {
             match item {
-                crate::linker::LinkItem::文件(p) => k.file_identity("extern-file", p)?,
-                crate::linker::LinkItem::框架(name) => k.field("extern-framework", name),
-                crate::linker::LinkItem::库名(name) => {
+                crate::linker::LinkItem::File(p) => k.file_identity("extern-file", p)?,
+                crate::linker::LinkItem::Framework(name) => k.field("extern-framework", name),
+                crate::linker::LinkItem::LibName(name) => {
                     let found = find_library_candidates(name, &search);
                     if found.is_empty() {
                         if SYSTEM_LIBS.contains(&name.as_str()) {

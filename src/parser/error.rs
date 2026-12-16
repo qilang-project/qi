@@ -240,7 +240,7 @@ impl ParserErrorRecovery {
     /// 将开括号推入栈中
     pub fn push_open_bracket(&mut self, bracket: TokenKind) {
         match bracket {
-            TokenKind::左括号 | TokenKind::左方括号 | TokenKind::左大括号 => {
+            TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => {
                 self.bracket_stack.push(bracket);
             }
             _ => {}
@@ -251,14 +251,14 @@ impl ParserErrorRecovery {
     /// 从栈中弹出闭括号
     pub fn pop_closing_bracket(&mut self, bracket: TokenKind) -> bool {
         match bracket {
-            TokenKind::右括号 => {
-                matches!(self.bracket_stack.pop(), Some(TokenKind::左括号))
+            TokenKind::RParen => {
+                matches!(self.bracket_stack.pop(), Some(TokenKind::LParen))
             }
-            TokenKind::右方括号 => {
-                matches!(self.bracket_stack.pop(), Some(TokenKind::左方括号))
+            TokenKind::RBracket => {
+                matches!(self.bracket_stack.pop(), Some(TokenKind::LBracket))
             }
-            TokenKind::右大括号 => {
-                matches!(self.bracket_stack.pop(), Some(TokenKind::左大括号))
+            TokenKind::RBrace => {
+                matches!(self.bracket_stack.pop(), Some(TokenKind::LBrace))
             }
             _ => false,
         }
@@ -268,9 +268,9 @@ impl ParserErrorRecovery {
     /// 获取栈顶期望的闭括号
     pub fn get_expected_closing_bracket(&self) -> Option<TokenKind> {
         match self.bracket_stack.last()? {
-            TokenKind::左括号 => Some(TokenKind::右括号),
-            TokenKind::左方括号 => Some(TokenKind::右方括号),
-            TokenKind::左大括号 => Some(TokenKind::右大括号),
+            TokenKind::LParen => Some(TokenKind::RParen),
+            TokenKind::LBracket => Some(TokenKind::RBracket),
+            TokenKind::LBrace => Some(TokenKind::RBrace),
             _ => None,
         }
     }
@@ -288,7 +288,7 @@ impl ParserErrorRecovery {
             use crate::utils::diagnostics::Diagnostic;
 
             Diagnostic {
-                level: DiagnosticLevel::错误,
+                level: DiagnosticLevel::Error,
                 code: code.clone(),
                 message: message.clone(),
                 english_message: english_message.clone(),
@@ -456,7 +456,7 @@ impl ParserErrorRecovery {
                 RecoveryStrategy::SkipToSemicolon
             }
             "expression" => {
-                if context.actual.kind == TokenKind::分号 {
+                if context.actual.kind == TokenKind::Semicolon {
                     RecoveryStrategy::SkipToNextStatement
                 } else {
                     RecoveryStrategy::SkipToNextLine
@@ -466,7 +466,7 @@ impl ParserErrorRecovery {
             "function_call" => RecoveryStrategy::SkipToNextToken,
             _ => {
                 // Default strategy: skip to next semicolon or line end
-                if context.actual.kind == TokenKind::分号 {
+                if context.actual.kind == TokenKind::Semicolon {
                     RecoveryStrategy::SkipToNextStatement
                 } else {
                     RecoveryStrategy::SkipToSemicolon
@@ -479,152 +479,152 @@ impl ParserErrorRecovery {
     /// 将token类型转换为字符串表示
     fn token_kind_to_string(&self, kind: &TokenKind) -> String {
         match kind {
-            TokenKind::标识符 => "标识符".to_string(),
-            TokenKind::整数字面量(_) => "整数".to_string(),
-            TokenKind::浮点数字面量 => "浮点数".to_string(),
-            TokenKind::字符串字面量 => "字符串".to_string(),
-            TokenKind::字符字面量(_) => "字符".to_string(),
-            TokenKind::布尔字面量(_) => "布尔值".to_string(),
-            TokenKind::左括号 => "(".to_string(),
-            TokenKind::右括号 => ")".to_string(),
-            TokenKind::中文左括号 => "（".to_string(),
-            TokenKind::中文右括号 => "）".to_string(),
-            TokenKind::左方括号 => "[".to_string(),
-            TokenKind::右方括号 => "]".to_string(),
-            TokenKind::左大括号 => "{".to_string(),
-            TokenKind::右大括号 => "}".to_string(),
-            TokenKind::中文左大括号 => "【".to_string(),
-            TokenKind::中文右大括号 => "】".to_string(),
-            TokenKind::分号 => ";".to_string(),
-            TokenKind::中文分号 => "；".to_string(),
-            TokenKind::逗号 => ",".to_string(),
-            TokenKind::中文逗号 => "，".to_string(),
-            TokenKind::冒号 => ":".to_string(),
-            TokenKind::双冒号 => "::".to_string(),
-            TokenKind::点 => ".".to_string(),
-            TokenKind::加 => "+".to_string(),
-            TokenKind::减 => "-".to_string(),
-            TokenKind::乘 => "*".to_string(),
-            TokenKind::除 => "/".to_string(),
-            TokenKind::取余 => "%".to_string(),
-            TokenKind::取地址 => "&".to_string(),
-            TokenKind::赋值 => "=".to_string(),
-            TokenKind::加等 => "+=".to_string(),
-            TokenKind::减等 => "-=".to_string(),
-            TokenKind::乘等 => "*=".to_string(),
-            TokenKind::除等 => "/=".to_string(),
-            TokenKind::取余等 => "%=".to_string(),
-            TokenKind::等于 => "==".to_string(),
-            TokenKind::不等于 => "!=".to_string(),
-            TokenKind::小于 => "<".to_string(),
-            TokenKind::小于等于 => "<=".to_string(),
-            TokenKind::大于 => ">".to_string(),
-            TokenKind::大于等于 => ">=".to_string(),
-            TokenKind::与 => "&&".to_string(),
-            TokenKind::或 => "||".to_string(),
-            TokenKind::位或 => "|".to_string(),
-            TokenKind::位异或 => "^".to_string(),
-            TokenKind::非 => "!".to_string(),
-            TokenKind::感叹号 => "!".to_string(),
-            TokenKind::箭头 => "->".to_string(),
-            TokenKind::函数 => "函数".to_string(),
-            TokenKind::变量 => "变量".to_string(),
-            TokenKind::常量 => "常量".to_string(),
-            TokenKind::返回 => "返回".to_string(),
-            TokenKind::如果 => "如果".to_string(),
-            TokenKind::否则 => "否则".to_string(),
-            TokenKind::当 => "当".to_string(),
-            TokenKind::对于 => "对于".to_string(),
-            TokenKind::跳出 => "跳出".to_string(),
-            TokenKind::继续 => "继续".to_string(),
-            TokenKind::解引用 => "解引用".to_string(),
-            TokenKind::取地址关键字 => "取地址".to_string(),
-            TokenKind::真 => "真".to_string(),
-            TokenKind::假 => "假".to_string(),
-            TokenKind::空 => "空".to_string(),
-            TokenKind::输入 => "输入".to_string(),
-            TokenKind::长度 => "长度".to_string(),
-            TokenKind::打印 => "打印".to_string(),
-            TokenKind::类型 => "类型".to_string(),
-            TokenKind::结构体 => "结构体".to_string(),
-            TokenKind::字符串 => "字符串".to_string(),
-            TokenKind::布尔 => "布尔".to_string(),
-            TokenKind::文件结束 => "文件结束".to_string(),
+            TokenKind::Identifier => "标识符".to_string(),
+            TokenKind::IntLiteral(_) => "整数".to_string(),
+            TokenKind::FloatLiteral => "浮点数".to_string(),
+            TokenKind::StringLiteral => "字符串".to_string(),
+            TokenKind::CharLiteral(_) => "字符".to_string(),
+            TokenKind::BoolLiteral(_) => "布尔值".to_string(),
+            TokenKind::LParen => "(".to_string(),
+            TokenKind::RParen => ")".to_string(),
+            TokenKind::CnLParen => "（".to_string(),
+            TokenKind::CnRParen => "）".to_string(),
+            TokenKind::LBracket => "[".to_string(),
+            TokenKind::RBracket => "]".to_string(),
+            TokenKind::LBrace => "{".to_string(),
+            TokenKind::RBrace => "}".to_string(),
+            TokenKind::CnLBrace => "【".to_string(),
+            TokenKind::CnRBrace => "】".to_string(),
+            TokenKind::Semicolon => ";".to_string(),
+            TokenKind::CnSemicolon => "；".to_string(),
+            TokenKind::Comma => ",".to_string(),
+            TokenKind::CnComma => "，".to_string(),
+            TokenKind::Colon => ":".to_string(),
+            TokenKind::DoubleColon => "::".to_string(),
+            TokenKind::Dot => ".".to_string(),
+            TokenKind::Add => "+".to_string(),
+            TokenKind::Sub => "-".to_string(),
+            TokenKind::Mul => "*".to_string(),
+            TokenKind::Div => "/".to_string(),
+            TokenKind::Mod => "%".to_string(),
+            TokenKind::Ampersand => "&".to_string(),
+            TokenKind::Assign => "=".to_string(),
+            TokenKind::AddAssign => "+=".to_string(),
+            TokenKind::SubAssign => "-=".to_string(),
+            TokenKind::MulAssign => "*=".to_string(),
+            TokenKind::DivAssign => "/=".to_string(),
+            TokenKind::ModAssign => "%=".to_string(),
+            TokenKind::Eq => "==".to_string(),
+            TokenKind::Ne => "!=".to_string(),
+            TokenKind::Lt => "<".to_string(),
+            TokenKind::Le => "<=".to_string(),
+            TokenKind::Gt => ">".to_string(),
+            TokenKind::Ge => ">=".to_string(),
+            TokenKind::And => "&&".to_string(),
+            TokenKind::Or => "||".to_string(),
+            TokenKind::BitOr => "|".to_string(),
+            TokenKind::BitXor => "^".to_string(),
+            TokenKind::Not => "!".to_string(),
+            TokenKind::Bang => "!".to_string(),
+            TokenKind::Arrow => "->".to_string(),
+            TokenKind::Function => "函数".to_string(),
+            TokenKind::Variable => "变量".to_string(),
+            TokenKind::Constant => "常量".to_string(),
+            TokenKind::Return => "返回".to_string(),
+            TokenKind::If => "如果".to_string(),
+            TokenKind::Else => "否则".to_string(),
+            TokenKind::While => "当".to_string(),
+            TokenKind::For => "对于".to_string(),
+            TokenKind::Break => "跳出".to_string(),
+            TokenKind::Continue => "继续".to_string(),
+            TokenKind::Deref => "解引用".to_string(),
+            TokenKind::AddrOfKw => "取地址".to_string(),
+            TokenKind::True => "真".to_string(),
+            TokenKind::False => "假".to_string(),
+            TokenKind::Void => "空".to_string(),
+            TokenKind::Input => "输入".to_string(),
+            TokenKind::Length => "长度".to_string(),
+            TokenKind::Print => "打印".to_string(),
+            TokenKind::Type => "类型".to_string(),
+            TokenKind::Struct => "结构体".to_string(),
+            TokenKind::String => "字符串".to_string(),
+            TokenKind::Bool => "布尔".to_string(),
+            TokenKind::Eof => "文件结束".to_string(),
 
             // Type keywords
-            TokenKind::类型关键词(basic_type) => match basic_type {
-                BasicType::整数 => "整数".to_string(),
-                BasicType::长整数 => "长整数".to_string(),
-                BasicType::短整数 => "短整数".to_string(),
-                BasicType::字节 => "字节".to_string(),
-                BasicType::浮点数 => "浮点数".to_string(),
-                BasicType::布尔 => "布尔".to_string(),
-                BasicType::字符 => "字符".to_string(),
-                BasicType::字符串 => "字符串".to_string(),
-                BasicType::空 => "空".to_string(),
-                BasicType::数组 => "数组".to_string(),
-                BasicType::字典 => "字典".to_string(),
-                BasicType::列表 => "列表".to_string(),
-                BasicType::集合 => "集合".to_string(),
-                BasicType::指针 => "指针".to_string(),
-                BasicType::引用 => "引用".to_string(),
-                BasicType::可变引用 => "可变引用".to_string(),
+            TokenKind::TypeKw(basic_type) => match basic_type {
+                BasicType::Int => "整数".to_string(),
+                BasicType::Long => "长整数".to_string(),
+                BasicType::Short => "短整数".to_string(),
+                BasicType::Byte => "字节".to_string(),
+                BasicType::Float => "浮点数".to_string(),
+                BasicType::Bool => "布尔".to_string(),
+                BasicType::Char => "字符".to_string(),
+                BasicType::String => "字符串".to_string(),
+                BasicType::Void => "空".to_string(),
+                BasicType::Array => "数组".to_string(),
+                BasicType::Dict => "字典".to_string(),
+                BasicType::List => "列表".to_string(),
+                BasicType::Set => "集合".to_string(),
+                BasicType::Pointer => "指针".to_string(),
+                BasicType::Ref => "引用".to_string(),
+                BasicType::MutRef => "可变引用".to_string(),
             },
             // Additional keywords that were missing
-            TokenKind::循环 => "循环".to_string(),
-            TokenKind::枚举 => "枚举".to_string(),
-            TokenKind::数组 => "数组".to_string(),
-            TokenKind::方法 => "方法".to_string(),
-            TokenKind::自己 => "自己".to_string(),
-            TokenKind::导入 => "导入".to_string(),
-            TokenKind::导出 => "导出".to_string(),
-            TokenKind::作为 => "作为".to_string(),
-            TokenKind::在 => "在".to_string(),
-            TokenKind::字符 => "字符".to_string(),
-            TokenKind::参数 => "参数".to_string(),
-            TokenKind::包 => "包".to_string(),
-            TokenKind::模块 => "模块".to_string(),
-            TokenKind::公开 => "公开".to_string(),
-            TokenKind::私有 => "私有".to_string(),
-            TokenKind::错误 => "错误".to_string(),
-            TokenKind::自定义类型 => "自定义类型".to_string(),
-            TokenKind::启动 => "启动".to_string(),
-            TokenKind::协程 => "协程".to_string(),
-            TokenKind::通道 => "通道".to_string(),
-            TokenKind::选择 => "选择".to_string(),
-            TokenKind::情况 => "情况".to_string(),
-            TokenKind::并发 => "并发".to_string(),
-            TokenKind::未来 => "未来".to_string(),
+            TokenKind::Loop => "循环".to_string(),
+            TokenKind::Enum => "枚举".to_string(),
+            TokenKind::Array => "数组".to_string(),
+            TokenKind::Method => "方法".to_string(),
+            TokenKind::SelfKw => "自己".to_string(),
+            TokenKind::Import => "导入".to_string(),
+            TokenKind::Export => "导出".to_string(),
+            TokenKind::As => "作为".to_string(),
+            TokenKind::In => "在".to_string(),
+            TokenKind::Char => "字符".to_string(),
+            TokenKind::Param => "参数".to_string(),
+            TokenKind::Package => "包".to_string(),
+            TokenKind::Module => "模块".to_string(),
+            TokenKind::Public => "公开".to_string(),
+            TokenKind::Private => "私有".to_string(),
+            TokenKind::Error => "错误".to_string(),
+            TokenKind::CustomType => "自定义类型".to_string(),
+            TokenKind::Spawn => "启动".to_string(),
+            TokenKind::Coroutine => "协程".to_string(),
+            TokenKind::Channel => "通道".to_string(),
+            TokenKind::Select => "选择".to_string(),
+            TokenKind::Case => "情况".to_string(),
+            TokenKind::Concurrent => "并发".to_string(),
+            TokenKind::Future => "未来".to_string(),
 
             // Synchronization keywords
-            TokenKind::等待组 => "等待组".to_string(),
-            TokenKind::互斥锁 => "互斥锁".to_string(),
-            TokenKind::读写锁 => "读写锁".to_string(),
-            TokenKind::条件变量 => "条件变量".to_string(),
-            TokenKind::仅一次 => "仅一次".to_string(),
+            TokenKind::WaitGroup => "等待组".to_string(),
+            TokenKind::Mutex => "互斥锁".to_string(),
+            TokenKind::RwLock => "读写锁".to_string(),
+            TokenKind::CondVar => "条件变量".to_string(),
+            TokenKind::Once => "仅一次".to_string(),
 
             // Timeout and error handling keywords
-            TokenKind::尝试 => "尝试".to_string(),
-            TokenKind::捕获 => "捕获".to_string(),
-            TokenKind::抛出 => "抛出".to_string(),
-            TokenKind::最终 => "最终".to_string(),
-            TokenKind::重试 => "重试".to_string(),
-            TokenKind::超时 => "超时".to_string(),
+            TokenKind::Try => "尝试".to_string(),
+            TokenKind::Catch => "捕获".to_string(),
+            TokenKind::Throw => "抛出".to_string(),
+            TokenKind::Finally => "最终".to_string(),
+            TokenKind::Retry => "重试".to_string(),
+            TokenKind::Timeout => "超时".to_string(),
 
             // New language feature keywords
-            TokenKind::闭包 => "闭包".to_string(),
-            TokenKind::弱 => "弱".to_string(),
-            TokenKind::匹配 => "匹配".to_string(),
-            TokenKind::内联 => "内联".to_string(),
-            TokenKind::联合体 => "联合体".to_string(),
-            TokenKind::异步 => "异步".to_string(),
-            TokenKind::异步块 => "异步块".to_string(),
+            TokenKind::Closure => "闭包".to_string(),
+            TokenKind::Weak => "弱".to_string(),
+            TokenKind::Match => "匹配".to_string(),
+            TokenKind::Inline => "内联".to_string(),
+            TokenKind::Union => "联合体".to_string(),
+            TokenKind::Async => "异步".to_string(),
+            TokenKind::AsyncBlock => "异步块".to_string(),
 
             // Struct instantiation
-            TokenKind::新建 => "新建".to_string(),
+            TokenKind::New => "新建".to_string(),
 
             // Format string literal
-            TokenKind::格式字符串字面量 => "格式字符串".to_string(),
+            TokenKind::FormatStringLiteral => "格式字符串".to_string(),
         }
     }
 
@@ -638,7 +638,7 @@ impl ParserErrorRecovery {
     ) -> usize {
         match strategy {
             RecoveryStrategy::SkipToSemicolon => {
-                self.skip_to_token(tokens, current_position, &[TokenKind::分号])
+                self.skip_to_token(tokens, current_position, &[TokenKind::Semicolon])
             }
             RecoveryStrategy::SkipToNextLine => self.skip_to_next_line(tokens, current_position),
             RecoveryStrategy::SkipToNextToken => self.skip_to_next_token(tokens, current_position),
@@ -698,10 +698,10 @@ impl ParserErrorRecovery {
 
             for i in start_pos..tokens.len().min(start_pos + 100) {
                 match tokens[i].kind {
-                    TokenKind::左括号 | TokenKind::左方括号 | TokenKind::左大括号 => {
+                    TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => {
                         depth += 1;
                     }
-                    TokenKind::右括号 | TokenKind::右方括号 | TokenKind::右大括号 => {
+                    TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
                         depth -= 1;
                         if depth == 0 && tokens[i].kind == expected_closing {
                             return i + 1;
@@ -719,7 +719,7 @@ impl ParserErrorRecovery {
     fn skip_to_next_statement(&self, tokens: &[Token], start_pos: usize) -> usize {
         for i in start_pos..tokens.len().min(start_pos + 50) {
             match tokens[i].kind {
-                TokenKind::分号 | TokenKind::右大括号 => {
+                TokenKind::Semicolon | TokenKind::RBrace => {
                     return i + 1;
                 }
                 _ => {}
@@ -739,14 +739,14 @@ impl ParserErrorRecovery {
         // If no recovery point, skip to next significant token
         for i in start_pos..tokens.len().min(start_pos + 100) {
             match tokens[i].kind {
-                TokenKind::函数
-                | TokenKind::变量
-                | TokenKind::常量
-                | TokenKind::如果
-                | TokenKind::当
-                | TokenKind::对于
-                | TokenKind::右大括号
-                | TokenKind::文件结束 => {
+                TokenKind::Function
+                | TokenKind::Variable
+                | TokenKind::Constant
+                | TokenKind::If
+                | TokenKind::While
+                | TokenKind::For
+                | TokenKind::RBrace
+                | TokenKind::Eof => {
                     return i;
                 }
                 _ => {}

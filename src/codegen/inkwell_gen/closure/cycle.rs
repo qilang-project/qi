@@ -33,26 +33,26 @@ use std::collections::HashSet;
 /// 一条闭包自引用环发现。
 pub(in crate::codegen::inkwell_gen) struct ClosureCycleFinding {
     /// 被赋值的对象根变量名（也是闭包捕获的那个），如 `按钮` / `自身`。
-    pub 对象: String,
+    pub obj: String,
     /// 持有闭包的字段名，如 `回调`。
-    pub 字段: String,
+    pub field: String,
     /// 所在函数 / 方法名（诊断定位用）。
-    pub 位置: String,
+    pub pos: String,
     /// 是否已用 `弱` 打破（true = 弱捕获，环已断，不算真环 / 不报错）。
-    pub 已弱: bool,
+    pub already_weak: bool,
 }
 
 /// 扫全部模块，收集闭包自引用环发现（强 + 弱都收，调用方按 `已弱` 区分）。
 pub(in crate::codegen::inkwell_gen) fn collect_closure_cycles(
     programs: &[Program],
 ) -> Vec<ClosureCycleFinding> {
-    let mut 发现 = Vec::new();
+    let mut found = Vec::new();
     for p in programs {
-        for 语句 in &p.statements {
-            scan_top_decls(语句, &mut 发现);
+        for stmt in &p.statements {
+            scan_top_decls(stmt, &mut found);
         }
     }
-    发现
+    found
 }
 
 /// 只返回**强**环（未弱化）的规范化描述串，供 doctor 静态段与编译期错误共用口径。
@@ -60,77 +60,77 @@ pub(in crate::codegen::inkwell_gen) fn collect_closure_cycles(
 pub(in crate::codegen::inkwell_gen) fn collect_closure_strong_cycles(
     programs: &[Program],
 ) -> Vec<String> {
-    let mut 链: Vec<String> = collect_closure_cycles(programs)
+    let mut chain: Vec<String> = collect_closure_cycles(programs)
         .into_iter()
-        .filter(|f| !f.已弱)
-        .map(|f| format!("{}.{} ↺ 闭包捕获 {}", f.对象, f.字段, f.对象))
+        .filter(|f| !f.already_weak)
+        .map(|f| format!("{}.{} ↺ 闭包捕获 {}", f.obj, f.field, f.obj))
         .collect();
-    链.sort();
-    链.dedup();
-    链
+    chain.sort();
+    chain.dedup();
+    chain
 }
 
 // ───────────── 顶层声明分发 ─────────────
 
-fn scan_top_decls(node: &AstNode, 发现: &mut Vec<ClosureCycleFinding>) {
+fn scan_top_decls(node: &AstNode, found: &mut Vec<ClosureCycleFinding>) {
     match node {
-        AstNode::函数声明(f) => scan_body(&f.body, &f.name, 发现),
-        AstNode::方法声明(m) => scan_body(
+        AstNode::FnDecl(f) => scan_body(&f.body, &f.name, found),
+        AstNode::MethodDecl(m) => scan_body(
             &m.body,
             &method_location(&m.receiver_type, &m.method_name),
-            发现,
+            found,
         ),
-        AstNode::结构体声明(s) => {
+        AstNode::StructDecl(s) => {
             for m in &s.methods {
-                scan_body(&m.body, &method_location(&s.name, &m.method_name), 发现);
+                scan_body(&m.body, &method_location(&s.name, &m.method_name), found);
             }
         }
-        AstNode::实现块(b) => {
+        AstNode::ImplBlock(b) => {
             for m in &b.methods {
                 scan_body(
                     &m.body,
                     &method_location(&m.receiver_type, &m.method_name),
-                    发现,
+                    found,
                 );
             }
         }
-        AstNode::导出函数(ef) => scan_top_decls(&ef.decl, 发现),
+        AstNode::ExportFn(ef) => scan_top_decls(&ef.decl, found),
         _ => {}
     }
 }
 
-fn method_location(类型: &str, 方法: &str) -> String {
-    format!("{}.{}", 类型, 方法)
+fn method_location(ty: &str, method: &str) -> String {
+    format!("{}.{}", ty, method)
 }
 
-fn scan_body(body: &[AstNode], 位置: &str, 发现: &mut Vec<ClosureCycleFinding>) {
+fn scan_body(body: &[AstNode], pos: &str, found: &mut Vec<ClosureCycleFinding>) {
     for s in body {
-        scan_node(s, 位置, 发现);
+        scan_node(s, pos, found);
     }
 }
 
 // ───────────── 递归找赋值点 ─────────────
 
 /// 递归遍历任意节点：命中 `OBJ.字段 = 闭包{…}` 就判环，其余下钻子节点。
-fn scan_node(node: &AstNode, 位置: &str, 发现: &mut Vec<ClosureCycleFinding>) {
-    if let AstNode::赋值表达式(a) = node {
-        if let (AstNode::字段访问表达式(fa), AstNode::闭包表达式(c)) =
+fn scan_node(node: &AstNode, pos: &str, found: &mut Vec<ClosureCycleFinding>) {
+    if let AstNode::AssignExpr(a) = node {
+        if let (AstNode::FieldAccessExpr(fa), AstNode::ClosureExpr(c)) =
             (a.target.as_ref(), a.value.as_ref())
         {
-            if let AstNode::标识符表达式(根) = fa.object.as_ref() {
-                if closure_ref_name(c, &根.name) {
-                    发现.push(ClosureCycleFinding {
-                        对象: 根.name.clone(),
-                        字段: fa.field.clone(),
-                        位置: 位置.to_string(),
-                        已弱: c.weak_captures.iter().any(|n| n == &根.name),
+            if let AstNode::IdentExpr(root) = fa.object.as_ref() {
+                if closure_ref_name(c, &root.name) {
+                    found.push(ClosureCycleFinding {
+                        obj: root.name.clone(),
+                        field: fa.field.clone(),
+                        pos: pos.to_string(),
+                        already_weak: c.weak_captures.iter().any(|n| n == &root.name),
                     });
                 }
             }
         }
     }
-    for 子 in child_nodes(node) {
-        scan_node(子, 位置, 发现);
+    for child in child_nodes(node) {
+        scan_node(child, pos, found);
     }
 }
 
@@ -138,59 +138,59 @@ fn scan_node(node: &AstNode, 位置: &str, 发现: &mut Vec<ClosureCycleFinding>
 
 /// 闭包体是否自由引用变量 `name`（受闭包自身参数 + 顶层局部声明屏蔽）。
 fn closure_ref_name(c: &ClosureExpression, name: &str) -> bool {
-    let mut 屏蔽: HashSet<String> = c.parameters.iter().map(|p| p.name.clone()).collect();
+    let mut masked: HashSet<String> = c.parameters.iter().map(|p| p.name.clone()).collect();
     for s in &c.body {
-        if let AstNode::变量声明(vd) = s {
-            屏蔽.insert(vd.name.clone());
+        if let AstNode::VarDecl(vd) = s {
+            masked.insert(vd.name.clone());
         }
     }
-    if 屏蔽.contains(name) {
+    if masked.contains(name) {
         return false;
     }
-    let mut 命中 = false;
+    let mut hit = false;
     for s in &c.body {
-        find_ref(s, name, &屏蔽, &mut 命中);
-        if 命中 {
+        find_ref(s, name, &masked, &mut hit);
+        if hit {
             break;
         }
     }
-    命中
+    hit
 }
 
 /// 递归查 `name` 是否作为标识符 / 字段接收者 / 方法接收者 / fat-call callee 出现。
 /// 遇嵌套闭包：把其参数并入屏蔽后继续下钻（外层名穿透嵌套闭包仍算引用）。
-fn find_ref(node: &AstNode, name: &str, 屏蔽: &HashSet<String>, 命中: &mut bool) {
-    if *命中 {
+fn find_ref(node: &AstNode, name: &str, masked: &HashSet<String>, hit: &mut bool) {
+    if *hit {
         return;
     }
     match node {
-        AstNode::标识符表达式(id) => {
-            if id.name == name && !屏蔽.contains(&id.name) {
-                *命中 = true;
+        AstNode::IdentExpr(id) => {
+            if id.name == name && !masked.contains(&id.name) {
+                *hit = true;
             }
         }
         // fat 调用：callee 是被捕获的函数值变量（`回调()` 里 回调 == name）
-        AstNode::函数调用表达式(call) => {
-            if call.callee == name && !屏蔽.contains(&call.callee) {
-                *命中 = true;
+        AstNode::CallExpr(call) => {
+            if call.callee == name && !masked.contains(&call.callee) {
+                *hit = true;
                 return;
             }
             for a in &call.arguments {
-                find_ref(a, name, 屏蔽, 命中);
+                find_ref(a, name, masked, hit);
             }
         }
-        AstNode::闭包表达式(c) => {
-            let mut 内屏蔽 = 屏蔽.clone();
+        AstNode::ClosureExpr(c) => {
+            let mut inner_masked = masked.clone();
             for p in &c.parameters {
-                内屏蔽.insert(p.name.clone());
+                inner_masked.insert(p.name.clone());
             }
             for s in &c.body {
-                find_ref(s, name, &内屏蔽, 命中);
+                find_ref(s, name, &inner_masked, hit);
             }
         }
         _ => {
-            for 子 in child_nodes(node) {
-                find_ref(子, name, 屏蔽, 命中);
+            for child in child_nodes(node) {
+                find_ref(child, name, masked, hit);
             }
         }
     }
@@ -203,35 +203,35 @@ fn find_ref(node: &AstNode, name: &str, 屏蔽: &HashSet<String>, 命中: &mut b
 pub(in crate::codegen::inkwell_gen) fn child_nodes(node: &AstNode) -> Vec<&AstNode> {
     let mut v: Vec<&AstNode> = Vec::new();
     match node {
-        AstNode::变量声明(vd) => {
+        AstNode::VarDecl(vd) => {
             if let Some(init) = &vd.initializer {
                 v.push(init);
             }
         }
-        AstNode::如果语句(i) => {
+        AstNode::IfStmt(i) => {
             v.push(&i.condition);
             v.extend(i.then_branch.iter());
             if let Some(e) = &i.else_branch {
                 v.push(e);
             }
         }
-        AstNode::循环语句(l) => v.extend(l.body.iter()),
-        AstNode::当语句(w) => {
+        AstNode::LoopStmt(l) => v.extend(l.body.iter()),
+        AstNode::WhileStmt(w) => {
             v.push(&w.condition);
             v.extend(w.body.iter());
         }
-        AstNode::对于语句(f) => {
+        AstNode::ForStmt(f) => {
             v.push(&f.range);
             v.extend(f.body.iter());
         }
-        AstNode::返回语句(r) => {
+        AstNode::ReturnStmt(r) => {
             if let Some(x) = &r.value {
                 v.push(x);
             }
         }
-        AstNode::表达式语句(e) => v.push(&e.expression),
-        AstNode::块语句(b) => v.extend(b.statements.iter()),
-        AstNode::尝试语句(t) => {
+        AstNode::ExprStmt(e) => v.push(&e.expression),
+        AstNode::BlockStmt(b) => v.extend(b.statements.iter()),
+        AstNode::TryStmt(t) => {
             v.extend(t.try_body.iter());
             for c in &t.catch_clauses {
                 v.extend(c.body.iter());
@@ -240,52 +240,52 @@ pub(in crate::codegen::inkwell_gen) fn child_nodes(node: &AstNode) -> Vec<&AstNo
                 v.extend(fb.iter());
             }
         }
-        AstNode::抛出语句(t) => v.push(&t.expression),
-        AstNode::二元操作表达式(b) => {
+        AstNode::ThrowStmt(t) => v.push(&t.expression),
+        AstNode::BinaryExpr(b) => {
             v.push(&b.left);
             v.push(&b.right);
         }
-        AstNode::一元操作表达式(u) => v.push(&u.operand),
-        AstNode::类型转换表达式(t) => v.push(&t.expression),
-        AstNode::函数调用表达式(c) => v.extend(c.arguments.iter()),
-        AstNode::等待表达式(a) => v.push(&a.expression),
-        AstNode::协程启动表达式(g) => v.push(&g.expression),
-        AstNode::赋值表达式(a) => {
+        AstNode::UnaryExpr(u) => v.push(&u.operand),
+        AstNode::CastExpr(t) => v.push(&t.expression),
+        AstNode::CallExpr(c) => v.extend(c.arguments.iter()),
+        AstNode::AwaitExpr(a) => v.push(&a.expression),
+        AstNode::SpawnExpr(g) => v.push(&g.expression),
+        AstNode::AssignExpr(a) => {
             v.push(&a.target);
             v.push(&a.value);
         }
-        AstNode::数组访问表达式(a) => {
+        AstNode::IndexExpr(a) => {
             v.push(&a.array);
             v.push(&a.index);
         }
-        AstNode::数组字面量表达式(a) => v.extend(a.elements.iter()),
-        AstNode::区间表达式(r) => {
+        AstNode::ArrayLiteralExpr(a) => v.extend(a.elements.iter()),
+        AstNode::RangeExpr(r) => {
             v.push(&r.start);
             v.push(&r.end);
         }
-        AstNode::字符串连接表达式(s) => {
+        AstNode::StringConcatExpr(s) => {
             v.push(&s.left);
             v.push(&s.right);
         }
-        AstNode::结构体实例化表达式(s) => {
+        AstNode::StructInitExpr(s) => {
             for f in &s.fields {
                 v.push(&f.value);
             }
         }
-        AstNode::字段访问表达式(f) => v.push(&f.object),
-        AstNode::方法调用表达式(m) => {
+        AstNode::FieldAccessExpr(f) => v.push(&f.object),
+        AstNode::MethodCallExpr(m) => {
             v.push(&m.object);
             v.extend(m.arguments.iter());
         }
-        AstNode::通道发送表达式(c) => {
+        AstNode::ChannelSendExpr(c) => {
             v.push(&c.channel);
             v.push(&c.value);
         }
-        AstNode::通道接收表达式(c) => v.push(&c.channel),
-        AstNode::取地址表达式(a) => v.push(&a.expression),
-        AstNode::解引用表达式(d) => v.push(&d.expression),
-        AstNode::闭包表达式(c) => v.extend(c.body.iter()),
-        AstNode::匹配表达式(m) => {
+        AstNode::ChannelRecvExpr(c) => v.push(&c.channel),
+        AstNode::AddrOfExpr(a) => v.push(&a.expression),
+        AstNode::DerefExpr(d) => v.push(&d.expression),
+        AstNode::ClosureExpr(c) => v.extend(c.body.iter()),
+        AstNode::MatchExpr(m) => {
             v.push(&m.value);
             for arm in &m.arms {
                 if let Some(g) = &arm.guard {

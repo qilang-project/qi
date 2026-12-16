@@ -106,10 +106,10 @@ fn file_short_name(path: &str) -> String {
         .to_string()
 }
 
-fn pkg_symbol_name(pkg: Option<&str>, name: &str, 元数: usize) -> String {
+fn pkg_symbol_name(pkg: Option<&str>, name: &str, arity: usize) -> String {
     match pkg {
-        Some(p) => mangle_function_name(&format!("{}${}#{}", p, name, 元数)),
-        None => mangle_function_name(&format!("{}#{}", name, 元数)),
+        Some(p) => mangle_function_name(&format!("{}${}#{}", p, name, arity)),
+        None => mangle_function_name(&format!("{}#{}", name, arity)),
     }
 }
 
@@ -120,115 +120,115 @@ struct CodegenBackend<'ctx> {
     /// **必须声明在 module 之前**：结构体字段按声明顺序析构，而
     /// DebugInfoBuilder 的 Drop 会 finalize（往 module 里回写延迟构造的元数据）。
     /// module 先析构掉的话那是对已释放内存的写入。
-    调试: Option<debug_info::DebugContext<'ctx>>,
+    debug: Option<debug_info::DebugContext<'ctx>>,
     /// 本次编译是否生成调试信息（`--无调试信息` 关）。默认开：qi 没有
     /// debug/release 之分，调试信息不进代码段、不影响运行性能，只增大产物体积。
-    调试开: bool,
+    debug_enabled: bool,
     module: Module<'ctx>,
     builder: Builder<'ctx>,
     /// 目标机的数据布局。调试信息算结构体字段偏移/类型位宽要它；
     /// 在 compile_to_object_multi 的最开头填好（None 只出现在单测里）。
-    目标数据: Option<inkwell::targets::TargetData>,
+    target_data: Option<inkwell::targets::TargetData>,
     /// 符号表：函数签名 + 作用域变量类型。
-    符号: SymbolTable,
+    symbol: SymbolTable,
     /// 当前函数内的局部变量：名字 → (alloca 指针, Qi 类型)。
-    变量表: HashMap<String, (PointerValue<'ctx>, QiType)>,
+    var_table: HashMap<String, (PointerValue<'ctx>, QiType)>,
     /// 当前正在生成的函数的返回类型（用于返回值隐式提升）。
-    当前返回类型: QiType,
+    current_ret_type: QiType,
     /// 结构体索引 → LLVM 具名 struct 类型（与 符号.结构体 一一对应）。
-    结构体llvm: Vec<StructType<'ctx>>,
+    struct_llvm: Vec<StructType<'ctx>>,
     /// 标准库模块注册表（中文模块.方法 → FFI 名 + 签名）。
-    注册表: ModuleRegistry,
+    registry_map: ModuleRegistry,
     /// 导入别名 → 标准库模块名。如 `导入 标准库.输入输出 作为 IO` → IO→输入输出。
-    导入别名: HashMap<String, String>,
+    import_alias: HashMap<String, String>,
     /// 用户包别名 → 包名。如 `导入 Web.持久会话 作为 会话存储` → 会话存储→"Web.持久会话"。
     /// `别名.函数()` 靠它定位到正确的包，不受同名模块干扰。
-    包别名: HashMap<String, String>,
+    pkg_alias: HashMap<String, String>,
     /// 模块顶层全局变量 / 常量：名字 → (LLVM global, Qi 类型)。跨文件合并编译，同名幂等。
-    全局变量表: HashMap<String, (GlobalValue<'ctx>, QiType)>,
+    global_vars: HashMap<String, (GlobalValue<'ctx>, QiType)>,
     /// 已在 main 序言初始化过的全局名（防重复 store）。
-    已初始化全局: std::collections::HashSet<String>,
+    initialized_globals: std::collections::HashSet<String>,
     /// 待合成的闭包函数（表达式位置先建 fat obj，函数体在所有普通函数后统一生成，
     /// 避免污染当前 builder 插入点）。
     pending_closures: Vec<closure::PendingClosure>,
     /// 闭包合成计数器（生成唯一符号 __closure_N）。
-    闭包计数: u32,
+    closure_count: u32,
     /// 待合成的泛型函数实例（调用点登记签名+原型，体末尾统一生成，同闭包模式）。
     pending_generics: Vec<generics::PendingGenericInstance>,
     /// 待合成的 `尝试询问::<T>` 包装函数（调用点声明原型 + 改写成普通调用，体统一生成）。
     /// (函数声明 AST, 声明包)。已合成集合防重复（键 = 合成函数名）。
-    待合成询问: Vec<(crate::parser::ast::FunctionDeclaration, Option<String>)>,
-    已合成询问: std::collections::HashSet<String>,
+    pending_asks: Vec<(crate::parser::ast::FunctionDeclaration, Option<String>)>,
+    synthesized_asks: std::collections::HashSet<String>,
     /// 已实例化的泛型函数实例名（幂等去重）。
-    已实例化泛型函数: std::collections::HashSet<String>,
+    instantiated_generic_fns: std::collections::HashSet<String>,
     /// 是否正在生成 入口→main（main 返回 i32，bare `返回` 要 emit ret i32 0）。
-    在入口中: bool,
+    in_entry: bool,
     /// 当前正在处理的模块包名（跨包同名函数消歧用；与 符号.当前包 同步）。
-    当前包: Option<String>,
+    current_pkg: Option<String>,
     /// 正在处理哪个文件（登记签名 / 生成函数体 / 生成调用点 三趟都要）。
     /// 私有函数按文件消歧要它 —— 见 包内符号名 和 声明.rs 的登记逻辑。
-    当前文件: Option<String>,
+    current_file: Option<String>,
     /// (包, 名, 元数) → 已经被某个文件占了的私有函数。第二个文件再定义同名
     /// 同元数的私有函数时，据此判定「该按文件分符号」而不是报错。
-    私有占位: std::collections::HashMap<(String, String, usize), String>,
+    private_placeholder: std::collections::HashMap<(String, String, usize), String>,
     /// 调用点写了限定名（界面.家庭布局 / 别名.函数）时，指明去哪个包解析。
     ///
     /// 一次性：生成函数调用 一进来就 take() 掉。**不能**改 当前包 来代替 ——
     /// 实参也是在那次调用里生成的，包上下文会顺着漏进去，把实参里的裸调用
     /// 解析到错的包（踩过：查.选取(…, 查询参数(上下文,"q")) 里的 查询参数
     /// 被解析成 查询 包的三参版本）。
-    限定包: Option<String>,
+    qual_pkg: Option<String>,
     /// 字符串字面量 → 带 immortal header 的全局常量 data 指针（按内容去重，模块级缓存）。
-    字符串字面量缓存: HashMap<String, PointerValue<'ctx>>,
+    str_lit_cache: HashMap<String, PointerValue<'ctx>>,
     /// QI_ARC=1 时为 true：插入保守字符串 ARC（retain/release）。默认关，
     /// 关时生成的 IR 与无此功能时完全一致。见 所有权.rs。
-    弧: bool,
+    arc_val: bool,
     /// 当前 `尝试` 嵌套深度（Round E4）：进 try 体 +1，出体/进 catch -1。
     /// `返回` 语句在 ret 前按当前深度补 qi_exc_pop × N，防 longjmp 到已失效帧。
     /// 每个函数体/方法体/闭包体/入口独立清零（帧栈按函数平衡）。
-    try深度: u32,
+    try_depth: u32,
     /// 当前正在生成的函数体是否含 `尝试`：有则在函数体生成后把局部 alloca 访问标 volatile，
     /// 避免 LLVM mem2reg 跨 setjmp 提升局部导致 catch 块读回旧值。
-    本函数用过尝试: bool,
+    fn_used_try: bool,
     /// `询问<T>` 脱糖时给临时变量起唯一名字的计数器（防同函数内多次调用/循环里名字打架）。
-    询问计数: u32,
+    ask_count: u32,
     /// 循环栈：(继续目标块, 跳出目标块)。当/对于 进循环体前压栈、出体后弹栈；
     /// `跳出;`/`继续;` 向栈顶目标生成 br。函数体/方法体/闭包体各自独立生成且
     /// 压弹严格配对，跨函数不会串（闭包体在所有函数之后统一合成，彼时栈已空）。
-    循环栈: Vec<(
+    loop_stack: Vec<(
         inkwell::basic_block::BasicBlock<'ctx>,
         inkwell::basic_block::BasicBlock<'ctx>,
     )>,
     /// QI_PROF=1 时为 true：在每个用户函数入口/出口注入 qi_prof_enter/exit 计时。
     /// 默认关，关时不声明任何 qi_prof_ 原型、不注入任何调用，IR 逐字节不变。见 剖析.rs。
-    剖析: bool,
+    profiler: bool,
     /// 当前正在生成的函数的显示名（immortal 全局常量指针），供各出口 exit 复用。
-    剖析名: Option<PointerValue<'ctx>>,
+    prof_name: Option<PointerValue<'ctx>>,
     /// 当前函数 entry 块里存进入时刻（i64 纳秒）的 alloca 槽。
-    剖析槽: Option<PointerValue<'ctx>>,
+    prof_slot: Option<PointerValue<'ctx>>,
     /// 反向 FFI：本次编译登记的所有 `导出 函数`（C ABI 包装 + 头文件生成用）。
-    导出表: Vec<export::ExportRecord>,
+    export_table: Vec<export::ExportRecord>,
     /// 当前闭包体内的「弱捕获局部名」集合（`闭包 [弱 x]`）。这些局部走 unowned
     /// 语义：合成时不 retain、出口 弧释放局部 跳过。合成每个闭包体前后 take/restore。
-    弱局部: std::collections::HashSet<String>,
+    weak_locals: std::collections::HashSet<String>,
     /// 块作用域遮蔽栈：每进一个块（生成块 / 对于 循环变量）压一帧；帧内记录
     /// 本块 变量声明 覆盖掉的 变量表 旧项（None = 此前无同名变量）。退块时逆序
     /// 恢复 —— 内层同名变量不再泄漏到外层（修「嵌套块遮蔽覆盖外层值」bug）。
-    作用域遮蔽栈: Vec<Vec<(String, Option<(PointerValue<'ctx>, QiType)>)>>,
+    scope_shadow_stack: Vec<Vec<(String, Option<(PointerValue<'ctx>, QiType)>)>>,
     /// 被作用域恢复移出 变量表 的内层 RC 槽（名字, 槽, 类型）。这些槽仍是
     /// entry 块 alloca + null 初始化，函数出口（弧释放局部）/ 协程 cleanup
     /// 必须继续释放它们 —— 否则内层遮蔽的字符串/结构体/数组泄漏。
-    弧隐藏引用计数槽: Vec<(String, PointerValue<'ctx>, QiType)>,
+    arc_hidden_rc_slots: Vec<(String, PointerValue<'ctx>, QiType)>,
     /// 默认 true：把「返回 未来<T> 且含 等待」的用户函数编译成 LLVM
     /// coroutine（llvm.coro.* stackless 状态机）。QI_CORO=0 退回 eager future（逐字节不变）。
     /// 见 协程.rs。
-    协程: bool,
+    coro: bool,
     /// 协程函数的 mangled 符号名集合（QI_CORO 下调用点据此把返回的 handle 包成
     /// coro future）。声明阶段扫描全部函数体填充；QI_CORO 关时恒空。
-    协程函数集: std::collections::HashSet<String>,
+    coro_fns: std::collections::HashSet<String>,
     /// 当前正在生成的 coroutine 上下文（frame handle / promise / 公共块）。
     /// 仅在协程体生成期间为 Some：`等待 让出/睡眠` 与 `返回` 据此发挂起点 / 存返回值。
-    协程当前: Option<coroutine::CoroContext<'ctx>>,
+    coro_curr: Option<coroutine::CoroContext<'ctx>>,
     /// 存着字符值的局部槽（字符在类型格里就是 整数，只有显示时要区分，见 char_display.rs）。
     char_slots: std::collections::HashSet<PointerValue<'ctx>>,
     /// 声明返回 字符 的函数名 / 返回别的类型的函数名（同名两边都有 → 不当字符）。
@@ -249,63 +249,63 @@ struct CodegenBackend<'ctx> {
 }
 
 impl<'ctx> CodegenBackend<'ctx> {
-    fn new(ctx: &'ctx Context, 调试开: bool) -> Self {
+    fn new(ctx: &'ctx Context, debug_enabled: bool) -> Self {
         let module = ctx.create_module("qi_program");
         let builder = ctx.create_builder();
         Self {
             ctx,
-            调试: None,
-            调试开,
+            debug: None,
+            debug_enabled,
             module,
             builder,
-            目标数据: None,
-            符号: SymbolTable::new(),
-            变量表: HashMap::new(),
-            当前返回类型: QiType::空,
-            结构体llvm: Vec::new(),
-            注册表: ModuleRegistry::new(),
-            导入别名: HashMap::new(),
-            包别名: HashMap::new(),
-            全局变量表: HashMap::new(),
-            已初始化全局: std::collections::HashSet::new(),
+            target_data: None,
+            symbol: SymbolTable::new(),
+            var_table: HashMap::new(),
+            current_ret_type: QiType::Void,
+            struct_llvm: Vec::new(),
+            registry_map: ModuleRegistry::new(),
+            import_alias: HashMap::new(),
+            pkg_alias: HashMap::new(),
+            global_vars: HashMap::new(),
+            initialized_globals: std::collections::HashSet::new(),
             pending_closures: Vec::new(),
-            闭包计数: 0,
+            closure_count: 0,
             pending_generics: Vec::new(),
-            待合成询问: Vec::new(),
-            已合成询问: std::collections::HashSet::new(),
-            已实例化泛型函数: std::collections::HashSet::new(),
-            在入口中: false,
-            当前包: None,
-            当前文件: None,
-            私有占位: std::collections::HashMap::new(),
-            限定包: None,
-            字符串字面量缓存: HashMap::new(),
+            pending_asks: Vec::new(),
+            synthesized_asks: std::collections::HashSet::new(),
+            instantiated_generic_fns: std::collections::HashSet::new(),
+            in_entry: false,
+            current_pkg: None,
+            current_file: None,
+            private_placeholder: std::collections::HashMap::new(),
+            qual_pkg: None,
+            str_lit_cache: HashMap::new(),
             // ARC 默认开(字符串+结构体+数组+闭包 RC 回收);QI_ARC=0 退回纯泄漏模式(调试用)
-            弧: std::env::var("QI_ARC")
+            arc_val: std::env::var("QI_ARC")
                 .map(|v| !(v == "0" || v.eq_ignore_ascii_case("false")))
                 .unwrap_or(true),
-            try深度: 0,
-            本函数用过尝试: false,
-            询问计数: 0,
-            循环栈: Vec::new(),
+            try_depth: 0,
+            fn_used_try: false,
+            ask_count: 0,
+            loop_stack: Vec::new(),
             // 剖析默认关（QI_PROF 未设或为 0/false）：零注入、IR 与无此功能一致。
-            剖析: std::env::var("QI_PROF")
+            profiler: std::env::var("QI_PROF")
                 .map(|v| !(v == "0" || v.eq_ignore_ascii_case("false")))
                 .unwrap_or(false),
-            剖析名: None,
-            剖析槽: None,
-            导出表: Vec::new(),
-            弱局部: std::collections::HashSet::new(),
-            作用域遮蔽栈: Vec::new(),
-            弧隐藏引用计数槽: Vec::new(),
+            prof_name: None,
+            prof_slot: None,
+            export_table: Vec::new(),
+            weak_locals: std::collections::HashSet::new(),
+            scope_shadow_stack: Vec::new(),
+            arc_hidden_rc_slots: Vec::new(),
             // 协程默认开(R1-R6 绿:llvm.coro 状态机/多核 M:N/直接交接/park-wake/ARC 跨挂起/
             // 死锁检测)。门控是函数级:仅「返回 未来<T> 且含 等待」的函数变协程状态机,普通程序
             // 零影响。QI_CORO=0 退回 eager future(调试用)。
-            协程: std::env::var("QI_CORO")
+            coro: std::env::var("QI_CORO")
                 .map(|v| !(v == "0" || v.eq_ignore_ascii_case("false")))
                 .unwrap_or(true),
-            协程函数集: std::collections::HashSet::new(),
-            协程当前: None,
+            coro_fns: std::collections::HashSet::new(),
+            coro_curr: None,
             char_slots: std::collections::HashSet::new(),
             char_returning_fns: std::collections::HashSet::new(),
             non_char_returning_fns: std::collections::HashSet::new(),
@@ -363,18 +363,18 @@ impl<'ctx> CodegenBackend<'ctx> {
 
     /// QI_CORO 门控：是否启用真协程变换。
     pub(super) fn coro_enabled(&self) -> bool {
-        self.协程
+        self.coro
     }
 
     /// 设置当前包（同步到符号表，供签名解析）。
     pub(super) fn set_current_pkg(&mut self, pkg: Option<String>) {
-        self.符号.当前包 = pkg.clone();
-        self.当前包 = pkg;
+        self.symbol.current_pkg = pkg.clone();
+        self.current_pkg = pkg;
     }
 
     /// 设置当前文件。私有函数按文件消歧要它。
-    fn set_current_file(&mut self, 文件: Option<String>) {
-        self.当前文件 = 文件;
+    fn set_current_file(&mut self, file: Option<String>) {
+        self.current_file = file;
     }
 
     /// **每一趟 per-program 遍历都用这个**，不要单独调 设当前包。
@@ -397,12 +397,12 @@ impl<'ctx> CodegenBackend<'ctx> {
     /// 这里给**第二个及以后**占用同一 (包,名,元数) 的私有函数加文件前缀。
     /// 第一个保持原样 —— 这样同包别的文件对它的调用（Qi 允许私有跨文件调用）
     /// 一个字都不用改，纯增量。
-    pub(super) fn private_symbol_name(&self, 名: &str, 元数: usize) -> String {
-        let 文件 = self.当前文件.as_deref().unwrap_or("");
+    pub(super) fn private_symbol_name(&self, nm: &str, arity: usize) -> String {
+        let file = self.current_file.as_deref().unwrap_or("");
         pkg_symbol_name(
-            self.当前包.as_deref(),
-            &format!("{}@{}", file_short_name(文件), 名),
-            元数,
+            self.current_pkg.as_deref(),
+            &format!("{}@{}", file_short_name(file), nm),
+            arity,
         )
     }
 
@@ -418,15 +418,15 @@ impl<'ctx> CodegenBackend<'ctx> {
         llvmt: inkwell::types::BasicTypeEnum<'ctx>,
         name: &str,
     ) -> Result<PointerValue<'ctx>, String> {
-        let 当前 = self
+        let curr = self
             .builder
             .get_insert_block()
             .ok_or_else(|| "builder 无插入点".to_string())?;
-        let entry = 当前
+        let entry = curr
             .get_parent()
             .and_then(|f| f.get_first_basic_block())
             .ok_or_else(|| "函数缺 entry 块".to_string())?;
-        if entry == 当前 {
+        if entry == curr {
             // 已在 entry（函数序言 / 无控制流的直线代码）：就地 alloca
             return self
                 .builder
@@ -441,7 +441,7 @@ impl<'ctx> CodegenBackend<'ctx> {
             .builder
             .build_alloca(llvmt, name)
             .map_err(|e| e.to_string())?;
-        self.builder.position_at_end(当前);
+        self.builder.position_at_end(curr);
         Ok(p)
     }
 
@@ -453,32 +453,33 @@ impl<'ctx> CodegenBackend<'ctx> {
         let ptrt = self.ctx.ptr_type(AddressSpace::default());
 
         // 打印族
-        let 收指针 = i32t.fn_type(&[ptrt.into()], false);
-        self.module.add_function("qi_runtime_println", 收指针, None);
-        self.module.add_function("qi_runtime_print", 收指针, None);
+        let recv_ptr = i32t.fn_type(&[ptrt.into()], false);
+        self.module
+            .add_function("qi_runtime_println", recv_ptr, None);
+        self.module.add_function("qi_runtime_print", recv_ptr, None);
 
-        let 收i64 = i32t.fn_type(&[i64t.into()], false);
+        let recv_i64 = i32t.fn_type(&[i64t.into()], false);
         self.module
-            .add_function("qi_runtime_println_int", 收i64, None);
+            .add_function("qi_runtime_println_int", recv_i64, None);
         self.module
-            .add_function("qi_runtime_print_int", 收i64, None);
+            .add_function("qi_runtime_print_int", recv_i64, None);
 
-        let 收f64 = i32t.fn_type(&[f64t.into()], false);
+        let recv_f64 = i32t.fn_type(&[f64t.into()], false);
         self.module
-            .add_function("qi_runtime_println_float", 收f64, None);
+            .add_function("qi_runtime_println_float", recv_f64, None);
         self.module
-            .add_function("qi_runtime_print_float", 收f64, None);
+            .add_function("qi_runtime_print_float", recv_f64, None);
 
-        let 收i32 = i32t.fn_type(&[i32t.into()], false);
+        let recv_i32 = i32t.fn_type(&[i32t.into()], false);
         self.module
-            .add_function("qi_runtime_println_bool", 收i32, None);
+            .add_function("qi_runtime_println_bool", recv_i32, None);
         self.module
-            .add_function("qi_runtime_print_bool", 收i32, None);
+            .add_function("qi_runtime_print_bool", recv_i32, None);
 
         // 字符串
-        let 拼接 = ptrt.fn_type(&[ptrt.into(), ptrt.into()], false);
+        let joined = ptrt.fn_type(&[ptrt.into(), ptrt.into()], false);
         self.module
-            .add_function("qi_runtime_string_concat", 拼接, None);
+            .add_function("qi_runtime_string_concat", joined, None);
         // 字符串插值：段数组（[N x {kind, value}]）+ 段数 → 一次分配拼完（format_string.rs）
         self.module.add_function(
             "qi_string_format_parts",
@@ -486,18 +487,18 @@ impl<'ctx> CodegenBackend<'ctx> {
             None,
         );
         // 字符串比较（== / != / </ > 等；返回 <0/0/>0）
-        let 比较 = i32t.fn_type(&[ptrt.into(), ptrt.into()], false);
+        let cmp = i32t.fn_type(&[ptrt.into(), ptrt.into()], false);
         self.module
-            .add_function("qi_runtime_string_compare", 比较, None);
+            .add_function("qi_runtime_string_compare", cmp, None);
         // 释放临时字符串（拼接链中间结果 / int_to_string 临时值）。
         // 仅对 codegen 结构上确定「新建且不逃逸」的临时值发，绝不对字面量/变量发。
-        let 释放串 = self.ctx.void_type().fn_type(&[ptrt.into()], false);
-        self.module.add_function("qi_string_free", 释放串, None);
+        let free_str = self.ctx.void_type().fn_type(&[ptrt.into()], false);
+        self.module.add_function("qi_string_free", free_str, None);
         self.module
-            .add_function("qi_string_free_unique", 释放串, None);
+            .add_function("qi_string_free_unique", free_str, None);
         // 增引用（QI_ARC 插桩用；null/immortal/非 RC 指针皆 no-op）
-        let 保留串 = self.ctx.void_type().fn_type(&[ptrt.into()], false);
-        self.module.add_function("qi_string_retain", 保留串, None);
+        let keep_str = self.ctx.void_type().fn_type(&[ptrt.into()], false);
+        self.module.add_function("qi_string_retain", keep_str, None);
         // C FFI char* 返回：把裸 C 字符串拷贝进 Qi 拥有的堆串（rc=1，带 magic header）。
         // 原 C 内存不碰 —— getenv 静态串安全，C malloc 串所有权仍归 C（用户按 指针 free）。
         self.module.add_function(
@@ -549,14 +550,15 @@ impl<'ctx> CodegenBackend<'ctx> {
         // 零初始化，绕开 memory_manager 的全局 RwLock）。ARC 关时无人调用。
         self.module
             .add_function("qi_obj_alloc", ptrt.fn_type(&[i64t.into()], false), None);
-        let 收指针void = self.ctx.void_type().fn_type(&[ptrt.into()], false);
-        self.module.add_function("qi_obj_retain", 收指针void, None);
+        let recv_ptr_void = self.ctx.void_type().fn_type(&[ptrt.into()], false);
+        self.module
+            .add_function("qi_obj_retain", recv_ptr_void, None);
         self.module
             .add_function("qi_obj_dec", i64t.fn_type(&[ptrt.into()], false), None);
-        self.module.add_function("qi_obj_free", 收指针void, None);
+        self.module.add_function("qi_obj_free", recv_ptr_void, None);
         // 动态派发释放（数组<指针> 元素等编译期类型未知的保守路径）
         self.module
-            .add_function("qi_rc_release_any", 收指针void, None);
+            .add_function("qi_rc_release_any", recv_ptr_void, None);
 
         // 通道（阶段10 退化并发）
         self.module.add_function(
@@ -727,7 +729,7 @@ impl<'ctx> CodegenBackend<'ctx> {
 
         // 剖析器（QI_PROF=1 专用）：仅在开启时声明原型 —— 关时无这三行 declare，
         // 保证未开启时整个模块 IR 与无此功能逐字节一致（真·零开销）。
-        if self.剖析 {
+        if self.profiler {
             self.module
                 .add_function("qi_prof_enter", i64t.fn_type(&[ptrt.into()], false), None);
             self.module.add_function(
@@ -762,11 +764,11 @@ impl<'ctx> CodegenBackend<'ctx> {
 
     /// 生成 入口() → LLVM main。
     fn emit_entry(&mut self, programs: &[Program]) -> Result<(), String> {
-        let 入口 = programs[0]
+        let entry_fn = programs[0]
             .statements
             .iter()
             .find_map(|s| match s {
-                AstNode::函数声明(f) if f.name == "入口" => Some(f.clone()),
+                AstNode::FnDecl(f) if f.name == "入口" => Some(f.clone()),
                 _ => None,
             })
             .ok_or_else(|| "未找到 入口() 函数".to_string())?;
@@ -795,17 +797,17 @@ impl<'ctx> CodegenBackend<'ctx> {
         // 调试信息：main 的 DISubprogram 用 入口 的中文名 + 声明行，backtrace
         // 里显示成「入口」而不是「main」，跟源码对得上。设当前程序 之后调 ——
         // 它要靠 当前文件 定位源码。
-        self.dbg_enter_fn(main_fn, "入口", "main", 入口.span, &[], QiType::空);
-        self.变量表.clear();
-        self.作用域遮蔽栈.clear();
-        self.弧隐藏引用计数槽.clear();
+        self.dbg_enter_fn(main_fn, "入口", "main", entry_fn.span, &[], QiType::Void);
+        self.var_table.clear();
+        self.scope_shadow_stack.clear();
+        self.arc_hidden_rc_slots.clear();
         self.defer_stack.clear();
         self.in_defer = false;
-        self.符号.enter_scope();
-        self.当前返回类型 = QiType::空;
-        self.try深度 = 0; // E4
-        self.本函数用过尝试 = false;
-        self.在入口中 = true; // main 返回 i32：bare `返回` 要 ret i32 0
+        self.symbol.enter_scope();
+        self.current_ret_type = QiType::Void;
+        self.try_depth = 0; // E4
+        self.fn_used_try = false;
+        self.in_entry = true; // main 返回 i32：bare `返回` 要 ret i32 0
 
         // 剖析：main（入口）序言计时。atexit 报告在进程退出、main 返回之后打印。
         self.prof_enter("入口")?;
@@ -816,22 +818,22 @@ impl<'ctx> CodegenBackend<'ctx> {
 
         // QI_CORO：有协程函数时，main 序言注册 coro intrinsic 包装（executor 回调用）。
         // 早于任何 启动协程 / 等待 —— resume/done/destroy/promise 就位。关时不触发。
-        if self.coro_enabled() && !self.协程函数集.is_empty() {
+        if self.coro_enabled() && !self.coro_fns.is_empty() {
             self.register_coro_ops()?;
         }
 
         // 全局变量初始化（所有模块的带初值全局，在 body 之前 store）
         self.emit_global_inits(programs)?;
 
-        for stmt in &入口.body {
+        for stmt in &entry_fn.body {
             self.emit_stmt(stmt, main_fn)?;
             if self.cur_block_terminated() {
                 break;
             }
         }
 
-        self.在入口中 = false;
-        self.符号.exit_scope();
+        self.in_entry = false;
+        self.symbol.exit_scope();
 
         if !self.cur_block_terminated() {
             self.emit_defers(main_fn)?;
@@ -843,7 +845,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                 .build_return(Some(&i32t.const_int(0, false)))
                 .map_err(|e| e.to_string())?;
         }
-        if self.本函数用过尝试 {
+        if self.fn_used_try {
             self.protect_setjmp_locals(main_fn);
         }
         // 位置是粘性的：不清会漏进后面合成的闭包体 / 释放函数（它们没有
@@ -867,19 +869,19 @@ pub struct CExportInfo {
 }
 
 /// Qi 类型 → C 头文件类型字面量。`是返回` 区分字符串的 const 限定（入参只读 / 返回值 C 拥有）。
-fn qi_type_to_c(t: QiType, 是返回: bool) -> &'static str {
+fn qi_type_to_c(t: QiType, is_return: bool) -> &'static str {
     match t {
-        QiType::整数 | QiType::布尔 => "int64_t",
-        QiType::浮点数 => "double",
-        QiType::字符串 => {
-            if 是返回 {
+        QiType::Int | QiType::Bool => "int64_t",
+        QiType::Float => "double",
+        QiType::String => {
+            if is_return {
                 "char*"
             } else {
                 "const char*"
             }
         }
-        QiType::指针 => "void*",
-        QiType::空 => "void",
+        QiType::Pointer => "void*",
+        QiType::Void => "void",
         _ => "int64_t",
     }
 }
@@ -919,8 +921,8 @@ fn create_target_machine(
     arch: Option<&str>,
     opt: crate::config::OptimizationLevel,
 ) -> Result<(inkwell::targets::TargetTriple, TargetMachine), String> {
-    let 宿主即目标 = is_host_target(target, arch);
-    let triple = if 宿主即目标 {
+    let host_is_target = is_host_target(target, arch);
+    let triple = if host_is_target {
         Target::initialize_native(&InitializationConfig::default())
             .map_err(|e| format!("初始化目标失败: {}", e))?;
         TargetMachine::get_default_triple()
@@ -942,7 +944,7 @@ fn create_target_machine(
     let (cpu, features) = if let Ok(explicit) = std::env::var("QI_CPU") {
         let feat = std::env::var("QI_CPU_FEATURES").unwrap_or_default();
         (explicit, feat)
-    } else if 宿主即目标 && std::env::var_os("QI_CPU_GENERIC").is_none() {
+    } else if host_is_target && std::env::var_os("QI_CPU_GENERIC").is_none() {
         (
             TargetMachine::get_host_cpu_name()
                 .to_string_lossy()
@@ -1004,10 +1006,10 @@ pub fn compile_to_object_multi(
     target: CompilationTarget,
     arch: Option<&str>,
     opt: crate::config::OptimizationLevel,
-    库模式: bool,
-    带调试: bool,
+    lib_mode: bool,
+    with_debug: bool,
 ) -> Result<Vec<CExportInfo>, String> {
-    compile_to_objects(programs, out, target, arch, opt, 库模式, 带调试).map(|(e, _)| e)
+    compile_to_objects(programs, out, target, arch, opt, lib_mode, with_debug).map(|(e, _)| e)
 }
 
 /// 同 compile_to_object_multi，另外返回写出的**全部**目标文件：串行时就是 `out`
@@ -1019,15 +1021,15 @@ pub fn compile_to_objects(
     target: CompilationTarget,
     arch: Option<&str>,
     opt: crate::config::OptimizationLevel,
-    库模式: bool,
-    带调试: bool,
+    lib_mode: bool,
+    with_debug: bool,
 ) -> Result<(Vec<CExportInfo>, Vec<std::path::PathBuf>), String> {
     if programs.is_empty() {
         return Err("没有可编译的模块".to_string());
     }
     let t = std::time::Instant::now();
     let ctx = Context::create();
-    let mut 后端值 = CodegenBackend::new(&ctx, 带调试);
+    let mut backend_val = CodegenBackend::new(&ctx, with_debug);
 
     // 目标机/数据布局要在**任何 codegen 之前**定好。原先它排在最后，够用是因为
     // 之前没人在生成期问过「这个结构体的第 k 个字段在第几字节」；复合类型的
@@ -1035,153 +1037,156 @@ pub fn compile_to_objects(
     // TargetData 知道（`{i1, i64}` 的第二个字段在 8 不在 1）。顺带把
     // set_data_layout 提前也更正确：优化前就按目标布局折叠常量。
     let (triple, tm) = create_target_machine(target, arch, opt)?;
-    后端值.module.set_triple(&triple);
-    后端值
+    backend_val.module.set_triple(&triple);
+    backend_val
         .module
         .set_data_layout(&tm.get_target_data().get_data_layout());
-    后端值.目标数据 = Some(tm.get_target_data());
+    backend_val.target_data = Some(tm.get_target_data());
 
     // 编译单元要最先建：模块标志（Debug Info Version）得在任何元数据之前落位。
-    后端值.dbg_init_unit(programs[0].source_path.as_deref());
-    后端值.declare_runtime_fns();
+    backend_val.dbg_init_unit(programs[0].source_path.as_deref());
+    backend_val.declare_runtime_fns();
 
     // 收集所有模块的导入别名（标准库导入）+ destructure 导入映射（跨包同名结构体消歧）
     for p in programs {
-        后端值.collect_import_aliases(p)?;
-        后端值.collect_symbol_imports(p);
+        backend_val.collect_import_aliases(p)?;
+        backend_val.collect_symbol_imports(p);
     }
 
     // 第一趟：结构体三步（名字→字段类型→LLVM 类型）。名字必须先全部登记，
     // 跨模块 / 前向引用的字段类型（如 代理.工具表: 注册表）才能解析成 结构体(idx)。
     // 两步都必须带包上下文 —— 结构体按 (包, 名字) 登记，跨包同名各占独立索引。
     for p in programs {
-        后端值.set_current_program(p);
-        后端值.register_struct_names(p)?;
+        backend_val.set_current_program(p);
+        backend_val.register_struct_names(p)?;
     }
     // 枚举名字紧随结构体名字登记：结构体字段 / 枚举载荷 里跨引用彼此都能解析成型。
     for p in programs {
-        后端值.set_current_program(p);
-        后端值.register_enum_names(p)?;
+        backend_val.set_current_program(p);
+        backend_val.register_enum_names(p)?;
     }
     // 特性两趟：先收全部声明（特性可跨模块引用），再登记实现关系 + 完整性校验。
     // 在函数登记之前 —— 泛型约束 `<T: 特性>` / 特性作参数类型 都要查特性注册表。
     for p in programs {
-        后端值.set_current_program(p);
-        后端值.register_traits(p)?;
+        backend_val.set_current_program(p);
+        backend_val.register_traits(p)?;
     }
     for p in programs {
-        后端值.set_current_program(p);
-        后端值.register_trait_impls(p)?;
+        backend_val.set_current_program(p);
+        backend_val.register_trait_impls(p)?;
     }
     for p in programs {
-        后端值.set_current_program(p);
-        后端值.resolve_struct_fields(p)?;
+        backend_val.set_current_program(p);
+        backend_val.resolve_struct_fields(p)?;
     }
     for p in programs {
-        后端值.set_current_program(p);
-        后端值.resolve_enum_variants(p)?;
+        backend_val.set_current_program(p);
+        backend_val.resolve_enum_variants(p)?;
     }
     // 装箱标志回填后归一化：结构体字段/枚举载荷里残留的裸 枚举(i)（i 装箱）
     // → 装箱枚举(i)。否则该字段是 i64 槽 + 非 RC → 释放函数跳过 → 泄漏。
-    后端值.符号.normalize_boxed_enum();
-    后端值.build_struct_llvm_types()?;
+    backend_val.symbol.normalize_boxed_enum();
+    backend_val.build_struct_llvm_types()?;
 
     // ARC 循环引用静态检测（类型全部登记后、codegen 主体前跑一趟）。
     // 纯引用计数无环收集器：强引用环 = 永久内存泄漏。默认打警告不阻断；
     // QI_LINT=0 关闭；QI_LINT=strict 升为编译错误（供 CI 卡关）。
-    ownership::cycle::detect_ref_cycles(&后端值.符号)?;
+    ownership::cycle::detect_ref_cycles(&backend_val.symbol)?;
 
     // 闭包自引用环（`OBJ.字段 = 闭包 { …OBJ… }`）—— 精确赋值点分析。未用 `弱`
     // 打破的强环是确定性内存泄漏且修复方式唯一，直接**编译错误**焊死（不受
     // QI_LINT 门控）；已写 `闭包 [弱 OBJ] {…}` 的环已断，放行。
     {
-        let 强环 = closure::cycle::collect_closure_cycles(programs);
-        let 强环: Vec<_> = 强环.into_iter().filter(|f| !f.已弱).collect();
-        if let Some(f) = 强环.first() {
-            let mut 报告 = String::from(
+        let strong_cycles = closure::cycle::collect_closure_cycles(programs);
+        let strong_cycles: Vec<_> = strong_cycles
+            .into_iter()
+            .filter(|f| !f.already_weak)
+            .collect();
+        if let Some(f) = strong_cycles.first() {
+            let mut report = String::from(
                 "[闭包环] 错误: 检测到闭包自引用环（引用环 → 内存泄漏，纯 ARC 无环收集器）:\n",
             );
-            for f in &强环 {
-                报告.push_str(&format!(
+            for f in &strong_cycles {
+                report.push_str(&format!(
                     "  在 {} 中: {}.{} = 闭包 {{ …引用 {}… }} —— 字段强持有闭包，闭包又强捕获 {}，双方计数永不归零。\n",
-                    f.位置, f.对象, f.字段, f.对象, f.对象
+                    f.pos, f.obj, f.field, f.obj, f.obj
                 ));
             }
-            报告.push_str(&format!(
+            report.push_str(&format!(
                 "  修复: 用弱捕获打破环 —— 把闭包写成 `闭包 [弱 {}] (…) {{ … }}`。\n         弱捕获不增引用计数（unowned 语义）：持有者释放时闭包随之释放，环断开。",
-                f.对象
+                f.obj
             ));
-            return Err(报告);
+            return Err(report);
         }
     }
 
     // QI_ARC=1：为所有结构体类型 + 两类数组 emit 释放函数（先声明后定义，
     // 递归类型可用；函数体生成前就位，插桩点直接引用）。关闭时不产生任何 IR。
-    后端值.arc_emit_release_fns()?;
+    backend_val.arc_emit_release_fns()?;
     // 装箱枚举的按-tag 级联释放函数（qi.release.e<idx>）
-    后端值.arc_emit_enum_release_fns()?;
+    backend_val.arc_emit_enum_release_fns()?;
 
     // 第一趟半：登记所有模块顶层全局变量 / 常量（函数体会引用，须在函数体前）。
     // 带包上下文：全局的结构体类型注解按声明包解析。
     for p in programs {
-        后端值.set_current_program(p);
-        后端值.register_globals(p)?;
+        backend_val.set_current_program(p);
+        backend_val.register_globals(p)?;
     }
 
     // 第二趟：登记所有模块的函数 / 方法签名 + LLVM 原型（按包消歧）
     for p in programs {
-        后端值.set_current_program(p);
-        后端值.register_fns(p)?;
-        后端值.register_methods(p)?;
+        backend_val.set_current_program(p);
+        backend_val.register_fns(p)?;
+        backend_val.register_methods(p)?;
     }
 
     // 函数名遮蔽校验：本地函数不得与 destructure 导入的同名函数冲突（Qi 不按签名解析）。
     // 在 登记函数 之后 —— 依赖 函数按包 判定导入项是否为函数。
     for p in programs {
-        后端值.check_import_shadowing(p)?;
+        backend_val.check_import_shadowing(p)?;
         // 导入的名字必须真实存在（拼错 / 依赖是旧版还没这个 API → 编译期拦下，
         // 而不是编过之后运行时静默失灵）
-        后端值.check_imports_exist(p)?;
+        backend_val.check_imports_exist(p)?;
     }
 
     // QI_CORO：收集协程函数（返回 未来<T> 且含 等待）的 mangled 名 —— 在生成任何
     // 函数体 / 调用点之前就位（调用点据此把返回 handle 包成 coro future）。关时恒空。
-    后端值.collect_coro_fns(programs);
+    backend_val.collect_coro_fns(programs);
 
     // 外部 C 函数声明（`外部 "库" { ... }`）：建 C 名原型 + 存签名。
     // 在用户函数登记之后 —— 撞名（外部与用户函数同名）在此报错。
     for p in programs {
-        后端值.set_current_program(p);
-        后端值.register_externs(p)?;
+        backend_val.set_current_program(p);
+        backend_val.register_externs(p)?;
     }
 
     // 反向 FFI：登记所有 `导出 函数`（建内部 Qi 原型 + 记录导出元数据）。
     // 在用户函数登记之后 —— 内部原型与普通用户函数共用同一命名空间。
     for p in programs {
-        后端值.set_current_program(p);
-        后端值.register_exports(p)?;
+        backend_val.set_current_program(p);
+        backend_val.register_exports(p)?;
     }
 
     // 第三趟：生成所有模块的用户函数体（跳过重复的 入口，只 entry 的算数；
     // 泛型函数模板不直接生成 —— 按调用点单态实例化，体在末尾统一合成）
     for p in programs {
-        后端值.set_current_program(p);
+        backend_val.set_current_program(p);
         for stmt in &p.statements {
             match stmt {
-                AstNode::函数声明(f) => {
+                AstNode::FnDecl(f) => {
                     if f.name == "入口"
                         || !f.type_params.is_empty()
                         // 特性作参数类型 → 登记时已隐式泛型化（AST 上 type_params 仍空）
-                        || 后端值.符号.generic_fn_templates.contains_key(&f.name)
+                        || backend_val.symbol.generic_fn_templates.contains_key(&f.name)
                     {
                         continue; // 入口只在最后为 entry 生成 main
                     }
-                    后端值.emit_fn_body(f)?;
+                    backend_val.emit_fn_body(f)?;
                 }
                 // 导出函数的内部 Qi 函数体（包装稍后统一转发到它）
-                AstNode::导出函数(ef) => {
-                    if let AstNode::函数声明(f) = ef.decl.as_ref() {
-                        后端值.emit_fn_body(f)?;
+                AstNode::ExportFn(ef) => {
+                    if let AstNode::FnDecl(f) = ef.decl.as_ref() {
+                        backend_val.emit_fn_body(f)?;
                     }
                 }
                 _ => {}
@@ -1191,26 +1196,26 @@ pub fn compile_to_objects(
 
     // 第四趟：生成所有模块的方法体
     for p in programs {
-        后端值.set_current_program(p);
-        后端值.emit_all_method_bodies(p)?;
+        backend_val.set_current_program(p);
+        backend_val.emit_all_method_bodies(p)?;
     }
 
     // 入口 → main（entry=programs[0]；全局初始化用所有 programs）。
     // 库模式无 main、不要求 入口()；改由导出包装 + global_ctors 承接。
-    if !库模式 {
-        后端值.emit_entry(programs)?;
+    if !lib_mode {
+        backend_val.emit_entry(programs)?;
     }
 
     // 合成所有待处理闭包函数（函数体/方法体/入口里遇到的匿名闭包）+
     // 泛型函数实例体。两者互相可能再产生对方（闭包里调泛型函数 / 泛型体里有
     // 闭包），交替循环到双双清空。
     loop {
-        后端值.synth_pending_closures()?;
-        后端值.synth_pending_generics()?;
-        后端值.synth_pending_asks()?;
-        if 后端值.pending_closures.is_empty()
-            && 后端值.pending_generics.is_empty()
-            && 后端值.待合成询问.is_empty()
+        backend_val.synth_pending_closures()?;
+        backend_val.synth_pending_generics()?;
+        backend_val.synth_pending_asks()?;
+        if backend_val.pending_closures.is_empty()
+            && backend_val.pending_generics.is_empty()
+            && backend_val.pending_asks.is_empty()
         {
             break;
         }
@@ -1219,20 +1224,20 @@ pub fn compile_to_objects(
     // 参数化枚举（选项/结果/用户泛型枚举）是在函数体/签名解析时按需单态实例化的，
     // 晚于第一次枚举释放函数生成。此处再跑一次（幂等）为所有新实例定义
     // qi.release.e<idx>，否则实例的释放函数只有原型、无函数体 → 链接期未定义符号。
-    后端值.arc_emit_enum_release_fns()?;
+    backend_val.arc_emit_enum_release_fns()?;
     // 泛型结构体实例同理：补 qi.release.s<idx> / qi.release.arr.s<idx> 的定义
     //（幂等；内部先 确保结构体llvm齐全）。
-    后端值.arc_emit_release_fns()?;
+    backend_val.arc_emit_release_fns()?;
 
     // 反向 FFI：库模式下为所有导出函数生成 C ABI 包装 + 运行时构造器。
     // 放在所有 Qi 函数体 / 闭包 / 泛型实例之后 —— 转发目标全部就位。
-    if 库模式 {
-        后端值.emit_export_wrappers()?;
+    if lib_mode {
+        backend_val.emit_export_wrappers()?;
     }
 
     // 调试元数据落实必须在 verify 之前：verifier 看半成品会报「invalid
     // debug info」，而那时元数据还只是占位节点，报错信息完全指不到真问题。
-    后端值.dbg_finalize();
+    backend_val.dbg_finalize();
 
     // 调试：QI_EMIT_LL=路径 时把类型化 IR 落盘（人工检查字面量 header / ARC 插入等）。
     //
@@ -1240,11 +1245,11 @@ pub fn compile_to_objects(
     // 再落盘，一失败就直接 return 了，QI_EMIT_LL 一个字都不写 —— 于是「校验失败」
     // 这类问题偏偏是唯一拿不到现场的。verify 通过时行为不变。
     if let Ok(p) = std::env::var("QI_EMIT_LL") {
-        let _ = 后端值.module.print_to_file(Path::new(&p));
+        let _ = backend_val.module.print_to_file(Path::new(&p));
     }
 
     let t = crate::phase_timer::mark("生成IR", t);
-    后端值
+    backend_val
         .module
         .verify()
         .map_err(|e| format!("LLVM 模块校验失败: {}", e.to_string()))?;
@@ -1254,8 +1259,8 @@ pub fn compile_to_objects(
     // 放在优化管线**之前** —— 死函数不必先被优化一遍再删。
     // wasm 不裁：入口叫 __main_argc_argv，产物还要交给 wasm-ld 和宿主，对外
     // 可见的符号不止一个。
-    if !库模式 && target != CompilationTarget::Wasm {
-        emit::prune_unreachable(&后端值.module, &tm)?;
+    if !lib_mode && target != CompilationTarget::Wasm {
+        emit::prune_unreachable(&backend_val.module, &tm)?;
     }
     let t = crate::phase_timer::mark("裁剪死代码", t);
 
@@ -1270,7 +1275,7 @@ pub fn compile_to_objects(
     // - default<O1/O2/O3> 已含 coro pass（对无协程模块 no-op）→ 保持不变。
     // - -O0（pass_pipeline=None）下须显式补 coro-only 管线，否则 llvm.coro.* 不 lower。
     // QI_CORO 关时此块不触发 → 默认路径逐字节不变。
-    let pass_pipeline = if 后端值.coro_enabled() && pass_pipeline.is_none() {
+    let pass_pipeline = if backend_val.coro_enabled() && pass_pipeline.is_none() {
         Some("coro-early,cgscc(coro-split),coro-cleanup".to_string())
     } else {
         pass_pipeline
@@ -1278,30 +1283,30 @@ pub fn compile_to_objects(
     // 模块级优化管线（新 PassManager）。setjmp 已带 returns_twice、
     // retain/release 是不透明外部调用，O3 下语义安全。
     if let Some(pipeline) = &pass_pipeline {
-        后端值
+        backend_val
             .module
             .run_passes(pipeline, &tm, inkwell::passes::PassBuilderOptions::create())
             .map_err(|e| format!("优化管线失败({}): {}", pipeline, e))?;
     }
     let t = crate::phase_timer::mark("优化", t);
     if let Ok(p) = std::env::var("QI_EMIT_LL_POST") {
-        let _ = 后端值.module.print_to_file(Path::new(&p));
+        let _ = backend_val.module.print_to_file(Path::new(&p));
     }
     // 大模块按函数切片、多线程生成机器码（见 parallel_emit.rs）；不适合切就串行。
     // 上一次并行编译可能在 .o 旁边留下分片文件，先清掉，免得跟这次的混在一起。
     parallel_emit::remove_stale_parts(out);
-    let 并行 = if 库模式 {
+    let parallel = if lib_mode {
         Ok(None)
     } else {
         parallel_emit::try_emit_parallel(
-            &后端值.module,
+            &backend_val.module,
             &tm,
             llvm_opt_level(opt),
             is_host_target(target, arch),
             out,
         )
     };
-    let 目标文件 = match 并行 {
+    let obj_file = match parallel {
         Ok(Some(paths)) => paths,
         Ok(None) => Vec::new(),
         Err(e) => {
@@ -1312,32 +1317,32 @@ pub fn compile_to_objects(
             Vec::new()
         }
     };
-    let 目标文件 = if 目标文件.is_empty() {
-        tm.write_to_file(&后端值.module, FileType::Object, out)
+    let obj_file = if obj_file.is_empty() {
+        tm.write_to_file(&backend_val.module, FileType::Object, out)
             .map_err(|e| e.to_string())?;
         vec![out.to_path_buf()]
     } else {
-        目标文件
+        obj_file
     };
     crate::phase_timer::mark("机器码", t);
 
     // 导出头文件信息（供 lib.rs 生成 .h）。
-    let exports: Vec<CExportInfo> = 后端值
-        .导出表
+    let exports: Vec<CExportInfo> = backend_val
+        .export_table
         .iter()
         .map(|r| CExportInfo {
-            c_name: r.c符号.clone(),
-            qi_name: r.原名.clone(),
+            c_name: r.c_sym.clone(),
+            qi_name: r.orig_name.clone(),
             params: r
-                .参数
+                .params
                 .iter()
-                .zip(r.参数名.iter())
+                .zip(r.param_name.iter())
                 .map(|(t, n)| (qi_type_to_c(*t, false).to_string(), n.clone()))
                 .collect(),
-            ret: qi_type_to_c(r.返回, true).to_string(),
+            ret: qi_type_to_c(r.ret, true).to_string(),
         })
         .collect();
-    Ok((exports, 目标文件))
+    Ok((exports, obj_file))
 }
 
 /// 链接进来的 LLVM 主版本 >= 22 时，`llvm.coro.end` 返回 void 而不是 i1。

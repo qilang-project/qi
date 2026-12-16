@@ -19,7 +19,7 @@ use crate::parser::ast::{AstNode, BasicType, LiteralValue, TypeNode};
 
 /// 类型注解是不是 `字符`。
 pub(super) fn is_char_annotation(t: Option<&TypeNode>) -> bool {
-    matches!(t, Some(TypeNode::基础类型(BasicType::字符)))
+    matches!(t, Some(TypeNode::BasicType(BasicType::Char)))
 }
 
 impl<'ctx> CodegenBackend<'ctx> {
@@ -40,13 +40,13 @@ impl<'ctx> CodegenBackend<'ctx> {
     /// 这个表达式的值是不是字符（见模块注释的三种来源）。
     pub(super) fn is_char_expr(&self, node: &AstNode) -> bool {
         match node {
-            AstNode::字面量表达式(lit) => matches!(lit.value, LiteralValue::字符(_)),
-            AstNode::标识符表达式(id) => self
-                .变量表
+            AstNode::LiteralExpr(lit) => matches!(lit.value, LiteralValue::Char(_)),
+            AstNode::IdentExpr(id) => self
+                .var_table
                 .get(&id.name)
                 .is_some_and(|(slot, _)| self.char_slots.contains(slot)),
-            AstNode::函数调用表达式(c) => {
-                !self.变量表.contains_key(&c.callee)
+            AstNode::CallExpr(c) => {
+                !self.var_table.contains_key(&c.callee)
                     && self.char_returning_fns.contains(&c.callee)
                     && !self.non_char_returning_fns.contains(&c.callee)
             }

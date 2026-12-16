@@ -167,7 +167,7 @@ impl<'ctx> CodegenBackend<'ctx> {
         // 异常帧时，这次抛出必然跳出本函数，先释放本帧 RC 局部，否则被外层
         // 接住后每次都漏（实测：循环里反复越界取参数数组，数组永远回收不掉）。
         // 消息只由整数拼成，不依赖任何局部，先放后抛安全。
-        if self.arc_enabled() && self.try深度 == 0 && self.协程当前.is_none() {
+        if self.arc_enabled() && self.try_depth == 0 && self.coro_curr.is_none() {
             self.arc_release_locals()?;
         }
         self.builder

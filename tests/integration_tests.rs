@@ -198,7 +198,7 @@ fn test_control_flow_type_checking() {
     let mut type_checker = TypeChecker::new();
 
     // Test that we can call the check method (even if not fully implemented)
-    let result = type_checker.check(&qi_compiler::parser::ast::AstNode::程序(ast));
+    let result = type_checker.check(&qi_compiler::parser::ast::AstNode::Program(ast));
 
     // Currently the type checker returns "未实现的类型检查" for Program nodes
     // This is expected behavior given the current implementation state

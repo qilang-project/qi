@@ -80,7 +80,7 @@ pub struct Cli {
     /// 不生成 DWARF 调试信息（产物更小，但 lldb/gdb 无法按源码断点）
     /// | Omit DWARF debug info (smaller binary, no source-level debugging)
     #[arg(long = "无调试信息", alias = "no-debug-info")]
-    pub 无调试信息: bool,
+    pub no_debug_info: bool,
 
     /// 将警告视为错误 | Treat warnings as errors
     #[arg(long)]
@@ -847,7 +847,7 @@ impl Cli {
 
         eprintln!("DEBUG: Link command: {:?}", link_command);
 
-        let 命令字符串 = format!("{:?}", link_command);
+        let cmd_str = format!("{:?}", link_command);
         let output = link_command.output().map_err(|e| CliError::Io(e))?;
 
         if config.verbose {
@@ -859,7 +859,7 @@ impl Cli {
 
         if !output.status.success() {
             let error = String::from_utf8_lossy(&output.stderr);
-            eprintln!("链接命令: {}", 命令字符串);
+            eprintln!("链接命令: {}", cmd_str);
             return Err(CliError::Compilation(crate::CompilerError::Codegen(
                 format!("链接失败: {}", error),
             )));
@@ -1083,7 +1083,7 @@ impl Cli {
 
         eprintln!("DEBUG: Link command: {:?}", link_command);
 
-        let 命令字符串 = format!("{:?}", link_command);
+        let cmd_str = format!("{:?}", link_command);
         let output = link_command.output().map_err(|e| CliError::Io(e))?;
 
         if config.verbose {
@@ -1095,7 +1095,7 @@ impl Cli {
 
         if !output.status.success() {
             let error = String::from_utf8_lossy(&output.stderr);
-            eprintln!("链接命令: {}", 命令字符串);
+            eprintln!("链接命令: {}", cmd_str);
             return Err(CliError::Compilation(crate::CompilerError::Codegen(
                 format!("链接失败: {}", error),
             )));
@@ -1184,33 +1184,33 @@ impl Cli {
     }
 
     /// 递归收集目录下所有 *_测.qi 测试文件（按路径排序，结果稳定）
-    fn collect_test_files(path: &std::path::Path, 结果: &mut Vec<PathBuf>) {
+    fn collect_test_files(path: &std::path::Path, result: &mut Vec<PathBuf>) {
         if path.is_file() {
-            结果.push(path.to_path_buf());
+            result.push(path.to_path_buf());
             return;
         }
-        let mut 项: Vec<PathBuf> = match std::fs::read_dir(path) {
-            Ok(读) => 读.filter_map(|e| e.ok().map(|e| e.path())).collect(),
+        let mut elem_item: Vec<PathBuf> = match std::fs::read_dir(path) {
+            Ok(read_val) => read_val.filter_map(|e| e.ok().map(|e| e.path())).collect(),
             Err(_) => return,
         };
-        项.sort();
-        for p in 项 {
+        elem_item.sort();
+        for p in elem_item {
             if p.is_dir() {
                 // 跳过包镜像 / 构建产物目录
-                let 名 = p
+                let nm = p
                     .file_name()
                     .map(|s| s.to_string_lossy().to_string())
                     .unwrap_or_default();
-                if 名 == "qi_packages" || 名 == "target" || 名.starts_with('.') {
+                if nm == "qi_packages" || nm == "target" || nm.starts_with('.') {
                     continue;
                 }
-                Self::collect_test_files(&p, 结果);
+                Self::collect_test_files(&p, result);
             } else if p.extension().map(|e| e == "qi").unwrap_or(false)
                 && p.file_stem()
                     .map(|s| s.to_string_lossy().ends_with("_测"))
                     .unwrap_or(false)
             {
-                结果.push(p);
+                result.push(p);
             }
         }
     }
@@ -1229,50 +1229,50 @@ impl Cli {
         clang_arg: Vec<String>,
     ) -> Result<(), CliError> {
         // 生成文件顶部要记「这份东西是怎么来的」，好让人一眼知道怎么重新生成。
-        let mut 命令行 = format!("qi 绑定 {}", header.display());
+        let mut cmdline = format!("qi 绑定 {}", header.display());
         if !library.is_empty() {
-            命令行.push_str(&format!(" --库 {}", library));
+            cmdline.push_str(&format!(" --库 {}", library));
         }
         for p in &prefix {
-            命令行.push_str(&format!(" --前缀 {}", p));
+            cmdline.push_str(&format!(" --前缀 {}", p));
         }
         if all_headers {
-            命令行.push_str(" --全部头文件");
+            cmdline.push_str(" --全部头文件");
         }
         if no_consts {
-            命令行.push_str(" --无常量");
+            cmdline.push_str(" --无常量");
         }
         for d in &include {
-            命令行.push_str(&format!(" -I {}", d.display()));
+            cmdline.push_str(&format!(" -I {}", d.display()));
         }
         for a in &clang_arg {
-            命令行.push_str(&format!(" --clang参数 {}", a));
+            cmdline.push_str(&format!(" --clang参数 {}", a));
         }
         if let Some(o) = &output {
-            命令行.push_str(&format!(" -o {}", o.display()));
+            cmdline.push_str(&format!(" -o {}", o.display()));
         }
 
         let opts = crate::cli::bindgen::BindgenOptions {
-            头文件: header,
-            库: library,
-            前缀: prefix,
-            全部头文件: all_headers,
-            无常量: no_consts,
-            包含目录: include,
-            clang参数: clang_arg,
-            命令行,
+            header: header,
+            library: library,
+            prefix: prefix,
+            all_headers: all_headers,
+            no_consts: no_consts,
+            include_dirs: include,
+            clang_args: clang_arg,
+            cmdline,
         };
-        let 产物 = crate::cli::bindgen::run_bindgen(&opts).map_err(CliError::Package)?;
+        let artifact = crate::cli::bindgen::run_bindgen(&opts).map_err(CliError::Package)?;
 
         match output {
-            Some(路径) => {
-                std::fs::write(&路径, &产物.源码)?;
+            Some(path) => {
+                std::fs::write(&path, &artifact.source)?;
                 println!(
                     "生成绑定: {:?}（函数 {} 个，常量 {} 个，跳过 {} 项）",
-                    路径, 产物.函数数, 产物.常量数, 产物.跳过数
+                    path, artifact.fn_count, artifact.const_count, artifact.skip_count
                 );
             }
-            None => print!("{}", 产物.源码),
+            None => print!("{}", artifact.source),
         }
         Ok(())
     }
@@ -1294,61 +1294,61 @@ impl Cli {
             std::env::set_var("QI_TEST_VERBOSE", "1");
         }
 
-        let mut 文件: Vec<PathBuf> = Vec::new();
-        Self::collect_test_files(&path, &mut 文件);
+        let mut file: Vec<PathBuf> = Vec::new();
+        Self::collect_test_files(&path, &mut file);
 
-        if 文件.is_empty() {
+        if file.is_empty() {
             eprintln!("没有找到测试文件（约定：*_测.qi）于 {:?}", path);
             return Err(CliError::Compilation(crate::CompilerError::Codegen(
                 "no test files".to_string(),
             )));
         }
 
-        let mut 总: usize = 0;
-        let mut 败: usize = 0;
-        for f in &文件 {
-            总 += 1;
-            let 名 = f
+        let mut sum_val: usize = 0;
+        let mut fail_count: usize = 0;
+        for f in &file {
+            sum_val += 1;
+            let nm = f
                 .file_stem()
                 .map(|s| s.to_string_lossy().to_string())
                 .unwrap_or_default();
-            println!("▶ {}", 名);
+            println!("▶ {}", nm);
 
             let compiler = crate::QiCompiler::with_config(config.clone());
-            let 编译 = match compiler.compile(f.clone()) {
+            let compiled = match compiler.compile(f.clone()) {
                 Ok(r) => r,
                 Err(e) => {
                     println!("  ✗ 编译失败: {}", e);
-                    败 += 1;
+                    fail_count += 1;
                     continue;
                 }
             };
 
-            let 跑 = self
-                .run_executable(&编译.executable_path, &[], config.clone())
+            let run_fn = self
+                .run_executable(&compiled.executable_path, &[], config.clone())
                 .await;
 
             // 清理中间产物
-            for obj in &编译.object_paths {
+            for obj in &compiled.object_paths {
                 let _ = std::fs::remove_file(obj);
             }
-            for ir in &编译.ir_paths {
+            for ir in &compiled.ir_paths {
                 let _ = std::fs::remove_file(ir);
             }
-            let _ = std::fs::remove_file(&编译.executable_path);
+            let _ = std::fs::remove_file(&compiled.executable_path);
 
-            match 跑 {
+            match run_fn {
                 Ok(()) => println!("  ✓ 套件通过\n"),
                 Err(_) => {
                     println!("  ✗ 套件失败\n");
-                    败 += 1;
+                    fail_count += 1;
                 }
             }
         }
 
         println!("════════════════════════════");
-        println!("测试套件: {}/{} 通过", 总 - 败, 总);
-        if 败 > 0 {
+        println!("测试套件: {}/{} 通过", sum_val - fail_count, sum_val);
+        if fail_count > 0 {
             std::process::exit(1);
         }
         Ok(())
@@ -1397,10 +1397,10 @@ impl Cli {
         // 档位与 compile 路径（lib.rs collect_programs_带检查）保持一致：
         // 未设/strict = 失败；warn/1 = 只警告；off = 不跑。两条路径必须同档，
         // 否则 `qi check` 过了 `qi run` 却编不过，比不检查还难受。
-        let mut 类型警告数 = 0usize;
-        let 档位 = std::env::var("QI_TYPECHECK").unwrap_or_else(|_| "strict".to_string());
-        if all_passed && 档位 != "off" {
-            let strict = 档位 == "strict";
+        let mut type_warn_count = 0usize;
+        let tier = std::env::var("QI_TYPECHECK").unwrap_or_else(|_| "strict".to_string());
+        if all_passed && tier != "off" {
+            let strict = tier == "strict";
             let compiler = crate::QiCompiler::with_config(config.clone());
             for file in &files {
                 // 导入解析失败等一律静默跳过——check 的语义警告是尽力而为。
@@ -1417,41 +1417,43 @@ impl Cli {
                 //
                 // 按 Program 分组：span 是相对各自文件的字节偏移，所以下面每组
                 // 各读各的源码换算行列。
-                let 错误组 = crate::semantic::analyze_unit_grouped(&programs);
-                let 总数: usize = 错误组.iter().map(|g| g.len()).sum();
-                if 总数 > 0 {
+                let err_groups = crate::semantic::analyze_unit_grouped(&programs);
+                let total: usize = err_groups.iter().map(|g| g.len()).sum();
+                if total > 0 {
                     // 每组一个编译单元，各读各的源码。以前只读主文件、且只给第 0 组
                     // 行列，于是导入模块里的报错既没有真实文件名也没有行号 ——
                     // 报的还是主文件的路径，等于把人往错的地方指。
-                    let 各组源码: Vec<(String, String)> = programs
+                    let group_sources: Vec<(String, String)> = programs
                         .iter()
                         .map(|p| {
-                            let 路径 = p
+                            let path = p
                                 .source_path
                                 .clone()
                                 .unwrap_or_else(|| file.display().to_string());
-                            let 文本 = std::fs::read_to_string(&路径).unwrap_or_default();
-                            (路径, 文本)
+                            let text = std::fs::read_to_string(&path).unwrap_or_default();
+                            (path, text)
                         })
                         .collect();
-                    let 级别 = if strict { "错误" } else { "警告" };
-                    for (组号, 组) in 错误组.iter().enumerate() {
-                        let 位置 = 各组源码.get(组号).map(|(p, s)| (p.as_str(), s.as_str()));
-                        for e in 组 {
+                    let level = if strict { "错误" } else { "警告" };
+                    for (group_id, group) in err_groups.iter().enumerate() {
+                        let pos = group_sources
+                            .get(group_id)
+                            .map(|(p, s)| (p.as_str(), s.as_str()));
+                        for e in group {
                             eprintln!(
                                 "{}",
-                                crate::semantic::diag_render::render_diagnostic_line(级别, e, 位置)
+                                crate::semantic::diag_render::render_diagnostic_line(level, e, pos)
                             );
                         }
                     }
-                    类型警告数 += 总数;
+                    type_warn_count += total;
                 }
             }
-            if strict && 类型警告数 > 0 {
+            if strict && type_warn_count > 0 {
                 return Err(CliError::Compilation(crate::CompilerError::Diagnosed(
                     format!(
                         "共 {} 条错误\n{}",
-                        类型警告数,
+                        type_warn_count,
                         crate::semantic::diag_render::FALSE_POSITIVE_HINT
                     ),
                 )));
@@ -1460,9 +1462,9 @@ impl Cli {
 
         if all_passed {
             if !config.verbose {
-                if 类型警告数 > 0 {
+                if type_warn_count > 0 {
                     // 走到这儿说明档位是 warn/1（strict 已在上面返回失败）
-                    println!("语法检查通过；类型警告 {} 条", 类型警告数);
+                    println!("语法检查通过；类型警告 {} 条", type_warn_count);
                 } else {
                     println!("所有文件语法检查通过");
                 }
@@ -1994,12 +1996,12 @@ impl Cli {
                 .arg("AppKit");
         }
 
-        let 命令字符串 = format!("{:?}", link_command);
+        let cmd_str = format!("{:?}", link_command);
         let output = link_command.output().map_err(|e| CliError::Io(e))?;
 
         if !output.status.success() {
             let error = String::from_utf8_lossy(&output.stderr);
-            eprintln!("链接命令: {}", 命令字符串);
+            eprintln!("链接命令: {}", cmd_str);
             return Err(CliError::Compilation(crate::CompilerError::Codegen(
                 format!("链接失败: {}", error),
             )));
@@ -2161,13 +2163,13 @@ impl Cli {
 /// Unix 上同样会炸（EXDEV），只是 mac/Linux 的 CI 里 /tmp 和仓库恰好同卷，
 /// 一直没撞上 —— codegen 回归的「编译 5 次产物一致」正是编到 /tmp，
 /// 在 Windows 上就成了「第 1 次编译失败」。
-fn move_artifact(源: &std::path::Path, 目标: &std::path::Path) -> Result<(), std::io::Error> {
-    match std::fs::rename(源, 目标) {
+fn move_artifact(src: &std::path::Path, target: &std::path::Path) -> Result<(), std::io::Error> {
+    match std::fs::rename(src, target) {
         Ok(()) => Ok(()),
         Err(_) => {
-            std::fs::copy(源, 目标)?;
+            std::fs::copy(src, target)?;
             // 源删不掉不算失败：产物已经在目标位置了，剩个临时文件不该让编译报错。
-            let _ = std::fs::remove_file(源);
+            let _ = std::fs::remove_file(src);
             Ok(())
         }
     }
@@ -2449,19 +2451,19 @@ fn link_wasm(obj: &std::path::Path, out: &std::path::Path, verbose: bool) -> Res
     } else if stderr.contains("undefined symbol: qi_") {
         // 链接器只会吐符号名。反查它属于哪个标准库模块，直接把模块名说出来 ——
         // 让用户从 `qi_http_get` 自己猜到「哦是 标准库.HTTP」是没必要的一步。
-        let 注册表 = crate::codegen::module_registry::ModuleRegistry::new();
-        let mut 模块名: Vec<String> = Vec::new();
+        let registry_map = crate::codegen::module_registry::ModuleRegistry::new();
+        let mut mod_name: Vec<String> = Vec::new();
         for line in stderr.lines() {
             if let Some(rest) = line.split("undefined symbol: ").nth(1) {
                 let sym = rest.trim();
-                if let Some(m) = 注册表.module_of_runtime_symbol(sym) {
-                    if !模块名.iter().any(|x| x == m) {
-                        模块名.push(m.to_string());
+                if let Some(m) = registry_map.module_of_runtime_symbol(sym) {
+                    if !mod_name.iter().any(|x| x == m) {
+                        mod_name.push(m.to_string());
                     }
                 }
             }
         }
-        if 模块名.is_empty() {
+        if mod_name.is_empty() {
             msg.push_str(
                 "\n\n提示：上面这些 qi_ 符号所属的标准库模块在 wasm 里不可用\
                  （网络 / HTTP / 数据库 / Redis / 大模型 / MCP / 图形化 / 子进程 / gRPC 属于此类）。",
@@ -2469,7 +2471,7 @@ fn link_wasm(obj: &std::path::Path, out: &std::path::Path, verbose: bool) -> Res
         } else {
             msg.push_str(&format!(
                 "\n\n提示：这些标准库模块在 wasm 里不可用 —— {}",
-                模块名.join(" / ")
+                mod_name.join(" / ")
             ));
         }
         msg.push_str(

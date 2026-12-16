@@ -20,10 +20,10 @@ use std::collections::HashMap;
 
 /// 待合成的泛型函数实例：模板 AST + 实例名 + 类型参数绑定 + 声明包。
 pub(super) struct PendingGenericInstance {
-    pub 实例名: String,
-    pub 模板: FunctionDeclaration,
-    pub 绑定: HashMap<String, QiType>,
-    pub 包: Option<String>,
+    pub inst_name: String,
+    pub template: FunctionDeclaration,
+    pub binding: HashMap<String, QiType>,
+    pub pkg: Option<String>,
 }
 
 impl<'ctx> CodegenBackend<'ctx> {
@@ -35,7 +35,7 @@ impl<'ctx> CodegenBackend<'ctx> {
         &mut self,
         call: &FunctionCallExpression,
     ) -> Result<Option<Option<(BasicValueEnum<'ctx>, QiType)>>, String> {
-        let Some(模板) = self.符号.generic_fn_templates.get(&call.callee).cloned() else {
+        let Some(template) = self.symbol.generic_fn_templates.get(&call.callee).cloned() else {
             if !call.type_arguments.is_empty() {
                 return Err(format!(
                     "{} 不是泛型函数，不能带显式类型实参 <...>",
@@ -45,23 +45,23 @@ impl<'ctx> CodegenBackend<'ctx> {
             return Ok(None);
         };
 
-        let 参数名表: Vec<String> = 模板.声明.type_params.clone();
+        let param_name_table: Vec<String> = template.decl.type_params.clone();
 
         // 1) 定型：显式类型实参优先，否则从实参推断
-        let 实参类型: Vec<QiType> = if !call.type_arguments.is_empty() {
-            if call.type_arguments.len() != 参数名表.len() {
+        let arg_types: Vec<QiType> = if !call.type_arguments.is_empty() {
+            if call.type_arguments.len() != param_name_table.len() {
                 return Err(format!(
                     "泛型函数 {} 声明了 {} 个类型参数（<{}>），显式类型实参给了 {} 个",
                     call.callee,
-                    参数名表.len(),
-                    参数名表.join(", "),
+                    param_name_table.len(),
+                    param_name_table.join(", "),
                     call.type_arguments.len()
                 ));
             }
             let mut v = Vec::new();
             for tn in &call.type_arguments {
-                let t = self.符号.resolve_type(tn);
-                if t == QiType::未知 {
+                let t = self.symbol.resolve_type(tn);
+                if t == QiType::Unknown {
                     return Err(format!(
                         "泛型函数 {} 的显式类型实参无法解析（未定义的类型？）",
                         call.callee
@@ -71,172 +71,174 @@ impl<'ctx> CodegenBackend<'ctx> {
             }
             v
         } else {
-            self.infer_type_args(&call.callee, &模板, &call.arguments)?
+            self.infer_type_args(&call.callee, &template, &call.arguments)?
         };
 
         // 2) 单态实例化（幂等）
-        let 实例名 = self.instantiate_generic_fn(&call.callee, &模板, &实参类型)?;
+        let inst_name = self.instantiate_generic_fn(&call.callee, &template, &arg_types)?;
 
         // 3) 以实例名走普通函数调用（原型/签名已登记）
-        let 实例调用 = FunctionCallExpression {
+        let inst_call = FunctionCallExpression {
             module_qualifier: call.module_qualifier.clone(),
-            callee: 实例名,
+            callee: inst_name,
             type_arguments: vec![],
             arguments: call.arguments.clone(),
             span: call.span,
         };
-        self.emit_expr(&AstNode::函数调用表达式(实例调用)).map(Some)
+        self.emit_expr(&AstNode::CallExpr(inst_call)).map(Some)
     }
 
     /// 从调用实参推断类型实参：形参注解是裸类型参数（`a: T`）的位置，
     /// 取实参的推断类型；同一 T 的所有位置必须一致，冲突/推不出报人话。
     fn infer_type_args(
         &mut self,
-        名: &str,
-        模板: &GenericFnTemplate,
-        实参: &[AstNode],
+        nm: &str,
+        template: &GenericFnTemplate,
+        args: &[AstNode],
     ) -> Result<Vec<QiType>, String> {
-        let mut 已定: HashMap<String, QiType> = HashMap::new();
-        for (i, p) in 模板.声明.parameters.iter().enumerate() {
-            let Some(crate::parser::ast::TypeNode::自定义类型(tp)) = &p.type_annotation else {
+        let mut fixed: HashMap<String, QiType> = HashMap::new();
+        for (i, p) in template.decl.parameters.iter().enumerate() {
+            let Some(crate::parser::ast::TypeNode::CustomType(tp)) = &p.type_annotation else {
                 continue;
             };
-            if !模板.声明.type_params.contains(tp) {
+            if !template.decl.type_params.contains(tp) {
                 continue;
             }
-            let Some(arg) = 实参.get(i) else { continue };
-            let at = infer_expr_type(arg, &self.符号);
-            if at == QiType::未知 {
+            let Some(arg) = args.get(i) else { continue };
+            let at = infer_expr_type(arg, &self.symbol);
+            if at == QiType::Unknown {
                 continue; // 推不出的位置先跳过（其他位置可能能定）
             }
-            match 已定.get(tp) {
+            match fixed.get(tp) {
                 None => {
-                    已定.insert(tp.clone(), at);
+                    fixed.insert(tp.clone(), at);
                 }
                 Some(prev) if *prev == at => {}
                 Some(prev) => {
                     return Err(format!(
                         "泛型函数 {} 的类型参数 {} 推断冲突：形参 {} 处是 {}，而形参 {} 处是 {}。所有 {} 位置的实参类型必须一致，或用显式类型实参消歧：{}::<类型>(...)",
-                        名,
+                        nm,
                         tp,
-                        模板.声明.parameters[i].name,
-                        self.符号.type_name(at),
-                        模板
-                            .声明
+                        template.decl.parameters[i].name,
+                        self.symbol.type_name(at),
+                        template
+                            .decl
                             .parameters
                             .iter()
-                            .find(|q| matches!(&q.type_annotation, Some(crate::parser::ast::TypeNode::自定义类型(x)) if x == tp))
+                            .find(|q| matches!(&q.type_annotation, Some(crate::parser::ast::TypeNode::CustomType(x)) if x == tp))
                             .map(|q| q.name.clone())
                             .unwrap_or_default(),
-                        self.符号.type_name(*prev),
+                        self.symbol.type_name(*prev),
                         tp,
-                        名
+                        nm
                     ));
                 }
             }
         }
-        let mut 结果 = Vec::new();
-        for tp in &模板.声明.type_params {
-            match 已定.get(tp) {
-                Some(t) => 结果.push(*t),
+        let mut result = Vec::new();
+        for tp in &template.decl.type_params {
+            match fixed.get(tp) {
+                Some(t) => result.push(*t),
                 None => {
                     return Err(format!(
                         "泛型函数 {} 的类型参数 {} 无法从实参推断。请用显式类型实参：{}::<整数>(...)，或给实参加类型注解",
-                        名, tp, 名
+                        nm, tp, nm
                     ));
                 }
             }
         }
-        Ok(结果)
+        Ok(result)
     }
 
     /// 单态化一个泛型函数实例：登记签名 + 声明 LLVM 原型 + 排进待合成队列。
     /// 幂等（按实例名缓存）。返回实例名（如 最大$整数）。
     fn instantiate_generic_fn(
         &mut self,
-        模板名: &str,
-        模板: &GenericFnTemplate,
-        实参类型: &[QiType],
+        template_name: &str,
+        template: &GenericFnTemplate,
+        arg_types: &[QiType],
     ) -> Result<String, String> {
         // 特性约束校验（`<T: 可比较>`）：实参类型必须有 `实现 可比较 对于 该类型`。
         // 在实例名缓存之前 —— 不合格的实例绝不落表。
-        for ((tp, 约束), t) in 模板
-            .声明
+        for ((tp, constraints), t) in template
+            .decl
             .type_params
             .iter()
-            .zip(模板.约束.iter())
-            .zip(实参类型.iter())
+            .zip(template.constraints.iter())
+            .zip(arg_types.iter())
         {
-            let Some(特性名) = 约束 else { continue };
-            if !self.符号.type_implements_trait(*t, 特性名) {
+            let Some(trait_name) = constraints else {
+                continue;
+            };
+            if !self.symbol.type_implements_trait(*t, trait_name) {
                 // 隐式泛型（特性作参数类型，合成名 __T0）：报错用 `函数(参数: 特性)` 形态
-                let 用法 = if tp.starts_with("__T") {
-                    let 参数名 = 模板
-                        .声明
+                let usage = if tp.starts_with("__T") {
+                    let param_name = template
+                        .decl
                         .parameters
                         .iter()
-                        .find(|p| matches!(&p.type_annotation, Some(crate::parser::ast::TypeNode::自定义类型(x)) if x == tp))
+                        .find(|p| matches!(&p.type_annotation, Some(crate::parser::ast::TypeNode::CustomType(x)) if x == tp))
                         .map(|p| p.name.clone())
                         .unwrap_or_default();
-                    format!("{}({}: {})", 模板名, 参数名, 特性名)
+                    format!("{}({}: {})", template_name, param_name, trait_name)
                 } else {
-                    format!("{}<{}: {}>", 模板名, tp, 特性名)
+                    format!("{}<{}: {}>", template_name, tp, trait_name)
                 };
                 return Err(format!(
                     "类型「{}」没有实现特性「{}」，无法用于 {}。请添加 `实现 {} 对于 {} {{ ... }}`",
-                    self.符号.type_display_name(*t),
-                    特性名,
-                    用法,
-                    特性名,
-                    self.符号.type_display_name(*t)
+                    self.symbol.type_display_name(*t),
+                    trait_name,
+                    usage,
+                    trait_name,
+                    self.symbol.type_display_name(*t)
                 ));
             }
         }
 
-        let 实例名 = self.符号.generic_instance_name(模板名, 实参类型);
-        self.符号.check_generic_depth(&实例名)?;
-        if self.已实例化泛型函数.contains(&实例名) {
-            return Ok(实例名);
+        let inst_name = self.symbol.generic_instance_name(template_name, arg_types);
+        self.symbol.check_generic_depth(&inst_name)?;
+        if self.instantiated_generic_fns.contains(&inst_name) {
+            return Ok(inst_name);
         }
-        self.已实例化泛型函数.insert(实例名.clone());
+        self.instantiated_generic_fns.insert(inst_name.clone());
 
-        let 绑定: HashMap<String, QiType> = 模板
-            .声明
+        let binding: HashMap<String, QiType> = template
+            .decl
             .type_params
             .iter()
             .cloned()
-            .zip(实参类型.iter().copied())
+            .zip(arg_types.iter().copied())
             .collect();
 
         // 压绑定解析签名（参数/返回注解里的 T / 盒装<T> 都在此定型）
-        self.符号.push_type_params(绑定.clone());
-        let 参数类型: Vec<QiType> = 模板
-            .声明
+        self.symbol.push_type_params(binding.clone());
+        let param_types: Vec<QiType> = template
+            .decl
             .parameters
             .iter()
             .map(|p| {
                 let t = p
                     .type_annotation
                     .as_ref()
-                    .map(|t| self.符号.resolve_type(t))
-                    .unwrap_or(QiType::整数);
+                    .map(|t| self.symbol.resolve_type(t))
+                    .unwrap_or(QiType::Int);
                 if p.is_variadic {
-                    QiType::数组(super::types::ElemType::from_scalar(t))
+                    QiType::Array(super::types::ElemType::from_scalar(t))
                 } else {
                     t
                 }
             })
             .collect();
-        let 返回类型 = 模板
-            .声明
+        let ret_type = template
+            .decl
             .return_type
             .as_ref()
-            .map(|t| self.符号.resolve_type(t))
-            .unwrap_or(QiType::空);
-        self.符号.pop_type_params();
+            .map(|t| self.symbol.resolve_type(t))
+            .unwrap_or(QiType::Void);
+        self.symbol.pop_type_params();
 
         // LLVM 原型（符号带模板声明包，跨包调用走 函数按包 的全局唯一定位）
-        let 参数llvm: Vec<inkwell::types::BasicMetadataTypeEnum> = 参数类型
+        let param_llvm: Vec<inkwell::types::BasicMetadataTypeEnum> = param_types
             .iter()
             .map(|t| {
                 self.llvm_basic_type(*t)
@@ -244,70 +246,73 @@ impl<'ctx> CodegenBackend<'ctx> {
                     .unwrap_or_else(|| self.ctx.i64_type().into())
             })
             .collect();
-        let fn_type = match self.llvm_basic_type(返回类型) {
+        let fn_type = match self.llvm_basic_type(ret_type) {
             Some(rt) => {
                 use inkwell::types::BasicType;
-                rt.fn_type(&参数llvm, false)
+                rt.fn_type(&param_llvm, false)
             }
-            None => self.ctx.void_type().fn_type(&参数llvm, false),
+            None => self.ctx.void_type().fn_type(&param_llvm, false),
         };
-        let 元数 = 参数类型.len();
-        let mangled = super::pkg_symbol_name(模板.包.as_deref(), &实例名, 元数);
+        let arity = param_types.len();
+        let mangled = super::pkg_symbol_name(template.pkg.as_deref(), &inst_name, arity);
         self.module.add_function(&mangled, fn_type, None);
 
         // 签名登记：包内（重载集，实例名唯一→单元素）+ 扁平（与 声明函数原型 同款）
         let sig = FnSignature {
-            参数: 参数类型,
-            返回: 返回类型,
+            params: param_types,
+            ret: ret_type,
         };
-        if let Some(pkg) = 模板.包.clone() {
-            self.符号
-                .add_package_function(pkg, 实例名.clone(), sig.clone());
+        if let Some(pkg) = template.pkg.clone() {
+            self.symbol
+                .add_package_function(pkg, inst_name.clone(), sig.clone());
         }
-        self.符号.函数.entry(实例名.clone()).or_insert(sig);
+        self.symbol.func.entry(inst_name.clone()).or_insert(sig);
         // 默认参数值 / 变参标志随实例名复制
-        let 默认: Vec<Option<AstNode>> = 模板
-            .声明
+        let default_val: Vec<Option<AstNode>> = template
+            .decl
             .parameters
             .iter()
             .map(|p| p.default_value.as_ref().map(|b| (**b).clone()))
             .collect();
-        if 默认.iter().any(|d| d.is_some()) {
-            self.符号.函数默认值.entry(实例名.clone()).or_insert(默认);
+        if default_val.iter().any(|d| d.is_some()) {
+            self.symbol
+                .fn_defaults
+                .entry(inst_name.clone())
+                .or_insert(default_val);
         }
-        if 模板
-            .声明
+        if template
+            .decl
             .parameters
             .last()
             .map(|p| p.is_variadic)
             .unwrap_or(false)
         {
-            self.符号.函数变参.insert(实例名.clone());
+            self.symbol.fn_variadic.insert(inst_name.clone());
         }
 
         // 体排队末尾统一合成（避免污染当前 builder 插入点）
         self.pending_generics.push(PendingGenericInstance {
-            实例名: 实例名.clone(),
-            模板: 模板.声明.clone(),
-            绑定,
-            包: 模板.包.clone(),
+            inst_name: inst_name.clone(),
+            template: template.decl.clone(),
+            binding,
+            pkg: template.pkg.clone(),
         });
-        Ok(实例名)
+        Ok(inst_name)
     }
 
     /// 生成所有待合成泛型函数实例的函数体（体内可能再实例化新的泛型 → 循环到清空）。
     /// 与 合成待处理闭包 交替调用（见 mod.rs）。
     pub(super) fn synth_pending_generics(&mut self) -> Result<(), String> {
         while let Some(inst) = self.pending_generics.pop() {
-            let 原包 = self.当前包.clone();
-            self.set_current_pkg(inst.包.clone());
-            self.符号.push_type_params(inst.绑定.clone());
-            let mut f = inst.模板.clone();
-            f.name = inst.实例名.clone();
+            let orig_pkg = self.current_pkg.clone();
+            self.set_current_pkg(inst.pkg.clone());
+            self.symbol.push_type_params(inst.binding.clone());
+            let mut f = inst.template.clone();
+            f.name = inst.inst_name.clone();
             f.type_params = Vec::new();
             let r = self.emit_fn_body(&f);
-            self.符号.pop_type_params();
-            self.set_current_pkg(原包);
+            self.symbol.pop_type_params();
+            self.set_current_pkg(orig_pkg);
             r?;
         }
         Ok(())
@@ -322,124 +327,125 @@ impl<'ctx> CodegenBackend<'ctx> {
         &self,
         node: &AstNode,
     ) -> Option<(String, String, Vec<AstNode>)> {
-        let (对象, 变体, 实参): (&AstNode, &str, Vec<AstNode>) = match node {
-            AstNode::方法调用表达式(mc) => {
+        let (obj, variant, args): (&AstNode, &str, Vec<AstNode>) = match node {
+            AstNode::MethodCallExpr(mc) => {
                 (mc.object.as_ref(), &mc.method_name, mc.arguments.clone())
             }
-            AstNode::字段访问表达式(fa) => (fa.object.as_ref(), &fa.field, Vec::new()),
+            AstNode::FieldAccessExpr(fa) => (fa.object.as_ref(), &fa.field, Vec::new()),
             _ => return None,
         };
-        let AstNode::标识符表达式(id) = 对象 else {
+        let AstNode::IdentExpr(id) = obj else {
             return None;
         };
-        if self.变量表.contains_key(&id.name)
-            || self.全局变量表.contains_key(&id.name)
-            || self.符号.is_enum_name(&id.name)
+        if self.var_table.contains_key(&id.name)
+            || self.global_vars.contains_key(&id.name)
+            || self.symbol.is_enum_name(&id.name)
         {
             return None;
         }
-        let 模板 = self.符号.generic_enum_templates.get(&id.name)?;
-        if !模板.变体.iter().any(|(n, _)| n == 变体) {
+        let template = self.symbol.generic_enum_templates.get(&id.name)?;
+        if !template.variant.iter().any(|(n, _)| n == variant) {
             return None;
         }
-        Some((id.name.clone(), 变体.to_string(), 实参))
+        Some((id.name.clone(), variant.to_string(), args))
     }
 
     /// 泛型枚举模板构造降级：定型实例（期望优先，否则按载荷实参反推）→ 复用枚举构造。
     pub(super) fn emit_generic_enum_construct(
         &mut self,
-        模板名: &str,
-        变体名: &str,
-        实参: &[AstNode],
-        期望: Option<QiType>,
+        template_name: &str,
+        variant_name: &str,
+        args: &[AstNode],
+        expected: Option<QiType>,
     ) -> Result<(BasicValueEnum<'ctx>, QiType), String> {
-        let 模板 = self
-            .符号
+        let template = self
+            .symbol
             .generic_enum_templates
-            .get(模板名)
+            .get(template_name)
             .cloned()
-            .ok_or_else(|| format!("内部错误：{} 不是泛型枚举模板", 模板名))?;
-        let (_, 载荷节点) = 模板
-            .变体
+            .ok_or_else(|| format!("内部错误：{} 不是泛型枚举模板", template_name))?;
+        let (_, payload_nodes) = template
+            .variant
             .iter()
-            .find(|(n, _)| n == 变体名)
+            .find(|(n, _)| n == variant_name)
             .cloned()
-            .ok_or_else(|| format!("泛型枚举 {} 无变体 {}", 模板名, 变体名))?;
-        if 实参.len() != 载荷节点.len() {
+            .ok_or_else(|| format!("泛型枚举 {} 无变体 {}", template_name, variant_name))?;
+        if args.len() != payload_nodes.len() {
             return Err(format!(
                 "枚举变体 {}.{} 需要 {} 个载荷，实际传入 {} 个",
-                模板名,
-                变体名,
-                载荷节点.len(),
-                实参.len()
+                template_name,
+                variant_name,
+                payload_nodes.len(),
+                args.len()
             ));
         }
 
         // ① 期望是本模板的实例 → 直接用
-        let 前缀 = format!("{}$", 模板名);
-        let idx = match 期望 {
-            Some(QiType::装箱枚举(i)) | Some(QiType::枚举(i))
+        let prefix = format!("{}$", template_name);
+        let idx = match expected {
+            Some(QiType::BoxedEnum(i)) | Some(QiType::Enum(i))
                 if self
-                    .符号
+                    .symbol
                     .enum_info(i)
-                    .map(|e| e.名字.starts_with(&前缀))
+                    .map(|e| e.name.starts_with(&prefix))
                     .unwrap_or(false) =>
             {
                 i
             }
             _ => {
                 // ② 从载荷实参反推：载荷注解是裸 T 的位置取实参推断类型
-                let mut 已定: HashMap<String, QiType> = HashMap::new();
-                for (k, tn) in 载荷节点.iter().enumerate() {
-                    let crate::parser::ast::TypeNode::自定义类型(tp) = tn else {
+                let mut fixed: HashMap<String, QiType> = HashMap::new();
+                for (k, tn) in payload_nodes.iter().enumerate() {
+                    let crate::parser::ast::TypeNode::CustomType(tp) = tn else {
                         continue;
                     };
-                    if !模板.类型参数.contains(tp) {
+                    if !template.type_params.contains(tp) {
                         continue;
                     }
-                    let at = infer_expr_type(&实参[k], &self.符号);
-                    if at == QiType::未知 {
+                    let at = infer_expr_type(&args[k], &self.symbol);
+                    if at == QiType::Unknown {
                         continue;
                     }
-                    match 已定.get(tp) {
+                    match fixed.get(tp) {
                         None => {
-                            已定.insert(tp.clone(), at);
+                            fixed.insert(tp.clone(), at);
                         }
                         Some(prev) if *prev == at => {}
                         Some(prev) => {
                             return Err(format!(
                                 "枚举 {}.{} 的类型参数 {} 推断冲突：{} 与 {} 不一致",
-                                模板名,
-                                变体名,
+                                template_name,
+                                variant_name,
                                 tp,
-                                self.符号.type_name(*prev),
-                                self.符号.type_name(at)
+                                self.symbol.type_name(*prev),
+                                self.symbol.type_name(at)
                             ));
                         }
                     }
                 }
-                let mut 实参类型 = Vec::new();
-                for tp in &模板.类型参数 {
-                    match 已定.get(tp) {
-                        Some(t) => 实参类型.push(*t),
+                let mut arg_types = Vec::new();
+                for tp in &template.type_params {
+                    match fixed.get(tp) {
+                        Some(t) => arg_types.push(*t),
                         None => {
                             return Err(format!(
                                 "{}.{} 的类型参数 {} 无法推断，请给变量 / 返回值加类型注解，例如 : {}<整数>",
-                                模板名, 变体名, tp, 模板名
+                                template_name, variant_name, tp, template_name
                             ));
                         }
                     }
                 }
-                self.符号.instantiate_param_enum(模板名, &实参类型)?
+                self.symbol
+                    .instantiate_param_enum(template_name, &arg_types)?
             }
         };
 
-        let 实例名 = self
-            .符号
+        let inst_name = self
+            .symbol
             .enum_info(idx)
-            .map(|e| e.名字.clone())
+            .map(|e| e.name.clone())
             .ok_or_else(|| "泛型枚举实例缺失".to_string())?;
-        self.emit_enum_construct(&实例名, 变体名, 实参)
+        self.emit_enum_construct(&inst_name, variant_name, args)
     }
 
     // ───────────────────────── 定型辅助 ─────────────────────────
@@ -452,14 +458,14 @@ impl<'ctx> CodegenBackend<'ctx> {
             return true;
         }
         match node {
-            AstNode::函数调用表达式(call) => {
+            AstNode::CallExpr(call) => {
                 !call.type_arguments.is_empty()
-                    || self.符号.generic_fn_templates.contains_key(&call.callee)
+                    || self.symbol.generic_fn_templates.contains_key(&call.callee)
             }
-            AstNode::结构体实例化表达式(lit) => {
+            AstNode::StructInitExpr(lit) => {
                 !lit.type_arguments.is_empty()
                     || self
-                        .符号
+                        .symbol
                         .generic_struct_templates
                         .contains_key(&lit.struct_name)
             }

@@ -32,11 +32,11 @@ impl<'ctx> CodegenBackend<'ctx> {
                 // 一旦别名与另一个包的模块同名（如 Harness 也有 会话存储），
                 // 就会解析到错的包或直接歧义失败。
                 if let Some(alias) = &imp.alias {
-                    let 包名 = imp.module_path.join(".");
-                    self.包别名.insert(alias.clone(), 包名.clone());
+                    let pkg_name = imp.module_path.join(".");
+                    self.pkg_alias.insert(alias.clone(), pkg_name.clone());
                     // 类型推断那边也得知道 —— 否则 `变量 x = 查.取一条(q)`
                     // 推不出返回类型，变量槽会退化成整数（见 符号表.包别名）
-                    self.符号.包别名.insert(alias.clone(), 包名);
+                    self.symbol.pkg_alias.insert(alias.clone(), pkg_name);
                 }
                 continue;
             }
@@ -47,31 +47,33 @@ impl<'ctx> CodegenBackend<'ctx> {
             };
             // qi 实现的模块（标准库/X.qi）不在 FFI 注册表里 —— 搬完一个模块就会把它
             // 的 FFI 条目撤掉，那之后 has_module 是 false，但导入完全合法。
-            let 有qi实现 = crate::qi_stdlib::source(&module_name).is_some();
-            if !有qi实现 && !self.注册表.has_module(&module_name) {
+            let has_qi_impl = crate::qi_stdlib::source(&module_name).is_some();
+            if !has_qi_impl && !self.registry_map.has_module(&module_name) {
                 return Err(format!(
                     "标准库里没有模块「{}」{}",
                     module_name,
-                    similar_module_hint(&self.注册表, &module_name)
+                    similar_module_hint(&self.registry_map, &module_name)
                 ));
             }
-            if 有qi实现 {
+            if has_qi_impl {
                 // 别名要按**用户包**登记，`导入 标准库.JSON 作为 J` 之后
                 // `J.编码(x)` 才走得到包限定解析（表达式.rs 分支 3）。
                 let alias = imp.alias.clone().unwrap_or_else(|| module_name.clone());
-                self.包别名.insert(alias.clone(), module_name.clone());
-                self.符号.包别名.insert(alias, module_name.clone());
-                if !self.注册表.has_module(&module_name) {
+                self.pkg_alias.insert(alias.clone(), module_name.clone());
+                self.symbol.pkg_alias.insert(alias, module_name.clone());
+                if !self.registry_map.has_module(&module_name) {
                     continue; // 纯 qi 实现，没有 FFI 别名可登记
                 }
             }
             // 别名（作为 X）优先；否则用模块名自身
             let alias = imp.alias.clone().unwrap_or_else(|| module_name.clone());
-            self.导入别名.insert(alias.clone(), module_name.clone());
+            self.import_alias.insert(alias.clone(), module_name.clone());
             // 类型推断那边也得知道别名，否则 `J.获取字符串(…)` 推不出返回类型
-            self.符号.标准库别名.insert(alias, module_name.clone());
+            self.symbol
+                .stdlib_aliases
+                .insert(alias, module_name.clone());
             // 模块名本身也可直接用（无别名时的 IO.xxx / 时间.xxx）
-            self.导入别名.insert(module_name.clone(), module_name);
+            self.import_alias.insert(module_name.clone(), module_name);
         }
         Ok(())
     }
@@ -81,14 +83,14 @@ impl<'ctx> CodegenBackend<'ctx> {
     /// 项目里跨包同名符号（Web::应用 vs CLI::应用）靠这个消歧；
     /// 同一模块从多个来源导入同名符号 → 记歧义（解析时报编译错误）。
     pub(super) fn collect_symbol_imports(&mut self, program: &Program) {
-        let 使用方 = program.package_name.clone();
+        let caller = program.package_name.clone();
         for imp in &program.imports {
-            let 首段 = match imp.module_path.first() {
+            let first_seg = match imp.module_path.first() {
                 Some(s) => s.as_str(),
                 None => continue,
             };
             // 标准库 / 相对路径导入没有跨包结构体归属问题
-            if 首段 == "标准库" || 首段 == "." || 首段 == ".." {
+            if first_seg == "标准库" || first_seg == "." || first_seg == ".." {
                 continue;
             }
             let items = match &imp.items {
@@ -99,10 +101,10 @@ impl<'ctx> CodegenBackend<'ctx> {
             // 固定关系（包 Web.持久会话; / 包 Web; / 包 账户; 三种写法并存）。
             // 真实包名由解析处按 符号表::导入来源候选（全路径 → 首段 → … → 末段）
             // 逐个试出来 —— 只有真的注册了该符号的候选会命中。
-            let 来源 = imp.module_path.join(".");
+            let source_url = imp.module_path.join(".");
             for item in items {
-                self.符号
-                    .register_symbol_import(使用方.clone(), item, &来源);
+                self.symbol
+                    .register_symbol_import(caller.clone(), item, &source_url);
             }
         }
     }
@@ -118,12 +120,12 @@ impl<'ctx> CodegenBackend<'ctx> {
     /// 不一致，按来源包严格比对必然误报。真正拦的是「整个程序里根本没有这个名字」。
     pub(super) fn check_imports_exist(&self, program: &Program) -> Result<(), String> {
         for imp in &program.imports {
-            let 首段 = match imp.module_path.first() {
+            let first_seg = match imp.module_path.first() {
                 Some(s) => s.as_str(),
                 None => continue,
             };
             // 标准库走注册表，相对导入不做包级校验
-            if 首段 == "标准库" || 首段 == "." || 首段 == ".." {
+            if first_seg == "标准库" || first_seg == "." || first_seg == ".." {
                 continue;
             }
             let items = match &imp.items {
@@ -131,7 +133,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                 _ => continue,
             };
             for item in items {
-                if self.符号.name_exists_in_any_pkg(item) {
+                if self.symbol.name_exists_in_any_pkg(item) {
                     continue;
                 }
                 return Err(format!(
@@ -156,26 +158,26 @@ impl<'ctx> CodegenBackend<'ctx> {
     /// 必须在 登记函数 之后调用（依赖 符号.函数按包 判定导入项是否为函数）。
     pub(super) fn check_import_shadowing(&self, program: &Program) -> Result<(), String> {
         use std::collections::HashSet;
-        let mut 本地函数: HashSet<&str> = HashSet::new();
+        let mut local_fn: HashSet<&str> = HashSet::new();
         for stmt in &program.statements {
-            if let crate::parser::ast::AstNode::函数声明(f) = stmt {
-                本地函数.insert(f.name.as_str());
+            if let crate::parser::ast::AstNode::FnDecl(f) = stmt {
+                local_fn.insert(f.name.as_str());
             }
         }
-        if 本地函数.is_empty() {
+        if local_fn.is_empty() {
             return Ok(());
         }
         for imp in &program.imports {
-            let 首段 = match imp.module_path.first() {
+            let first_seg = match imp.module_path.first() {
                 Some(s) => s.as_str(),
                 None => continue,
             };
-            if 首段 == "标准库" || 首段 == "." || 首段 == ".." {
+            if first_seg == "标准库" || first_seg == "." || first_seg == ".." {
                 continue;
             }
             // 同包导入（来源包 == 本模块所属包）放行：同包内同名不同元数是合法重载，
             // 共用同一 (包,名) 重载集，不构成「本地遮蔽外部导入」。只拦真正的跨包遮蔽。
-            if program.package_name.as_deref() == Some(首段) {
+            if program.package_name.as_deref() == Some(first_seg) {
                 continue;
             }
             let items = match &imp.items {
@@ -184,11 +186,11 @@ impl<'ctx> CodegenBackend<'ctx> {
             };
             for item in items {
                 // 仅当：本地也定义同名函数，且该名字在来源包里确实是个函数
-                if 本地函数.contains(item.as_str())
+                if local_fn.contains(item.as_str())
                     && self
-                        .符号
-                        .函数按包
-                        .contains_key(&(首段.to_string(), item.clone()))
+                        .symbol
+                        .fns_by_pkg
+                        .contains_key(&(first_seg.to_string(), item.clone()))
                 {
                     return Err(format!(
                         "函数名冲突：本模块定义了函数「{name}」，又从 `{src}` 导入了同名函数。\n\
@@ -214,10 +216,10 @@ impl<'ctx> CodegenBackend<'ctx> {
     ) -> Result<Option<Option<(BasicValueEnum<'ctx>, QiType)>>, String> {
         // 接收者必须是裸标识符（模块名或别名），且不是局部变量。
         let ident = match object {
-            AstNode::标识符表达式(id) => &id.name,
+            AstNode::IdentExpr(id) => &id.name,
             _ => return Ok(None),
         };
-        if self.变量表.contains_key(ident) {
+        if self.var_table.contains_key(ident) {
             return Ok(None); // 是个变量，不是模块
         }
 
@@ -226,7 +228,7 @@ impl<'ctx> CodegenBackend<'ctx> {
 
         // 解析模块名：先查别名，否则直接把 ident 当模块名
         let module_name = self
-            .导入别名
+            .import_alias
             .get(ident)
             .cloned()
             .unwrap_or_else(|| ident.clone());
@@ -247,52 +249,52 @@ impl<'ctx> CodegenBackend<'ctx> {
         // 「Incorrect number of arguments」。
         if crate::qi_stdlib::source(&module_name).is_some()
             && self
-                .符号
-                .函数按包
+                .symbol
+                .fns_by_pkg
                 .contains_key(&(module_name.clone(), method.to_string()))
         {
             return Ok(None);
         }
 
         // 在注册表里找函数（中文模块名直接是 key）
-        let mf = match self.注册表.get_function(&module_name, method) {
+        let mf = match self.registry_map.get_function(&module_name, method) {
             Some(f) => f.clone(),
             None => {
                 // 试 "标准库.模块" 形式
                 let alt = format!("标准库.{}", module_name);
-                match self.注册表.get_function(&alt, method) {
+                match self.registry_map.get_function(&alt, method) {
                     Some(f) => f.clone(),
                     None => {
                         // bug ② 修复：接收者确定是标准库模块（经 导入 标准库.X 登记的
                         // 别名）而模块里没有这个方法 → 直接报错。旧行为返回 None 后
                         // 落到「按名跨模块查找」，JSON.解析 会被随机分发到
                         // qi_datetime_parse / qi_multipart_parse（HashMap 序）。
-                        if self.导入别名.contains_key(ident) {
-                            let mut 有此名的模块: Vec<String> = Vec::new();
-                            let mut paths = self.注册表.module_paths();
+                        if self.import_alias.contains_key(ident) {
+                            let mut has_mod_name: Vec<String> = Vec::new();
+                            let mut paths = self.registry_map.module_paths();
                             paths.sort();
                             for p in paths {
                                 if p.starts_with("标准库.") {
                                     continue; // 双注册去重（只报短名）
                                 }
-                                if let Some(m) = self.注册表.get_module(p) {
+                                if let Some(m) = self.registry_map.get_module(p) {
                                     if m.get_function(method).is_some() {
-                                        有此名的模块.push(p.clone());
+                                        has_mod_name.push(p.clone());
                                     }
                                 }
                             }
-                            let 提示 = if 有此名的模块.is_empty() {
+                            let hint = if has_mod_name.is_empty() {
                                 String::new()
                             } else {
                                 format!(
                                     "（名为「{}」的函数定义在：{}）",
                                     method,
-                                    有此名的模块.join("、")
+                                    has_mod_name.join("、")
                                 )
                             };
                             return Err(format!(
                                 "标准库模块「{}」没有函数「{}」{}",
-                                module_name, method, 提示
+                                module_name, method, hint
                             ));
                         }
                         return Ok(None);
@@ -320,23 +322,26 @@ impl<'ctx> CodegenBackend<'ctx> {
         let name = name.trim_start_matches(':');
         // 收集全部候选（模块名排序保证确定性；"X" 与 "标准库.X" 是同一模块的
         // 双注册，按 runtime 符号去重后不构成歧义）
-        let mut paths = self.注册表.module_paths();
+        let mut paths = self.registry_map.module_paths();
         paths.sort();
-        let mut 候选: Vec<(String, ModuleFunction)> = Vec::new();
+        let mut candidate: Vec<(String, ModuleFunction)> = Vec::new();
         for path in paths {
-            if let Some(m) = self.注册表.get_module(path) {
+            if let Some(m) = self.registry_map.get_module(path) {
                 if let Some(f) = m.get_function(name) {
-                    if !候选.iter().any(|(_, g)| g.runtime_name == f.runtime_name) {
-                        候选.push((path.clone(), f.clone()));
+                    if !candidate
+                        .iter()
+                        .any(|(_, g)| g.runtime_name == f.runtime_name)
+                    {
+                        candidate.push((path.clone(), f.clone()));
                     }
                 }
             }
         }
-        match 候选.len() {
+        match candidate.len() {
             0 => Ok(None),
-            1 => self.emit_stdlib_call(&候选[0].1, arguments).map(Some),
+            1 => self.emit_stdlib_call(&candidate[0].1, arguments).map(Some),
             _ => {
-                let 模块们: Vec<String> = 候选
+                let modules: Vec<String> = candidate
                     .iter()
                     .map(|(p, _)| p.trim_start_matches("标准库.").to_string())
                     .collect();
@@ -344,8 +349,8 @@ impl<'ctx> CodegenBackend<'ctx> {
                     "函数「{}」在多个标准库模块中都有定义（{}），无限定调用有歧义。\
                      请写模块限定形式，如 {}.{}(...)",
                     name,
-                    模块们.join("、"),
-                    模块们[0],
+                    modules.join("、"),
+                    modules[0],
                     name
                 ))
             }
@@ -356,10 +361,10 @@ impl<'ctx> CodegenBackend<'ctx> {
     /// 模块路径**排序后**遍历 —— HashMap 迭代序随机，否则同名函数（如 解析）
     /// 每次编译命中的模块都可能不同（bug ②：同源码随机行为）。
     pub(super) fn lookup_any_module_fn(&self, name: &str) -> Option<ModuleFunction> {
-        let mut paths = self.注册表.module_paths();
+        let mut paths = self.registry_map.module_paths();
         paths.sort();
         for path in paths {
-            if let Some(m) = self.注册表.get_module(path) {
+            if let Some(m) = self.registry_map.get_module(path) {
                 if let Some(f) = m.get_function(name) {
                     return Some(f.clone());
                 }
@@ -373,16 +378,19 @@ impl<'ctx> CodegenBackend<'ctx> {
     /// 不经过任何按名跨模块查找。
     pub(super) fn emit_module_fn_call(
         &mut self,
-        模块: &str,
-        方法: &str,
+        module: &str,
+        method: &str,
         arguments: &[AstNode],
     ) -> Result<Option<(BasicValueEnum<'ctx>, QiType)>, String> {
         let mf = self
-            .注册表
-            .get_function(模块, 方法)
-            .or_else(|| self.注册表.get_function(&format!("标准库.{}", 模块), 方法))
+            .registry_map
+            .get_function(module, method)
+            .or_else(|| {
+                self.registry_map
+                    .get_function(&format!("标准库.{}", module), method)
+            })
             .cloned()
-            .ok_or_else(|| format!("标准库注册表缺 {}.{}", 模块, 方法))?;
+            .ok_or_else(|| format!("标准库注册表缺 {}.{}", module, method))?;
         self.emit_stdlib_call(&mf, arguments)
     }
 
@@ -392,7 +400,7 @@ impl<'ctx> CodegenBackend<'ctx> {
         mf: &ModuleFunction,
         arguments: &[AstNode],
     ) -> Result<Option<(BasicValueEnum<'ctx>, QiType)>, String> {
-        let 返回 = registry_type_to_qi(&mf.return_type);
+        let ret = registry_type_to_qi(&mf.return_type);
 
         // 雷 B：实参个数必须与注册签名严格相等。少传 → 被调原生 FFI 读到未初始化
         // 寄存器（常是野指针）→ `CStr::from_ptr(garbage)` → **内容相关的偶发段错误**
@@ -419,24 +427,24 @@ impl<'ctx> CodegenBackend<'ctx> {
         let func = match self.module.get_function(&mf.runtime_name) {
             Some(f) => f,
             None => {
-                let 参数llvm: Vec<BasicMetadataTypeEnum> = mf
+                let param_llvm: Vec<BasicMetadataTypeEnum> = mf
                     .param_types
                     .iter()
                     .map(|t| self.registry_param_llvm_type(t))
                     .collect();
                 let fn_type = if mf.return_type == "i32" {
                     // 同形参：Rust 返回 i32 就按 i32 声明，call 后再 sext 成 整数
-                    self.ctx.i32_type().fn_type(&参数llvm, false)
+                    self.ctx.i32_type().fn_type(&param_llvm, false)
                 } else if registry_ret_is_raw_handle(&mf.return_type) {
                     // 未来<..> 等：Rust 返回裸指针、qi 侧当整数句柄用。wasm32 上指针 4 字节，
                     // 按 i64 声明是签名不匹配；按 ptr 声明、call 后 ptrtoint 两边都对。
                     self.ctx
                         .ptr_type(AddressSpace::default())
-                        .fn_type(&参数llvm, false)
+                        .fn_type(&param_llvm, false)
                 } else {
-                    match self.registry_llvm_ret(返回) {
-                        Some(rt) => rt.fn_type(&参数llvm, false),
-                        None => self.ctx.void_type().fn_type(&参数llvm, false),
+                    match self.registry_llvm_ret(ret) {
+                        Some(rt) => rt.fn_type(&param_llvm, false),
+                        None => self.ctx.void_type().fn_type(&param_llvm, false),
                     }
                 };
                 self.module.add_function(&mf.runtime_name, fn_type, None)
@@ -447,34 +455,34 @@ impl<'ctx> CodegenBackend<'ctx> {
         let mut args: Vec<BasicMetadataValueEnum> = Vec::new();
         // ARC：runtime FFI 借用读入参（内部拷贝，不留指针）——OWNED 字符串
         // 临时在调用结束后释放。
-        let mut 弧待释放: Vec<BasicValueEnum> = Vec::new();
+        let mut arc_pending_free: Vec<BasicValueEnum> = Vec::new();
         // ARC：借用读 FFI（向量.* 等）的 OWNED 对象临时（数组字面量直传实参）
         // 同理调用结束后按类型释放。
-        let mut 弧待释放对象: Vec<(BasicValueEnum, QiType)> = Vec::new();
-        let 借用读对象 = super::ownership::is_borrowed_read_obj_ffi(&mf.runtime_name);
+        let mut arc_pending_obj: Vec<(BasicValueEnum, QiType)> = Vec::new();
+        let borrowed_obj = super::ownership::is_borrowed_read_obj_ffi(&mf.runtime_name);
         for (i, a) in arguments.iter().enumerate() {
             let (v, vt) = self
                 .emit_expr(a)?
                 .ok_or_else(|| "标准库实参无值".to_string())?;
             if self.arc_enabled()
-                && vt == QiType::字符串
+                && vt == QiType::String
                 && v.is_pointer_value()
                 && self.expr_owns_str(a)
             {
-                弧待释放.push(v);
+                arc_pending_free.push(v);
             }
             if self.arc_enabled()
                 && matches!(
                     vt,
-                    QiType::结构体(_) | QiType::数组(_) | QiType::字典(_) | QiType::函数值(_)
+                    QiType::Struct(_) | QiType::Array(_) | QiType::Dict(_) | QiType::FnValue(_)
                 )
                 && v.is_pointer_value()
             {
-                if 借用读对象 {
+                if borrowed_obj {
                     // 借用读 FFI（内部只拷贝数据，不私藏指针）：BORROWED 原样借出；
                     // OWNED 临时（如 向量.点积([1.0], [2.0]) 的字面量）调用后释放。
                     if self.expr_owns_rc(a, vt) {
-                        弧待释放对象.push((v, vt));
+                        arc_pending_obj.push((v, vt));
                     }
                 } else if !self.expr_owns_rc(a, vt) {
                     // ARC：结构体/数组/闭包指针进 runtime FFI（列表::设置指针 / 网络::
@@ -484,10 +492,10 @@ impl<'ctx> CodegenBackend<'ctx> {
                     self.arc_retain_any(v, vt);
                 }
             }
-            let 原始 = mf.param_types.get(i).map(|s| s.as_str()).unwrap_or("整数");
+            let raw = mf.param_types.get(i).map(|s| s.as_str()).unwrap_or("整数");
             // 指针/ptr/数组 形参：实参统一按 ptr 传（fat obj 指针、句柄、字符串指针、
             // Qi 数组本体指针都可）
-            if registry_type_is_ptr_param(原始) {
+            if registry_type_is_ptr_param(raw) {
                 let pv = if v.is_pointer_value() {
                     v.into_pointer_value()
                 } else {
@@ -502,9 +510,9 @@ impl<'ctx> CodegenBackend<'ctx> {
                 args.push(pv.into());
                 continue;
             }
-            let 期望 = registry_param_type_to_qi(原始);
-            let cv = self.adapt_call_arg(v, vt, 期望, &mf.name, i)?;
-            if 原始 == "i32" {
+            let expected = registry_param_type_to_qi(raw);
+            let cv = self.adapt_call_arg(v, vt, expected, &mf.name, i)?;
+            if raw == "i32" {
                 if let BasicMetadataValueEnum::IntValue(iv) = cv {
                     if iv.get_type().get_bit_width() != 32 {
                         let t = self
@@ -623,23 +631,23 @@ impl<'ctx> CodegenBackend<'ctx> {
                 .map_err(|e| e.to_string())?;
             let zero = i64t.const_zero();
             phi.add_incoming(&[(&zero, null_bb), (&fast_len, fast_bb), (&slow_len, slow_bb)]);
-            for v in 弧待释放 {
+            for v in arc_pending_free {
                 self.arc_release_str(v);
             }
-            for (v, t) in 弧待释放对象 {
+            for (v, t) in arc_pending_obj {
                 self.arc_release_any(v, t);
             }
-            return Ok(Some((phi.as_basic_value(), 返回)));
+            return Ok(Some((phi.as_basic_value(), ret)));
         }
 
         let cs = self
             .builder
             .build_call(func, &args, "stdcall")
             .map_err(|e| e.to_string())?;
-        for v in 弧待释放 {
+        for v in arc_pending_free {
             self.arc_release_str(v);
         }
-        for (v, t) in 弧待释放对象 {
+        for (v, t) in arc_pending_obj {
             self.arc_release_any(v, t);
         }
         match cs.try_as_basic_value().basic() {
@@ -649,16 +657,16 @@ impl<'ctx> CodegenBackend<'ctx> {
                         .builder
                         .build_int_s_extend(v.into_int_value(), self.ctx.i64_type(), "i32toi64")
                         .map_err(|e| e.to_string())?;
-                    return Ok(Some((w.into(), 返回)));
+                    return Ok(Some((w.into(), ret)));
                 }
                 if registry_ret_is_raw_handle(&mf.return_type) && v.is_pointer_value() {
                     let iv = self
                         .builder
                         .build_ptr_to_int(v.into_pointer_value(), self.ctx.i64_type(), "p2i")
                         .map_err(|e| e.to_string())?;
-                    return Ok(Some((iv.into(), 返回)));
+                    return Ok(Some((iv.into(), ret)));
                 }
-                Ok(Some((v, 返回)))
+                Ok(Some((v, ret)))
             }
             None => Ok(None),
         }
@@ -668,20 +676,20 @@ impl<'ctx> CodegenBackend<'ctx> {
     fn adapt_call_arg(
         &self,
         v: BasicValueEnum<'ctx>,
-        实际: QiType,
-        期望: QiType,
-        函数名: &str,
-        第几个: usize,
+        actual: QiType,
+        expected: QiType,
+        fn_name: &str,
+        ordinal: usize,
     ) -> Result<BasicMetadataValueEnum<'ctx>, String> {
         // 布尔实参进 i64 整数参数：扩展
-        if 实际 == QiType::布尔 && (期望 == QiType::整数 || 期望 == QiType::未知) {
+        if actual == QiType::Bool && (expected == QiType::Int || expected == QiType::Unknown) {
             let ext = self
                 .builder
                 .build_int_z_extend(v.into_int_value(), self.ctx.i64_type(), "b2i")
                 .map_err(|e| e.to_string())?;
             return Ok(ext.into());
         }
-        if 期望.is_float() && !实际.is_float() && 实际 != QiType::字符串 {
+        if expected.is_float() && !actual.is_float() && actual != QiType::String {
             let f = self
                 .builder
                 .build_signed_int_to_float(v.into_int_value(), self.ctx.f64_type(), "sitofp")
@@ -689,7 +697,7 @@ impl<'ctx> CodegenBackend<'ctx> {
             return Ok(f.into());
         }
         // 期望整数(i64 句柄) 但实参是指针语义值（函数值/结构体/字符串误判）：ptr→int
-        if 期望 == QiType::整数 && v.is_pointer_value() {
+        if expected == QiType::Int && v.is_pointer_value() {
             let iv = self
                 .builder
                 .build_ptr_to_int(v.into_pointer_value(), self.ctx.i64_type(), "p2i")
@@ -706,13 +714,13 @@ impl<'ctx> CodegenBackend<'ctx> {
         //
         // 实际踩到的：HTTP.获取状态码 收的是 URL 字符串，我按「句柄」传了个整数
         // 进去，编译一声不吭，运行直接崩。
-        if 期望 == QiType::字符串 && v.is_int_value() {
+        if expected == QiType::String && v.is_int_value() {
             return Err(format!(
                 "标准库函数「{}」第 {} 个参数要 字符串，实际传的是 整数。\n\
                  整数当字符串指针传进原生函数会被 CStr::from_ptr 解引用 —— 段错误，\n\
                  而且没有任何源码线索。请核对参数顺序和类型。",
-                函数名,
-                第几个 + 1
+                fn_name,
+                ordinal + 1
             ));
         }
         Ok(v.into())
@@ -731,19 +739,19 @@ impl<'ctx> CodegenBackend<'ctx> {
             return self.ctx.i32_type().into();
         }
         match registry_param_type_to_qi(t) {
-            QiType::浮点数 => self.ctx.f64_type().into(),
-            QiType::字符串 => self.ctx.ptr_type(AddressSpace::default()).into(),
+            QiType::Float => self.ctx.f64_type().into(),
+            QiType::String => self.ctx.ptr_type(AddressSpace::default()).into(),
             // 整数 / 句柄 / 布尔（运行时多收 i32/i64，这里统一按 i64 收，call 前已扩展）
             _ => self.ctx.i64_type().into(),
         }
     }
 
     /// 返回 Qi 类型 → LLVM 基础类型（用于 fn_type 返回）。
-    fn registry_llvm_ret(&self, 返回: QiType) -> Option<BasicTypeEnum<'ctx>> {
-        match 返回 {
-            QiType::空 => None,
-            QiType::浮点数 => Some(self.ctx.f64_type().into()),
-            QiType::字符串 | QiType::数组(_) => {
+    fn registry_llvm_ret(&self, ret: QiType) -> Option<BasicTypeEnum<'ctx>> {
+        match ret {
+            QiType::Void => None,
+            QiType::Float => Some(self.ctx.f64_type().into()),
+            QiType::String | QiType::Array(_) => {
                 Some(self.ctx.ptr_type(AddressSpace::default()).into())
             }
             _ => Some(self.ctx.i64_type().into()),
@@ -771,20 +779,20 @@ pub(super) fn registry_ret_is_raw_handle(t: &str) -> bool {
 /// 故返回侧把 ptr/指针 当字符串处理，后续拼接/字节长度/JSON.解码 类型才对。
 pub(super) fn registry_type_to_qi(t: &str) -> QiType {
     match t {
-        "字符串" | "ptr" | "指针" => QiType::字符串,
-        "浮点数" | "double" => QiType::浮点数,
-        "布尔" => QiType::布尔,
-        "空" | "void" => QiType::空,
+        "字符串" | "ptr" | "指针" => QiType::String,
+        "浮点数" | "double" => QiType::Float,
+        "布尔" => QiType::Bool,
+        "空" | "void" => QiType::Void,
         // 浮点数组：FFI 按 Qi 数组布局新分配（qi_obj_alloc，rc=1 交出）的
         // f64 元素数组（向量.加/归一化/数乘）
-        "浮点数组" => QiType::数组(super::types::ElemType::浮点数),
+        "浮点数组" => QiType::Array(super::types::ElemType::Float),
         // 字符串数组：FFI 按 Qi 数组布局新分配（qi_obj_alloc 本体 + 每元素 rc=1 串）的
         // 字符串元素数组（反射.函数列表/结构体列表 等）。元素按指针存 → 访问返回字符串。
-        "字符串数组" => QiType::数组(super::types::ElemType::指针),
+        "字符串数组" => QiType::Array(super::types::ElemType::Pointer),
         // 整数数组：同布局，i64 元素（JSON.字段整数数组 等）
-        "整数数组" => QiType::数组(super::types::ElemType::整数),
+        "整数数组" => QiType::Array(super::types::ElemType::Int),
         // 整数/i32/i64/未来<..> 一律按整数处理
-        _ => QiType::整数,
+        _ => QiType::Int,
     }
 }
 
@@ -792,11 +800,11 @@ pub(super) fn registry_type_to_qi(t: &str) -> QiType {
 /// 在 64 位平台按 i64 收发等价 —— 故参数侧仍把 ptr/指针 当整数，避免把句柄误当字符串。
 pub(super) fn registry_param_type_to_qi(t: &str) -> QiType {
     match t {
-        "字符串" => QiType::字符串,
-        "浮点数" | "double" => QiType::浮点数,
-        "布尔" => QiType::布尔,
-        "空" | "void" => QiType::空,
-        _ => QiType::整数,
+        "字符串" => QiType::String,
+        "浮点数" | "double" => QiType::Float,
+        "布尔" => QiType::Bool,
+        "空" | "void" => QiType::Void,
+        _ => QiType::Int,
     }
 }
 
@@ -805,24 +813,24 @@ pub(super) fn registry_param_type_to_qi(t: &str) -> QiType {
 /// 模块名都不长且是中文，编辑距离在这儿不如「包含关系」好使 ——
 /// 实际的错法基本都是 日期时间/时间、IO/输入输出、集合/列表 这种多字少字。
 fn similar_module_hint(
-    注册表: &crate::codegen::module_registry::ModuleRegistry,
-    写的: &str,
+    registry_map: &crate::codegen::module_registry::ModuleRegistry,
+    written: &str,
 ) -> String {
-    let mut 全部: Vec<String> = 注册表
+    let mut all_items: Vec<String> = registry_map
         .module_paths()
         .into_iter()
         .filter(|p| !p.starts_with("标准库.")) // 双注册去重，只留短名
         .cloned()
         .collect();
-    全部.sort();
+    all_items.sort();
 
-    let 相近: Vec<String> = 全部
+    let similar: Vec<String> = all_items
         .iter()
-        .filter(|m| m.contains(写的) || 写的.contains(m.as_str()))
+        .filter(|m| m.contains(written) || written.contains(m.as_str()))
         .cloned()
         .collect();
-    if !相近.is_empty() {
-        return format!("，是不是想写：{}", 相近.join(" / "));
+    if !similar.is_empty() {
+        return format!("，是不是想写：{}", similar.join(" / "));
     }
-    format!("。可用的标准库模块：{}", 全部.join("、"))
+    format!("。可用的标准库模块：{}", all_items.join("、"))
 }

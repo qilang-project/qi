@@ -20,7 +20,7 @@ impl<'ctx> CodegenBackend<'ctx> {
     /// 按 (当前包, 名字) 登记 —— 跨包同名结构体各占独立索引（调用前须 设当前包）。
     pub(super) fn register_struct_names(&mut self, program: &Program) -> Result<(), String> {
         for stmt in &program.statements {
-            if let AstNode::结构体声明(sd) = stmt {
+            if let AstNode::StructDecl(sd) = stmt {
                 // 泛型结构体（带 <T>）：模板入注册表（字段 TypeNode 原样存），
                 // 不占具体结构体索引 —— 按 (模板, 实参) 单态实例化。
                 if !sd.type_params.is_empty() {
@@ -47,11 +47,11 @@ impl<'ctx> CodegenBackend<'ctx> {
                             tp.replace(':', ": ")
                         ));
                     }
-                    self.符号.generic_struct_templates.insert(
+                    self.symbol.generic_struct_templates.insert(
                         sd.name.clone(),
                         super::type_check::GenericStructTemplate {
-                            类型参数: sd.type_params.clone(),
-                            字段: sd
+                            type_params: sd.type_params.clone(),
+                            field: sd
                                 .fields
                                 .iter()
                                 .map(|f| (f.name.clone(), f.type_annotation.clone(), f.is_weak))
@@ -60,16 +60,16 @@ impl<'ctx> CodegenBackend<'ctx> {
                     );
                     continue;
                 }
-                let 字段名: Vec<String> = sd.fields.iter().map(|f| f.name.clone()).collect();
+                let field_name: Vec<String> = sd.fields.iter().map(|f| f.name.clone()).collect();
                 // 字段类型先占位（整数），第二趟再解析
-                let 占位: Vec<QiType> = sd.fields.iter().map(|_| QiType::整数).collect();
+                let placeholder: Vec<QiType> = sd.fields.iter().map(|_| QiType::Int).collect();
                 // 字段默认值：v1 只允许常量字面量（整数/浮点/字符串/布尔），其余表达式明确报错。
-                let mut 字段默认: Vec<Option<AstNode>> = Vec::with_capacity(sd.fields.len());
+                let mut field_defaults: Vec<Option<AstNode>> = Vec::with_capacity(sd.fields.len());
                 for f in &sd.fields {
                     match &f.default {
-                        None => 字段默认.push(None),
-                        Some(表达式) if is_const_literal_default(表达式) => {
-                            字段默认.push(Some((**表达式).clone()))
+                        None => field_defaults.push(None),
+                        Some(expr) if is_const_literal_default(expr) => {
+                            field_defaults.push(Some((**expr).clone()))
                         }
                         Some(_) => {
                             return Err(format!(
@@ -79,8 +79,8 @@ impl<'ctx> CodegenBackend<'ctx> {
                         }
                     }
                 }
-                let mut 字段描述: Vec<Option<String>> = Vec::with_capacity(sd.fields.len());
-                let mut 字段可选: Vec<bool> = Vec::with_capacity(sd.fields.len());
+                let mut field_descs: Vec<Option<String>> = Vec::with_capacity(sd.fields.len());
+                let mut field_optional: Vec<bool> = Vec::with_capacity(sd.fields.len());
                 for f in &sd.fields {
                     let desc = f
                         .annotations
@@ -88,20 +88,20 @@ impl<'ctx> CodegenBackend<'ctx> {
                         .find(|a| a.name == "描述" || a.name == "说明")
                         .and_then(|a| a.arg.clone());
                     let opt = f.annotations.iter().any(|a| a.name == "可选") || f.default.is_some();
-                    字段描述.push(desc);
-                    字段可选.push(opt);
+                    field_descs.push(desc);
+                    field_optional.push(opt);
                 }
-                let 字段弱: Vec<bool> = sd.fields.iter().map(|f| f.is_weak).collect();
+                let field_weak: Vec<bool> = sd.fields.iter().map(|f| f.is_weak).collect();
                 // 登记结构体 按 (包, 名字) 幂等
-                self.符号.register_struct(StructInfo {
-                    名字: sd.name.clone(),
-                    包: self.当前包.clone(),
-                    字段名,
-                    字段类型: 占位,
-                    字段默认,
-                    字段描述,
-                    字段可选,
-                    字段弱,
+                self.symbol.register_struct(StructInfo {
+                    name: sd.name.clone(),
+                    pkg: self.current_pkg.clone(),
+                    field_name,
+                    field_types: placeholder,
+                    field_defaults,
+                    field_descs,
+                    field_optional,
+                    field_weak,
                 });
             }
         }
@@ -113,36 +113,36 @@ impl<'ctx> CodegenBackend<'ctx> {
     /// 字段不一致 → 编译报错（否则 字段名/字段类型 错位 → 字段读错内存）。
     pub(super) fn resolve_struct_fields(&mut self, program: &Program) -> Result<(), String> {
         for stmt in &program.statements {
-            if let AstNode::结构体声明(sd) = stmt {
+            if let AstNode::StructDecl(sd) = stmt {
                 if !sd.type_params.is_empty() {
                     continue; // 泛型模板：实例化时才解析字段
                 }
                 let idx = self
-                    .符号
+                    .symbol
                     .cur_pkg_struct_index(&sd.name)
                     .ok_or_else(|| format!("内部错误：结构体 {} 未在第一趟登记", sd.name))?;
-                let 名字们: Vec<String> = sd.fields.iter().map(|f| f.name.clone()).collect();
-                if self.符号.结构体[idx as usize].字段名 != 名字们 {
+                let names: Vec<String> = sd.fields.iter().map(|f| f.name.clone()).collect();
+                if self.symbol.struct_def[idx as usize].field_name != names {
                     return Err(format!(
                         "结构体 {} 在包 {} 中重复定义且字段不一致",
                         sd.name,
-                        self.当前包.as_deref().unwrap_or("(无包)")
+                        self.current_pkg.as_deref().unwrap_or("(无包)")
                     ));
                 }
-                let 字段类型: Vec<QiType> = sd
+                let field_types: Vec<QiType> = sd
                     .fields
                     .iter()
-                    .map(|f| self.符号.resolve_type(&f.type_annotation))
+                    .map(|f| self.symbol.resolve_type(&f.type_annotation))
                     .collect();
-                for (f, &ft) in sd.fields.iter().zip(字段类型.iter()) {
-                    if f.is_weak && matches!(ft, QiType::装箱枚举(_)) {
+                for (f, &ft) in sd.fields.iter().zip(field_types.iter()) {
+                    if f.is_weak && matches!(ft, QiType::BoxedEnum(_)) {
                         return Err(format!(
                             "结构体 {} 的弱引用字段 `{}` 不能声明为装箱枚举（如 `选项<T>`），请直接声明为目标结构体/容器类型（如 `弱 {}: 目标类型`）",
                             sd.name, f.name, f.name
                         ));
                     }
                 }
-                self.符号.结构体[idx as usize].字段类型 = 字段类型;
+                self.symbol.struct_def[idx as usize].field_types = field_types;
             }
         }
         Ok(())
@@ -150,7 +150,7 @@ impl<'ctx> CodegenBackend<'ctx> {
 
     /// 第三趟：据最终字段类型建所有 LLVM struct 类型（顺序与索引一致）。
     pub(super) fn build_struct_llvm_types(&mut self) -> Result<(), String> {
-        self.结构体llvm.clear();
+        self.struct_llvm.clear();
         self.ensure_struct_llvm_types();
         Ok(())
     }
@@ -158,10 +158,10 @@ impl<'ctx> CodegenBackend<'ctx> {
     /// 补建 结构体llvm 缺口（泛型结构体实例在函数体生成期间迟到登记，
     /// LLVM 类型在首次使用时惰性补齐）。幂等。
     pub(super) fn ensure_struct_llvm_types(&mut self) {
-        for i in self.结构体llvm.len()..self.符号.结构体.len() {
-            let 字段类型 = self.符号.结构体[i].字段类型.clone();
-            let 名字 = self.符号.结构体[i].名字.clone();
-            let llvm字段: Vec<BasicTypeEnum> = 字段类型
+        for i in self.struct_llvm.len()..self.symbol.struct_def.len() {
+            let field_types = self.symbol.struct_def[i].field_types.clone();
+            let name = self.symbol.struct_def[i].name.clone();
+            let llvm_fields: Vec<BasicTypeEnum> = field_types
                 .iter()
                 .map(|t| {
                     self.llvm_basic_type(*t)
@@ -169,13 +169,13 @@ impl<'ctx> CodegenBackend<'ctx> {
                 })
                 .collect();
             // LLVM 类型名带包名 —— 跨包同名结构体不靠 LLVM 自动改名（.0 后缀）区分
-            let type_name = match &self.符号.结构体[i].包 {
-                Some(p) => format!("struct.{}.{}", p, 名字),
-                None => format!("struct.{}", 名字),
+            let type_name = match &self.symbol.struct_def[i].pkg {
+                Some(p) => format!("struct.{}.{}", p, name),
+                None => format!("struct.{}", name),
             };
             let st = self.ctx.opaque_struct_type(&type_name);
-            st.set_body(&llvm字段, false);
-            self.结构体llvm.push(st);
+            st.set_body(&llvm_fields, false);
+            self.struct_llvm.push(st);
         }
     }
 
@@ -184,10 +184,10 @@ impl<'ctx> CodegenBackend<'ctx> {
         &mut self,
         idx: u32,
     ) -> Result<inkwell::types::StructType<'ctx>, String> {
-        if idx as usize >= self.结构体llvm.len() {
+        if idx as usize >= self.struct_llvm.len() {
             self.ensure_struct_llvm_types();
         }
-        self.结构体llvm
+        self.struct_llvm
             .get(idx as usize)
             .copied()
             .ok_or_else(|| format!("结构体索引 {} 越界", idx))
@@ -200,23 +200,23 @@ impl<'ctx> CodegenBackend<'ctx> {
         lit: &StructLiteralExpression,
     ) -> Result<(BasicValueEnum<'ctx>, QiType), String> {
         let idx = if !lit.type_arguments.is_empty() {
-            let 实参: Vec<QiType> = lit
+            let args: Vec<QiType> = lit
                 .type_arguments
                 .iter()
-                .map(|t| self.符号.resolve_type(t))
+                .map(|t| self.symbol.resolve_type(t))
                 .collect();
-            if 实参.contains(&QiType::未知) {
+            if args.contains(&QiType::Unknown) {
                 return Err(format!(
                     "泛型结构体字面量 {} 的类型实参无法解析（未定义的类型？）",
                     lit.struct_name
                 ));
             }
-            self.符号
-                .instantiate_param_struct(&lit.struct_name, &实参)?
-        } else if let Some(idx) = self.符号.struct_index(&lit.struct_name) {
+            self.symbol
+                .instantiate_param_struct(&lit.struct_name, &args)?
+        } else if let Some(idx) = self.symbol.struct_index(&lit.struct_name) {
             idx
         } else if self
-            .符号
+            .symbol
             .generic_struct_templates
             .contains_key(&lit.struct_name)
         {
@@ -225,30 +225,33 @@ impl<'ctx> CodegenBackend<'ctx> {
                 lit.struct_name, lit.struct_name
             ));
         } else {
-            return Err(self.符号.struct_resolve_error(&lit.struct_name));
+            return Err(self.symbol.struct_resolve_error(&lit.struct_name));
         };
         let st = self.get_struct_llvm(idx)?;
 
         // 堆分配：size = LLVM 结构体大小（用 target-independent 常量占位不可靠，
         // 直接用 store 之前的 GEP 定位；分配大小取字段数*8 的保守上界，够放所有字段，
         // 与旧后端一致，指针可 GC 追踪）。这里用精确布局大小更稳：字段数*8。
-        let 字段数 = self
-            .符号
+        let field_count = self
+            .symbol
             .struct_info(idx)
-            .map(|s| s.字段名.len())
+            .map(|s| s.field_name.len())
             .unwrap_or(0);
-        let size = self.ctx.i64_type().const_int((字段数 as u64) * 8, false);
+        let size = self
+            .ctx
+            .i64_type()
+            .const_int((field_count as u64) * 8, false);
         // QI_ARC=1：走 RC 对象分配器（ptr-24 header + refcount=1 + 零初始化，
         // 且绕开 memory_manager 的全局 RwLock）；关闭时保持 qi_runtime_alloc 不变。
-        let alloc名 = if self.arc_enabled() {
+        let alloc_name = if self.arc_enabled() {
             "qi_obj_alloc"
         } else {
             "qi_runtime_alloc"
         };
         let alloc = self
             .module
-            .get_function(alloc名)
-            .ok_or_else(|| format!("运行时函数未声明: {}", alloc名))?;
+            .get_function(alloc_name)
+            .ok_or_else(|| format!("运行时函数未声明: {}", alloc_name))?;
         let cs = self
             .builder
             .build_call(alloc, &[size.into()], "structmem")
@@ -262,17 +265,17 @@ impl<'ctx> CodegenBackend<'ctx> {
         // ARC：先把「字面量没覆盖到的字符串字段」置 null（qi_runtime_alloc 不清零，
         // 否则后续字段赋值的旧值 release 会读到垃圾指针）。
         if self.arc_enabled() {
-            let 信息 = self
-                .符号
+            let info = self
+                .symbol
                 .struct_info(idx)
-                .map(|s| (s.字段名.clone(), s.字段类型.clone()));
-            if let Some((字段名, 字段类型)) = 信息 {
+                .map(|s| (s.field_name.clone(), s.field_types.clone()));
+            if let Some((field_name, field_types)) = info {
                 let ptrt = self.ctx.ptr_type(AddressSpace::default());
                 // zip 迭代：字段名/字段类型 结构上不可能越界（长度不一致只会少迭代，
                 // 且第二趟已强制两者一致）
-                for (fi, (名, ft)) in 字段名.iter().zip(字段类型.iter()).enumerate() {
-                    if *ft == QiType::字符串 && !lit.fields.iter().any(|fv| &fv.name == 名) {
-                        let fptr = self.field_ptr(base, st, fi as u32, 名)?;
+                for (fi, (nm, ft)) in field_name.iter().zip(field_types.iter()).enumerate() {
+                    if *ft == QiType::String && !lit.fields.iter().any(|fv| &fv.name == nm) {
+                        let fptr = self.field_ptr(base, st, fi as u32, nm)?;
                         self.builder
                             .build_store(fptr, ptrt.const_null())
                             .map_err(|e| e.to_string())?;
@@ -284,11 +287,11 @@ impl<'ctx> CodegenBackend<'ctx> {
         // 逐字段初始化（按字面量出现顺序，用字段名定索引）
         for fv in &lit.fields {
             let (fidx, ftype, is_weak) = self
-                .符号
+                .symbol
                 .struct_info(idx)
                 .and_then(|s| {
                     let (fi, ft) = s.lookup_field(&fv.name)?;
-                    let weak = s.字段弱.get(fi as usize).copied().unwrap_or(false);
+                    let weak = s.field_weak.get(fi as usize).copied().unwrap_or(false);
                     Some((fi, ft, weak))
                 })
                 .ok_or_else(|| format!("结构体 {} 无字段 {}", lit.struct_name, fv.name))?;
@@ -311,7 +314,7 @@ impl<'ctx> CodegenBackend<'ctx> {
 
         // ── spread 更新 / 字段默认值：填充「未被显式提供」的字段 ──
         // 显式字段优先：拷贝/默认都跳过已提供字段（两个集合天然不相交，顺序无关）。
-        let 已提供: std::collections::HashSet<String> =
+        let provided: std::collections::HashSet<String> =
             lit.fields.iter().map(|f| f.name.clone()).collect();
 
         if let Some(base_node) = &lit.spread_base {
@@ -319,39 +322,45 @@ impl<'ctx> CodegenBackend<'ctx> {
             let (base_val, base_type) = self
                 .emit_expr(base_node)?
                 .ok_or_else(|| "展开语法 .. 的基值无值".to_string())?;
-            if base_type != QiType::结构体(idx) {
+            if base_type != QiType::Struct(idx) {
                 return Err(format!(
                     "展开语法 ..基 的类型必须与 {} 一致，实际是 {}",
                     lit.struct_name,
-                    self.符号.type_name(base_type)
+                    self.symbol.type_name(base_type)
                 ));
             }
             let base_ptr = base_val.into_pointer_value();
-            let (字段名, 字段类型, 字段弱) = self
-                .符号
+            let (field_name, field_types, field_weak) = self
+                .symbol
                 .struct_info(idx)
-                .map(|s| (s.字段名.clone(), s.字段类型.clone(), s.字段弱.clone()))
+                .map(|s| {
+                    (
+                        s.field_name.clone(),
+                        s.field_types.clone(),
+                        s.field_weak.clone(),
+                    )
+                })
                 .ok_or_else(|| format!("结构体 {} 信息缺失", lit.struct_name))?;
-            for (fi, (名, ft)) in 字段名.iter().zip(字段类型.iter()).enumerate() {
-                if 已提供.contains(名) {
+            for (fi, (nm, ft)) in field_name.iter().zip(field_types.iter()).enumerate() {
+                if provided.contains(nm) {
                     continue;
                 }
-                let is_weak = 字段弱.get(fi).copied().unwrap_or(false);
+                let is_weak = field_weak.get(fi).copied().unwrap_or(false);
                 // load base.名 → （强 RC 则 retain）→ store 到新对象同名槽
-                let src = self.field_ptr(base_ptr, st, fi as u32, 名)?;
+                let src = self.field_ptr(base_ptr, st, fi as u32, nm)?;
                 let llvmt = self
                     .llvm_basic_type(*ft)
-                    .ok_or_else(|| format!("字段 {} 类型无效", 名))?;
+                    .ok_or_else(|| format!("字段 {} 类型无效", nm))?;
                 let v = self
                     .builder
-                    .build_load(llvmt, src, 名)
+                    .build_load(llvmt, src, nm)
                     .map_err(|e| e.to_string())?;
                 // ARC 关键：从基值 load 出的强 RC 字段是 BORROWED，新对象多持一份引用
                 // → 必须 retain；弱字段不增引用计数。
                 if !is_weak && self.arc_enabled() {
                     self.arc_retain_any(v, *ft);
                 }
-                let dst = self.field_ptr(base, st, fi as u32, 名)?;
+                let dst = self.field_ptr(base, st, fi as u32, nm)?;
                 self.builder
                     .build_store(dst, v)
                     .map_err(|e| e.to_string())?;
@@ -364,23 +373,29 @@ impl<'ctx> CodegenBackend<'ctx> {
         } else {
             // 无 spread：用字段默认值填「未显式提供且声明了默认值」的字段；
             // 未提供且无默认 → 保持零/空初值（沿用既有语义，不报错）。
-            let (字段名, 字段类型, 字段默认) = self
-                .符号
+            let (field_name, field_types, field_defaults) = self
+                .symbol
                 .struct_info(idx)
-                .map(|s| (s.字段名.clone(), s.字段类型.clone(), s.字段默认.clone()))
+                .map(|s| {
+                    (
+                        s.field_name.clone(),
+                        s.field_types.clone(),
+                        s.field_defaults.clone(),
+                    )
+                })
                 .ok_or_else(|| format!("结构体 {} 信息缺失", lit.struct_name))?;
-            for (fi, 名) in 字段名.iter().enumerate() {
-                if 已提供.contains(名) {
+            for (fi, nm) in field_name.iter().enumerate() {
+                if provided.contains(nm) {
                     continue;
                 }
-                let def_node = match 字段默认.get(fi).and_then(|d| d.as_ref()) {
+                let def_node = match field_defaults.get(fi).and_then(|d| d.as_ref()) {
                     Some(n) => n.clone(),
                     None => continue,
                 };
-                let ft = 字段类型[fi];
+                let ft = field_types[fi];
                 let (mut v, vt) = self
                     .emit_expr(&def_node)?
-                    .ok_or_else(|| format!("字段 {} 默认值无值", 名))?;
+                    .ok_or_else(|| format!("字段 {} 默认值无值", nm))?;
                 if ft.is_float() && !vt.is_float() {
                     v = self.int_to_float_val(v)?;
                 }
@@ -389,14 +404,14 @@ impl<'ctx> CodegenBackend<'ctx> {
                 if self.arc_enabled() && v.is_pointer_value() {
                     self.arc_store_rc_slot(v, &def_node, ft);
                 }
-                let dst = self.field_ptr(base, st, fi as u32, 名)?;
+                let dst = self.field_ptr(base, st, fi as u32, nm)?;
                 self.builder
                     .build_store(dst, v)
                     .map_err(|e| e.to_string())?;
             }
         }
 
-        Ok((base.into(), QiType::结构体(idx)))
+        Ok((base.into(), QiType::Struct(idx)))
     }
 
     /// 字段访问 x.字段 → GEP + load，返回 (值, 字段类型)。
@@ -408,7 +423,7 @@ impl<'ctx> CodegenBackend<'ctx> {
         let (base, idx) = self.eval_struct_ptr(object)?;
         let st = self.get_struct_llvm(idx)?;
         let (fidx, ftype) = self
-            .符号
+            .symbol
             .struct_info(idx)
             .and_then(|s| s.lookup_field(field))
             .ok_or_else(|| format!("结构体无字段 {}", field))?;
@@ -428,7 +443,7 @@ impl<'ctx> CodegenBackend<'ctx> {
         // 表达式拥有对象 的 字段访问表达式 分支引用的是同一个 字段基是临时。
         if self.arc_enabled() && self.field_base_is_temp(object) {
             self.arc_retain_any(v, ftype);
-            self.arc_release_any(base.into(), QiType::结构体(idx));
+            self.arc_release_any(base.into(), QiType::Struct(idx));
         }
         Ok((v, ftype))
     }
@@ -443,11 +458,11 @@ impl<'ctx> CodegenBackend<'ctx> {
         let (base, idx) = self.eval_struct_ptr(object)?;
         let st = self.get_struct_llvm(idx)?;
         let (fidx, ftype, is_weak) = self
-            .符号
+            .symbol
             .struct_info(idx)
             .and_then(|s| {
                 let (fi, ft) = s.lookup_field(field)?;
-                let weak = s.字段弱.get(fi as usize).copied().unwrap_or(false);
+                let weak = s.field_weak.get(fi as usize).copied().unwrap_or(false);
                 Some((fi, ft, weak))
             })
             .ok_or_else(|| format!("结构体无字段 {}", field))?;
@@ -519,14 +534,14 @@ fn is_const_literal_default(node: &AstNode) -> bool {
     use crate::parser::ast::LiteralValue;
     matches!(
         node,
-        AstNode::字面量表达式(lit)
+        AstNode::LiteralExpr(lit)
             if matches!(
                 lit.value,
-                LiteralValue::整数(_)
-                    | LiteralValue::浮点数(_)
-                    | LiteralValue::字符串(_)
-                    | LiteralValue::布尔(_)
-                    | LiteralValue::字符(_)
+                LiteralValue::Int(_)
+                    | LiteralValue::Float(_)
+                    | LiteralValue::String(_)
+                    | LiteralValue::Bool(_)
+                    | LiteralValue::Char(_)
             )
     )
 }

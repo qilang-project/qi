@@ -184,14 +184,14 @@ pub fn workspace_override(current_file: &Path, alias: &str) -> Option<PathBuf> {
 }
 
 pub fn is_exact_version(raw: &str) -> bool {
-    let mut 段数 = 0;
-    for 段 in raw.split('.') {
-        if 段.is_empty() || !段.chars().all(|c| c.is_ascii_digit()) {
+    let mut seg_count = 0;
+    for segment in raw.split('.') {
+        if segment.is_empty() || !segment.chars().all(|c| c.is_ascii_digit()) {
             return false;
         }
-        段数 += 1;
+        seg_count += 1;
     }
-    段数 == 3
+    seg_count == 3
 }
 
 impl ManifestDependency {
@@ -442,10 +442,10 @@ struct LockDependencyEntry {
 /// 从 qi.lock 里读出的一条注册中心包锁定信息。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LockedPackage {
-    pub 名称: String,
-    pub 版本: String,
+    pub ident_name: String,
+    pub version: String,
     pub sha256: String,
-    pub 来源: String,
+    pub source_url: String,
 }
 
 /// 读取项目 qi.lock 里锁定的注册中心包（按名称索引）。
@@ -454,35 +454,35 @@ pub struct LockedPackage {
 /// 注册中心装下来的。lock 不存在 / 解析不动一律返回空表：lock 是**加速与钉死**
 /// 的手段，不是必需品，坏 lock 不该让 `qi 包 安装` 整个走不下去。
 pub fn read_registry_lock(project_root: &Path) -> HashMap<String, LockedPackage> {
-    let mut 结果 = HashMap::new();
-    let Ok(内容) = std::fs::read_to_string(project_root.join("qi.lock")) else {
-        return 结果;
+    let mut result = HashMap::new();
+    let Ok(content) = std::fs::read_to_string(project_root.join("qi.lock")) else {
+        return result;
     };
     // 跟读 qi.toml 走同一条归一化：中文裸键在 TOML 1.0 里非法，
     // 工具自己写出来的 lock 是带引号的，但 qi.lock 是要提交进 git、
     // 也可能被人手改的，手写的 `名称 = "…"` 不该直接被当成坏文件丢掉。
-    let Ok(lock) = toml::from_str::<LockFile>(&normalize_manifest_text(&内容)) else {
-        return 结果;
+    let Ok(lock) = toml::from_str::<LockFile>(&normalize_manifest_text(&content)) else {
+        return result;
     };
-    for 条目 in lock.packages {
-        let (Some(sha256), Some(版本)) = (条目.sha256.clone(), 条目.version.clone()) else {
+    for entry in lock.packages {
+        let (Some(sha256), Some(version)) = (entry.sha256.clone(), entry.version.clone()) else {
             continue;
         };
-        if 条目.source == "workspace" || 条目.source == "path" || 条目.source.starts_with("git+")
+        if entry.source == "workspace" || entry.source == "path" || entry.source.starts_with("git+")
         {
             continue;
         }
-        结果.insert(
-            条目.name.clone(),
+        result.insert(
+            entry.name.clone(),
             LockedPackage {
-                名称: 条目.name,
-                版本,
+                ident_name: entry.name,
+                version,
                 sha256,
-                来源: 条目.source,
+                source_url: entry.source,
             },
         );
     }
-    结果
+    result
 }
 
 impl ResolvedPackageManifest {
@@ -756,7 +756,7 @@ impl ResolvedPackageManifest {
 
     /// 项目清单里声明的全部注册中心依赖（别名 → 版本），已按别名排序。
     pub fn registry_dependencies(&self) -> Vec<(String, String)> {
-        let mut 结果: Vec<(String, String)> = self
+        let mut result: Vec<(String, String)> = self
             .manifest
             .dependencies
             .iter()
@@ -765,8 +765,8 @@ impl ResolvedPackageManifest {
                 _ => None,
             })
             .collect();
-        结果.sort_by(|a, b| a.0.cmp(&b.0));
-        结果
+        result.sort_by(|a, b| a.0.cmp(&b.0));
+        result
     }
 
     pub fn write_lock_file_for_entry(entry_file: &Path) -> Result<Option<PathBuf>, String> {
@@ -859,14 +859,14 @@ fn collect_lock_package(
                 .as_ref()
                 .and_then(|manifest| manifest.manifest.package.as_ref())
                 .and_then(|pkg| pkg.version.clone())
-                .or_else(|| dep_marker.as_ref().map(|m| m.版本.clone()))
+                .or_else(|| dep_marker.as_ref().map(|m| m.version.clone()))
                 .or_else(|| dep.version().map(|v| v.to_string()));
             let dep_path = Some(resolved.root_dir.display().to_string());
             let dep_source = resolved
                 .remote
                 .as_ref()
                 .map(|spec| format!("git+{}", spec.coordinate()))
-                .or_else(|| dep_marker.as_ref().map(|m| m.来源.clone()));
+                .or_else(|| dep_marker.as_ref().map(|m| m.source_url.clone()));
             let dep_commit = resolved
                 .remote
                 .as_ref()
@@ -1124,49 +1124,51 @@ Web = "github.com/liliang-cn/qi-web@v1.0"
     /// —— 供应链校验假绿是最不能接受的一类 bug，所以钉一条回归。
     #[test]
     fn test_lockfile_roundtrip_with_sha256() {
-        let 临时 = TempDir::new().unwrap();
-        let 项目 = 临时.path().join("工程");
-        let 包 = 项目.join("qi_packages").join("海龟");
-        std::fs::create_dir_all(&包).unwrap();
+        let tmp = TempDir::new().unwrap();
+        let item = tmp.path().join("工程");
+        let pkg = item.join("qi_packages").join("海龟");
+        std::fs::create_dir_all(&pkg).unwrap();
         std::fs::write(
-            项目.join("qi.toml"),
+            item.join("qi.toml"),
             "[包]\n名称 = \"应用\"\n\n[依赖]\n海龟 = \"0.1.0\"\n",
         )
         .unwrap();
         std::fs::write(
-            包.join("qi.toml"),
+            pkg.join("qi.toml"),
             "[包]\n名称 = \"海龟\"\n版本 = \"0.1.0\"\n",
         )
         .unwrap();
-        std::fs::write(包.join("海龟.qi"), "包 海龟;\n").unwrap();
+        std::fs::write(pkg.join("海龟.qi"), "包 海龟;\n").unwrap();
         // 用 toml 序列化写标记（中文键会被自动加引号），跟 install::写标记 同形；
         // 手写裸键在 TOML 1.0 里非法，那样这条测试验的就不是 lock 而是归一化了。
         std::fs::write(
-            包.join(install::MARKER_FILE_NAME),
+            pkg.join(install::MARKER_FILE_NAME),
             toml::to_string_pretty(&install::InstallMarker {
-                名称: "海龟".to_string(),
-                版本: "0.1.0".to_string(),
+                ident_name: "海龟".to_string(),
+                version: "0.1.0".to_string(),
                 sha256: "deadbeef".to_string(),
-                来源: "https://pkg.qilang.org".to_string(),
+                source_url: "https://pkg.qilang.org".to_string(),
             })
             .unwrap(),
         )
         .unwrap();
 
-        let 清单 = ResolvedPackageManifest::load_dir(&项目).unwrap().unwrap();
-        ResolvedPackageManifest::write_lock_file_for_manifest(&清单).unwrap();
+        let manifest = ResolvedPackageManifest::load_dir(&item).unwrap().unwrap();
+        ResolvedPackageManifest::write_lock_file_for_manifest(&manifest).unwrap();
 
-        let 读回 = read_registry_lock(&清单.root_dir);
-        let 条目 = 读回.get("海龟").expect("lock 里应有海龟这条注册中心记录");
-        assert_eq!(条目.版本, "0.1.0");
-        assert_eq!(条目.sha256, "deadbeef");
-        assert_eq!(条目.来源, "https://pkg.qilang.org");
+        let read_val_back = read_registry_lock(&manifest.root_dir);
+        let entry = read_val_back
+            .get("海龟")
+            .expect("lock 里应有海龟这条注册中心记录");
+        assert_eq!(entry.version, "0.1.0");
+        assert_eq!(entry.sha256, "deadbeef");
+        assert_eq!(entry.source_url, "https://pkg.qilang.org");
     }
 
     #[test]
     fn test_normalize_preserves_quoted_keys() {
-        let 原文 = "\"格式版本\" = 1\n\n[[\"包\"]]\n\"名称\" = \"海龟\"\n";
-        assert_eq!(normalize_manifest_text(原文), 原文);
+        let orig_text = "\"格式版本\" = 1\n\n[[\"包\"]]\n\"名称\" = \"海龟\"\n";
+        assert_eq!(normalize_manifest_text(orig_text), orig_text);
         // 裸中文键仍然要补引号
         assert!(normalize_manifest_text("[[包]]\n名称 = \"x\"\n").contains("[[\"包\"]]"));
     }
@@ -1325,7 +1327,7 @@ Web = "github.com/liliang-cn/qi-web@v1.0"
 }
 
 #[cfg(test)]
-mod 工作区覆盖测试 {
+mod test_workspace_overrides {
     use super::*;
 
     #[test]

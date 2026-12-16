@@ -53,18 +53,18 @@ fn struct_key(idx: u32) -> String {
 fn array_key(e: ElemType) -> String {
     format!("a{:?}", e)
 }
-fn enum_key(idx: u32, 装箱: bool) -> String {
-    format!("{}{}", if 装箱 { "be" } else { "e" }, idx)
+fn enum_key(idx: u32, boxed: bool) -> String {
+    format!("{}{}", if boxed { "be" } else { "e" }, idx)
 }
 
 impl<'ctx> CodegenBackend<'ctx> {
     /// Qi 类型 → DIType，带展开深度预算。深度是**结构层数**，不是指针跳数。
-    pub(super) fn dbg_type_depth(&mut self, t: QiType, 深度: u8) -> Option<DIType<'ctx>> {
+    pub(super) fn dbg_type_depth(&mut self, t: QiType, depth_val: u8) -> Option<DIType<'ctx>> {
         match t {
-            QiType::结构体(idx) => self.dbg_struct_type(idx, 深度),
-            QiType::数组(e) => self.dbg_array_type(e, 深度),
-            QiType::枚举(idx) => self.dbg_enum_tag_type(idx),
-            QiType::装箱枚举(idx) => self.dbg_boxed_enum_type(idx, 深度),
+            QiType::Struct(idx) => self.dbg_struct_type(idx, depth_val),
+            QiType::Array(e) => self.dbg_array_type(e, depth_val),
+            QiType::Enum(idx) => self.dbg_enum_tag_type(idx),
+            QiType::BoxedEnum(idx) => self.dbg_boxed_enum_type(idx, depth_val),
             // 其余（基础类型 / 字符串 / 函数值 / 通道 / 未来 / 裸指针）走原有近似。
             _ => self.dbg_scalar_type(t),
         }
@@ -73,162 +73,162 @@ impl<'ctx> CodegenBackend<'ctx> {
     /// 结构体 → `引用 → DW_TAG_structure_type{ 逐字段 DW_TAG_member }`。
     /// 字段名是中文原名，偏移/大小从 TargetData 取（`{ptr, i1, i64}` 的第三个字段
     /// 在 16 不在 9 —— 手算这个迟早算错，问 LLVM 最省事）。
-    fn dbg_struct_type(&mut self, idx: u32, 深度: u8) -> Option<DIType<'ctx>> {
-        if 深度 == 0 {
+    fn dbg_struct_type(&mut self, idx: u32, depth_val: u8) -> Option<DIType<'ctx>> {
+        if depth_val == 0 {
             return self.dbg_opaque_ptr();
         }
-        let 键 = (struct_key(idx), 深度);
-        if let Some(t) = self.调试.as_ref()?.复合类型.get(&键) {
+        let key = (struct_key(idx), depth_val);
+        if let Some(t) = self.debug.as_ref()?.compound_ty.get(&key) {
             return Some(*t);
         }
         // 结构体信息要先复制出来：下面递归建字段 DIType 会 &mut self。
-        let (名字, 字段名, 字段类型) = {
-            let 信息 = self.符号.struct_info(idx)?;
+        let (name, field_name, field_types) = {
+            let info = self.symbol.struct_info(idx)?;
             (
-                信息.名字.clone(),
-                信息.字段名.clone(),
-                信息.字段类型.clone(),
+                info.name.clone(),
+                info.field_name.clone(),
+                info.field_types.clone(),
             )
         };
         let st = self.get_struct_llvm(idx).ok()?;
         // 字段名/字段类型 长度不一致是登记期的内部错误，这里宁可不发条目也不越界。
-        if 字段名.len() != 字段类型.len() {
+        if field_name.len() != field_types.len() {
             return self.dbg_opaque_ptr();
         }
 
         // 先把字段的 DIType 全部建好（递归，期间不能持有 self.调试 的借用）。
-        let mut 字段di: Vec<DIType<'ctx>> = Vec::with_capacity(字段类型.len());
-        for t in &字段类型 {
+        let mut field_di: Vec<DIType<'ctx>> = Vec::with_capacity(field_types.len());
+        for t in &field_types {
             let dt = self
-                .dbg_type_depth(*t, 深度 - 1)
+                .dbg_type_depth(*t, depth_val - 1)
                 .or_else(|| self.dbg_opaque_ptr())?;
-            字段di.push(dt);
+            field_di.push(dt);
         }
 
-        let (整体位宽, 对齐位) = self.dbg_layout(&st);
-        let 偏移: Vec<u64> = (0..字段名.len())
+        let (total_bit_width, align_bits) = self.dbg_layout(&st);
+        let offset: Vec<u64> = (0..field_name.len())
             .map(|i| self.dbg_field_offset(st, i as u32))
             .collect();
 
-        let d = self.调试.as_mut()?;
-        let 文件 = d.单元.get_file();
-        let 作用域 = d.单元.as_debug_info_scope();
-        let 成员: Vec<DIType<'ctx>> = 字段名
+        let d = self.debug.as_mut()?;
+        let file = d.unit.get_file();
+        let scope = d.unit.as_debug_info_scope();
+        let members: Vec<DIType<'ctx>> = field_name
             .iter()
             .enumerate()
-            .map(|(i, 名)| {
-                d.生成器
+            .map(|(i, nm)| {
+                d.gen
                     .create_member_type(
-                        作用域,
-                        名,
-                        文件,
+                        scope,
+                        nm,
+                        file,
                         0,
-                        字段di[i].get_size_in_bits(),
-                        字段di[i].get_align_in_bits(),
-                        偏移[i] * 8,
+                        field_di[i].get_size_in_bits(),
+                        field_di[i].get_align_in_bits(),
+                        offset[i] * 8,
                         DIFlagsConstants::PUBLIC,
-                        字段di[i],
+                        field_di[i],
                     )
                     .as_type()
             })
             .collect();
-        let 复合 = d.生成器.create_struct_type(
-            作用域,
-            &名字,
-            文件,
+        let compound = d.gen.create_struct_type(
+            scope,
+            &name,
+            file,
             0,
-            整体位宽,
-            对齐位,
+            total_bit_width,
+            align_bits,
             DIFlagsConstants::PUBLIC,
             None,
-            &成员,
+            &members,
             0,
             None,
             // unique_id 带深度：同一结构体的不同深度副本是**不同**的类型条目，
             // 共用 id 会被 LLVM 的类型去重合并掉，深层那份就没了。
-            &format!("qi.s{}.d{}", idx, 深度),
+            &format!("qi.s{}.d{}", idx, depth_val),
         );
-        let 引用 = d
-            .生成器
-            .create_reference_type(复合.as_type(), DW_TAG_REFERENCE_TYPE)
+        let ref_val = d
+            .gen
+            .create_reference_type(compound.as_type(), DW_TAG_REFERENCE_TYPE)
             .as_type();
-        d.复合类型.insert(键, 引用);
-        Some(引用)
+        d.compound_ty.insert(key, ref_val);
+        Some(ref_val)
     }
 
     /// 数组 → `引用 → { 长度: 整数, 首元素: T }`。只有这两个成员，见模块头。
-    fn dbg_array_type(&mut self, e: ElemType, 深度: u8) -> Option<DIType<'ctx>> {
-        if 深度 == 0 {
+    fn dbg_array_type(&mut self, e: ElemType, depth_val: u8) -> Option<DIType<'ctx>> {
+        if depth_val == 0 {
             return self.dbg_opaque_ptr();
         }
-        let 键 = (array_key(e), 深度);
-        if let Some(t) = self.调试.as_ref()?.复合类型.get(&键) {
+        let key = (array_key(e), depth_val);
+        if let Some(t) = self.debug.as_ref()?.compound_ty.get(&key) {
             return Some(*t);
         }
-        let 元素di = self
-            .dbg_type_depth(e.scalar(), 深度 - 1)
+        let elem_di = self
+            .dbg_type_depth(e.scalar(), depth_val - 1)
             .or_else(|| self.dbg_opaque_ptr())?;
-        let 长度di = self.dbg_scalar_type(QiType::整数)?;
+        let len_di = self.dbg_scalar_type(QiType::Int)?;
         // 首元素的字节偏移 = 一个「槽」的宽度。数组访问走
         // `GEP(元素llvm类型, base, 下标+1)`，所以槽宽就是元素 LLVM 类型的 ABI 大小
         // —— 这里照抄那份真相，不假设它是 8（布尔元素目前确实不是，见报告）。
-        let 槽宽 = {
+        let slot_width = {
             let et = self.elem_llvm_type(e);
             self.dbg_layout(&et).0 / 8
         };
-        let 元素名 = elem_type_name(e);
+        let elem_name = elem_type_name(e);
 
-        let d = self.调试.as_mut()?;
-        let 文件 = d.单元.get_file();
-        let 作用域 = d.单元.as_debug_info_scope();
-        let 长度成员 = d
-            .生成器
+        let d = self.debug.as_mut()?;
+        let file = d.unit.get_file();
+        let scope = d.unit.as_debug_info_scope();
+        let len_member = d
+            .gen
             .create_member_type(
-                作用域,
+                scope,
                 "长度",
-                文件,
+                file,
                 0,
                 64,
                 64,
                 0,
                 DIFlagsConstants::PUBLIC,
-                长度di,
+                len_di,
             )
             .as_type();
-        let 首成员 = d
-            .生成器
+        let first_member = d
+            .gen
             .create_member_type(
-                作用域,
+                scope,
                 "首元素",
-                文件,
+                file,
                 0,
-                元素di.get_size_in_bits(),
-                元素di.get_align_in_bits(),
-                槽宽 * 8,
+                elem_di.get_size_in_bits(),
+                elem_di.get_align_in_bits(),
+                slot_width * 8,
                 DIFlagsConstants::PUBLIC,
-                元素di,
+                elem_di,
             )
             .as_type();
-        let 复合 = d.生成器.create_struct_type(
-            作用域,
-            &format!("数组<{}>", 元素名),
-            文件,
+        let compound = d.gen.create_struct_type(
+            scope,
+            &format!("数组<{}>", elem_name),
+            file,
             0,
-            (槽宽 + 8) * 8,
+            (slot_width + 8) * 8,
             64,
             DIFlagsConstants::PUBLIC,
             None,
-            &[长度成员, 首成员],
+            &[len_member, first_member],
             0,
             None,
-            &format!("qi.arr.{:?}.d{}", e, 深度),
+            &format!("qi.arr.{:?}.d{}", e, depth_val),
         );
-        let 引用 = d
-            .生成器
-            .create_reference_type(复合.as_type(), DW_TAG_REFERENCE_TYPE)
+        let ref_val = d
+            .gen
+            .create_reference_type(compound.as_type(), DW_TAG_REFERENCE_TYPE)
             .as_type();
-        d.复合类型.insert(键, 引用);
-        Some(引用)
+        d.compound_ty.insert(key, ref_val);
+        Some(ref_val)
     }
 
     /// 无载荷枚举 → DW_TAG_enumeration_type（i64 底层）。
@@ -239,30 +239,33 @@ impl<'ctx> CodegenBackend<'ctx> {
 
     /// 建（或取缓存）某枚举的 tag 枚举类型。装箱枚举的 `标记` 成员也用它。
     fn dbg_enum_tag(&mut self, idx: u32) -> Option<DIType<'ctx>> {
-        let 键 = (enum_key(idx, false), 0u8);
-        if let Some(t) = self.调试.as_ref()?.复合类型.get(&键) {
+        let key = (enum_key(idx, false), 0u8);
+        if let Some(t) = self.debug.as_ref()?.compound_ty.get(&key) {
             return Some(*t);
         }
-        let (名字, 变体): (String, Vec<(String, i64)>) = {
-            let 信息 = self.符号.枚举.get(idx as usize)?;
+        let (name, variant): (String, Vec<(String, i64)>) = {
+            let info = self.symbol.enum_def.get(idx as usize)?;
             (
-                super::super::enum_gen::enum_display_name(&信息.名字),
-                信息.变体.iter().map(|v| (v.名字.clone(), v.tag)).collect(),
+                super::super::enum_gen::enum_display_name(&info.name),
+                info.variant
+                    .iter()
+                    .map(|v| (v.name.clone(), v.tag))
+                    .collect(),
             )
         };
-        let 底层 = self.dbg_scalar_type(QiType::整数)?;
-        let d = self.调试.as_mut()?;
-        let 文件 = d.单元.get_file();
-        let 作用域 = d.单元.as_debug_info_scope();
-        let 枚举项: Vec<_> = 变体
+        let underlying = self.dbg_scalar_type(QiType::Int)?;
+        let d = self.debug.as_mut()?;
+        let file = d.unit.get_file();
+        let scope = d.unit.as_debug_info_scope();
+        let enum_items: Vec<_> = variant
             .iter()
-            .map(|(名, tag)| d.生成器.create_enumerator(名, *tag, false))
+            .map(|(nm, tag)| d.gen.create_enumerator(nm, *tag, false))
             .collect();
         let t = d
-            .生成器
-            .create_enumeration_type(作用域, &名字, 文件, 0, 64, 64, &枚举项, 底层)
+            .gen
+            .create_enumeration_type(scope, &name, file, 0, 64, 64, &enum_items, underlying)
             .as_type();
-        d.复合类型.insert(键, t);
+        d.compound_ty.insert(key, t);
         Some(t)
     }
 
@@ -273,33 +276,33 @@ impl<'ctx> CodegenBackend<'ctx> {
     /// 只有 Rust 在用，lldb 对 C 语言 CU 不认）。所以载荷一律标成 整数，
     /// 显示的是**位模式**：整数载荷直接可读，浮点/字符串载荷得自己解释。
     /// 至少 `标记` 是准的 —— 知道当前是哪个变体，比什么都没有强得多。
-    fn dbg_boxed_enum_type(&mut self, idx: u32, 深度: u8) -> Option<DIType<'ctx>> {
-        if 深度 == 0 {
+    fn dbg_boxed_enum_type(&mut self, idx: u32, depth_val: u8) -> Option<DIType<'ctx>> {
+        if depth_val == 0 {
             return self.dbg_opaque_ptr();
         }
-        let 键 = (enum_key(idx, true), 深度);
-        if let Some(t) = self.调试.as_ref()?.复合类型.get(&键) {
+        let key = (enum_key(idx, true), depth_val);
+        if let Some(t) = self.debug.as_ref()?.compound_ty.get(&key) {
             return Some(*t);
         }
-        let (名字, 载荷槽数) = {
-            let 信息 = self.符号.枚举.get(idx as usize)?;
+        let (name, payload_slot_count) = {
+            let info = self.symbol.enum_def.get(idx as usize)?;
             (
-                super::super::enum_gen::enum_display_name(&信息.名字),
-                信息.最大载荷槽,
+                super::super::enum_gen::enum_display_name(&info.name),
+                info.max_payload_slots,
             )
         };
         let tagdi = self.dbg_enum_tag(idx)?;
-        let 整数di = self.dbg_scalar_type(QiType::整数)?;
+        let int_di = self.dbg_scalar_type(QiType::Int)?;
 
-        let d = self.调试.as_mut()?;
-        let 文件 = d.单元.get_file();
-        let 作用域 = d.单元.as_debug_info_scope();
-        let mut 成员: Vec<DIType<'ctx>> = vec![d
-            .生成器
+        let d = self.debug.as_mut()?;
+        let file = d.unit.get_file();
+        let scope = d.unit.as_debug_info_scope();
+        let mut members: Vec<DIType<'ctx>> = vec![d
+            .gen
             .create_member_type(
-                作用域,
+                scope,
                 "标记",
-                文件,
+                file,
                 0,
                 64,
                 64,
@@ -308,49 +311,49 @@ impl<'ctx> CodegenBackend<'ctx> {
                 tagdi,
             )
             .as_type()];
-        for i in 0..载荷槽数 {
-            成员.push(
-                d.生成器
+        for i in 0..payload_slot_count {
+            members.push(
+                d.gen
                     .create_member_type(
-                        作用域,
+                        scope,
                         &format!("载荷{}", i),
-                        文件,
+                        file,
                         0,
                         64,
                         64,
                         ((i as u64) + 1) * 64,
                         DIFlagsConstants::PUBLIC,
-                        整数di,
+                        int_di,
                     )
                     .as_type(),
             );
         }
-        let 复合 = d.生成器.create_struct_type(
-            作用域,
-            &名字,
-            文件,
+        let compound = d.gen.create_struct_type(
+            scope,
+            &name,
+            file,
             0,
-            ((载荷槽数 as u64) + 1) * 64,
+            ((payload_slot_count as u64) + 1) * 64,
             64,
             DIFlagsConstants::PUBLIC,
             None,
-            &成员,
+            &members,
             0,
             None,
-            &format!("qi.be{}.d{}", idx, 深度),
+            &format!("qi.be{}.d{}", idx, depth_val),
         );
-        let 引用 = d
-            .生成器
-            .create_reference_type(复合.as_type(), DW_TAG_REFERENCE_TYPE)
+        let ref_val = d
+            .gen
+            .create_reference_type(compound.as_type(), DW_TAG_REFERENCE_TYPE)
             .as_type();
-        d.复合类型.insert(键, 引用);
-        Some(引用)
+        d.compound_ty.insert(key, ref_val);
+        Some(ref_val)
     }
 
     /// LLVM 类型的 (位宽, 对齐位)。没有 TargetData 时（单测路径）退回 64/64
     /// —— qi 的槽本来就都是 8 字节，退化值不会把常见形状算错。
     fn dbg_layout(&self, t: &dyn inkwell::types::AnyType<'ctx>) -> (u64, u32) {
-        match self.目标数据.as_ref() {
+        match self.target_data.as_ref() {
             Some(td) => (td.get_bit_size(t), td.get_abi_alignment(t) * 8),
             None => (64, 64),
         }
@@ -358,7 +361,7 @@ impl<'ctx> CodegenBackend<'ctx> {
 
     /// 结构体第 i 个字段的**字节**偏移。没有 TargetData 时退回 i*8。
     fn dbg_field_offset(&self, st: inkwell::types::StructType<'ctx>, i: u32) -> u64 {
-        match self.目标数据.as_ref() {
+        match self.target_data.as_ref() {
             Some(td) => td.offset_of_element(&st, i).unwrap_or((i as u64) * 8),
             None => (i as u64) * 8,
         }
@@ -366,35 +369,35 @@ impl<'ctx> CodegenBackend<'ctx> {
 
     /// 不透明 `void*`（深度耗尽 / 拿不到布局时的兜底）。与旧行为一致。
     pub(super) fn dbg_opaque_ptr(&mut self) -> Option<DIType<'ctx>> {
-        let d = self.调试.as_mut()?;
-        if d.不透明指针.is_none() {
+        let d = self.debug.as_mut()?;
+        if d.opaque_ptr.is_none() {
             let u = d
-                .生成器
+                .gen
                 .create_basic_type("字节", 8, DW_ATE_SIGNED_CHAR, DIFlagsConstants::PUBLIC)
                 .ok()?;
-            let p = d.生成器.create_pointer_type(
+            let p = d.gen.create_pointer_type(
                 "指针",
                 u.as_type(),
                 64,
                 64,
                 inkwell::AddressSpace::default(),
             );
-            d.不透明指针 = Some(p.as_type());
+            d.opaque_ptr = Some(p.as_type());
         }
-        d.不透明指针
+        d.opaque_ptr
     }
 }
 
 /// 元素类型的显示名（进 `数组<…>` 的类型名）。
 fn elem_type_name(e: ElemType) -> &'static str {
     match e {
-        ElemType::整数 => "整数",
-        ElemType::浮点数 => "浮点数",
-        ElemType::布尔 => "布尔",
-        ElemType::指针 => "字符串",
-        ElemType::结构体(_) => "结构体",
+        ElemType::Int => "整数",
+        ElemType::Float => "浮点数",
+        ElemType::Bool => "布尔",
+        ElemType::Pointer => "字符串",
+        ElemType::Struct(_) => "结构体",
         ElemType::Nested(_) => "数组",
         ElemType::Dict(_) => "字典",
-        ElemType::函数值(_) => "函数",
+        ElemType::FnValue(_) => "函数",
     }
 }

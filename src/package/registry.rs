@@ -93,8 +93,8 @@ struct ErrorResponse {
 /// 同步 HTTP 客户端。用 reqwest blocking：本 crate 已经依赖它（LLM 调用），
 /// 不给包管理再引第二个 HTTP 栈。rustls-tls 保证交叉编译不拉系统 C 库。
 pub struct RegistryClient {
-    基地址: String,
-    客户端: reqwest::blocking::Client,
+    base_url: String,
+    client: reqwest::blocking::Client,
 }
 
 impl RegistryClient {
@@ -104,8 +104,8 @@ impl RegistryClient {
     }
 
     /// 指定基地址构造（测试用）。
-    pub fn with_base_url(基地址: &str) -> Result<Self, String> {
-        let 客户端 = reqwest::blocking::Client::builder()
+    pub fn with_base_url(base_url: &str) -> Result<Self, String> {
+        let client = reqwest::blocking::Client::builder()
             // 发布大包和慢网都可能超过默认 30s；下载同理。给足 5 分钟，
             // 真挂了 TCP 层自己会先报错，不会白等。
             .timeout(std::time::Duration::from_secs(300))
@@ -113,73 +113,73 @@ impl RegistryClient {
             .build()
             .map_err(|e| format!("创建 HTTP 客户端失败: {}", e))?;
         Ok(Self {
-            基地址: 基地址.trim_end_matches('/').to_string(),
-            客户端,
+            base_url: base_url.trim_end_matches('/').to_string(),
+            client,
         })
     }
 
     /// 当前基地址（写 qi.lock 的 `来源` 字段用）。
     pub fn base_url(&self) -> &str {
-        &self.基地址
+        &self.base_url
     }
 
-    fn join_url(&self, 尾巴: &str) -> String {
-        format!("{}{}", self.基地址, 尾巴)
+    fn join_url(&self, suffix: &str) -> String {
+        format!("{}{}", self.base_url, suffix)
     }
 
     /// `GET /api/v1/packages`
     pub fn list_packages(&self) -> Result<Vec<PackageSummary>, String> {
         let url = self.join_url("/api/v1/packages");
-        let 响应 = self
-            .客户端
+        let resp = self
+            .client
             .get(&url)
             .send()
             .map_err(|e| network_err(&url, e))?;
-        let 正文 = read_body(响应, &url)?;
-        let 解析: PackageListResponse = serde_json::from_slice(&正文)
+        let body_text = read_body(resp, &url)?;
+        let parsed: PackageListResponse = serde_json::from_slice(&body_text)
             .map_err(|e| format!("注册中心返回的包列表不是预期 JSON: {}", e))?;
-        Ok(解析.packages)
+        Ok(parsed.packages)
     }
 
     /// `GET /api/v1/packages/{name}/{version}` —— 404 返回 `Ok(None)`，
     /// 让调用方能区分「没这个版本」和「服务挂了」。
     pub fn get_version_meta(
         &self,
-        名称: &str,
-        版本: &str,
+        ident_name: &str,
+        version: &str,
     ) -> Result<Option<VersionMetadata>, String> {
         let url = self.join_url(&format!(
             "/api/v1/packages/{}/{}",
-            escape_path_segment(名称),
-            escape_path_segment(版本)
+            escape_path_segment(ident_name),
+            escape_path_segment(version)
         ));
-        let 响应 = self
-            .客户端
+        let resp = self
+            .client
             .get(&url)
             .send()
             .map_err(|e| network_err(&url, e))?;
-        if 响应.status() == reqwest::StatusCode::NOT_FOUND {
+        if resp.status() == reqwest::StatusCode::NOT_FOUND {
             return Ok(None);
         }
-        let 正文 = read_body(响应, &url)?;
-        let 元数据: VersionMetadata = serde_json::from_slice(&正文)
+        let body_text = read_body(resp, &url)?;
+        let metadata: VersionMetadata = serde_json::from_slice(&body_text)
             .map_err(|e| format!("注册中心返回的版本元数据不是预期 JSON: {}", e))?;
-        Ok(Some(元数据))
+        Ok(Some(metadata))
     }
 
     /// `GET /api/v1/packages/{name}/{version}/download` —— 返回 tar.gz 裸字节。
-    pub fn download(&self, 名称: &str, 版本: &str) -> Result<Vec<u8>, String> {
+    pub fn download(&self, ident_name: &str, version: &str) -> Result<Vec<u8>, String> {
         let url = self.join_url(&format!(
             "/api/v1/packages/{}/{}/download",
-            escape_path_segment(名称),
-            escape_path_segment(版本)
+            escape_path_segment(ident_name),
+            escape_path_segment(version)
         ));
-        let 响应 = self
-            .客户端
+        let resp = self
+            .client
             .get(&url)
             .send()
             .map_err(|e| network_err(&url, e))?;
-        read_body(响应, &url)
+        read_body(resp, &url)
     }
 
     /// `PUT /api/v1/packages/{name}/{version}` —— body 是 **base64(tar.gz)**。
@@ -193,85 +193,88 @@ impl RegistryClient {
     /// 409（版本已存在）与 401/403（token 不对）单独翻成人话，因为这两种是
     /// 发布时最常撞上的，笼统的「HTTP 409」对使用者毫无指导意义。
     pub fn publish(
-        &self, 名称: &str, 版本: &str, 包体: Vec<u8>, 令牌: &str
+        &self,
+        ident_name: &str,
+        version: &str,
+        pkg_body: Vec<u8>,
+        token: &str,
     ) -> Result<(), String> {
         use base64::Engine;
-        let 编码后 = base64::engine::general_purpose::STANDARD.encode(&包体);
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&pkg_body);
 
         let url = self.join_url(&format!(
             "/api/v1/packages/{}/{}",
-            escape_path_segment(名称),
-            escape_path_segment(版本)
+            escape_path_segment(ident_name),
+            escape_path_segment(version)
         ));
-        let 响应 = self
-            .客户端
+        let resp = self
+            .client
             .put(&url)
-            .header("Authorization", format!("Bearer {}", 令牌))
+            .header("Authorization", format!("Bearer {}", token))
             // 服务端不看 Content-Type，标成 text/plain 是为了让抓包的人一眼
             // 看出这是 base64 文本而不是二进制包体
             .header("Content-Type", "text/plain; charset=utf-8")
-            .body(编码后)
+            .body(encoded)
             .send()
             .map_err(|e| network_err(&url, e))?;
 
-        let 状态 = 响应.status();
-        if 状态.is_success() {
+        let state = resp.status();
+        if state.is_success() {
             return Ok(());
         }
 
-        let 原因 = extract_error_reason(响应);
-        match 状态.as_u16() {
+        let reason = extract_error_reason(resp);
+        match state.as_u16() {
             409 => Err(format!(
                 "该版本已发布过，版本号不可复用，请升版本：{} {} 已存在于 {}\n  改 qi.toml 的 [包] 版本 再发一次（服务端原因: {}）",
-                名称, 版本, self.基地址, 原因
+                ident_name, version, self.base_url, reason
             )),
             401 | 403 => Err(format!(
                 "发布被拒：token 无效或无权限（HTTP {}）\n  检查环境变量 {} 是否设成了注册中心签发的发布 token（服务端原因: {}）",
-                状态.as_u16(),
+                state.as_u16(),
                 TOKEN_ENV,
-                原因
+                reason
             )),
             400 => Err(format!(
                 "发布被拒：包内容与 URL 不符（HTTP 400）\n  服务端会校验包里 qi.toml 的 名称/版本 跟发布地址一致（服务端原因: {}）",
-                原因
+                reason
             )),
-            码 => Err(format!("发布失败（HTTP {}）: {}", 码, 原因)),
+            code => Err(format!("发布失败（HTTP {}）: {}", code, reason)),
         }
     }
 }
 
 /// 非 2xx 时把 `{"error":"…"}` 抽出来；抽不出就退回原始正文片段。
-fn extract_error_reason(响应: reqwest::blocking::Response) -> String {
-    let 正文 = 响应.bytes().map(|b| b.to_vec()).unwrap_or_default();
+fn extract_error_reason(resp: reqwest::blocking::Response) -> String {
+    let body_text = resp.bytes().map(|b| b.to_vec()).unwrap_or_default();
     if let Ok(ErrorResponse {
-        error: Some(原因)
-    }) = serde_json::from_slice::<ErrorResponse>(&正文)
+        error: Some(reason),
+    }) = serde_json::from_slice::<ErrorResponse>(&body_text)
     {
-        return 原因;
+        return reason;
     }
-    let 文本 = String::from_utf8_lossy(&正文);
-    let 文本 = 文本.trim();
-    if 文本.is_empty() {
+    let text = String::from_utf8_lossy(&body_text);
+    let text = text.trim();
+    if text.is_empty() {
         "（服务端未给出原因）".to_string()
     } else {
-        文本.chars().take(200).collect()
+        text.chars().take(200).collect()
     }
 }
 
 /// 统一读正文：非 2xx 一律转成带人话原因的 Err。
-fn read_body(响应: reqwest::blocking::Response, url: &str) -> Result<Vec<u8>, String> {
-    let 状态 = 响应.status();
-    if !状态.is_success() {
-        let 原因 = extract_error_reason(响应);
+fn read_body(resp: reqwest::blocking::Response, url: &str) -> Result<Vec<u8>, String> {
+    let state = resp.status();
+    if !state.is_success() {
+        let reason = extract_error_reason(resp);
         return Err(format!(
             "请求 {} 失败（HTTP {}）: {}",
             url,
-            状态.as_u16(),
-            原因
+            state.as_u16(),
+            reason
         ));
     }
-    响应
-        .bytes()
+    resp.bytes()
         .map(|b| b.to_vec())
         .map_err(|e| format!("读取 {} 响应体失败: {}", url, e))
 }
@@ -316,10 +319,10 @@ mod tests {
 
     #[test]
     fn test_base_url_strips_trailing_slash() {
-        let 中心 = RegistryClient::with_base_url("http://example.com/").unwrap();
-        assert_eq!(中心.base_url(), "http://example.com");
+        let registry = RegistryClient::with_base_url("http://example.com/").unwrap();
+        assert_eq!(registry.base_url(), "http://example.com");
         assert_eq!(
-            中心.join_url("/api/v1/packages"),
+            registry.join_url("/api/v1/packages"),
             "http://example.com/api/v1/packages"
         );
     }

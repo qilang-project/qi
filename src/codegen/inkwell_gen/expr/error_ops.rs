@@ -22,7 +22,7 @@ impl<'ctx> CodegenBackend<'ctx> {
             .get_insert_block()
             .and_then(|b| b.get_parent())
             .ok_or_else(|| "传播运算符 `?`：缺少当前函数上下文".to_string())?;
-        if self.在入口中 {
+        if self.in_entry {
             return Err(
                 "`?` 不能在 `入口` 函数中使用（入口函数不返回 结果<T, E> 或 选项<T>）".to_string(),
             );
@@ -30,26 +30,26 @@ impl<'ctx> CodegenBackend<'ctx> {
         if self.in_defer {
             return Err("`?` 不能在 `延迟` 块中使用".to_string());
         }
-        if self.协程当前.is_some() {
+        if self.coro_curr.is_some() {
             return Err("`?` 暂不支持在含 等待 的协程函数内使用".to_string());
         }
 
         let (val, val_ty) = self
             .emit_expr(&tp.expression)?
             .ok_or_else(|| "`?` 左侧表达式无值".to_string())?;
-        let QiType::装箱枚举(eidx) = val_ty else {
+        let QiType::BoxedEnum(eidx) = val_ty else {
             return Err(format!(
                 "`?` 只能用于 `结果<T, E>` 或 `选项<T>`，实际类型为 {}",
-                self.符号.type_name(val_ty)
+                self.symbol.type_name(val_ty)
             ));
         };
 
         let (enum_name, variants) = {
             let info = self
-                .符号
+                .symbol
                 .enum_info(eidx)
                 .ok_or_else(|| "`?`：枚举信息缺失".to_string())?;
-            (info.名字.clone(), info.变体.clone())
+            (info.name.clone(), info.variant.clone())
         };
 
         let is_result = enum_name.starts_with("结果$");
@@ -61,7 +61,7 @@ impl<'ctx> CodegenBackend<'ctx> {
             ));
         }
 
-        let QiType::装箱枚举(ret_eidx) = self.当前返回类型 else {
+        let QiType::BoxedEnum(ret_eidx) = self.current_ret_type else {
             let expected = if is_result {
                 "结果<_, E>"
             } else {
@@ -69,17 +69,21 @@ impl<'ctx> CodegenBackend<'ctx> {
             };
             return Err(format!(
                 "在返回类型为 {} 的函数中不能使用 `{}` 的 `?` 传播（函数返回类型须为 {}）",
-                self.符号.type_name(self.当前返回类型),
+                self.symbol.type_name(self.current_ret_type),
                 super::super::enum_gen::enum_display_name(&enum_name),
                 expected
             ));
         };
         let (ret_enum_name, ret_max_slots, ret_variants) = {
             let info = self
-                .符号
+                .symbol
                 .enum_info(ret_eidx)
                 .ok_or_else(|| "`?`：函数返回枚举信息缺失".to_string())?;
-            (info.名字.clone(), info.最大载荷槽, info.变体.clone())
+            (
+                info.name.clone(),
+                info.max_payload_slots,
+                info.variant.clone(),
+            )
         };
         if (is_result && !ret_enum_name.starts_with("结果$"))
             || (is_option && !ret_enum_name.starts_with("选项$"))
@@ -106,15 +110,15 @@ impl<'ctx> CodegenBackend<'ctx> {
         let err_variant_name = if is_result { "败" } else { "无" };
         let ok_v = variants
             .iter()
-            .find(|v| v.名字 == ok_variant_name)
+            .find(|v| v.name == ok_variant_name)
             .ok_or_else(|| format!("枚举缺少 {} 变体", ok_variant_name))?;
         let ok_ty = *ok_v
-            .载荷
+            .payload
             .first()
             .ok_or_else(|| format!("{} 变体缺少载荷类型", ok_variant_name))?;
         let ret_err_v = ret_variants
             .iter()
-            .find(|v| v.名字 == err_variant_name)
+            .find(|v| v.name == err_variant_name)
             .ok_or_else(|| format!("返回枚举缺少 {} 变体", err_variant_name))?;
 
         let is_ok = self
@@ -162,14 +166,14 @@ impl<'ctx> CodegenBackend<'ctx> {
             if is_result {
                 let src_err_v = variants
                     .iter()
-                    .find(|v| v.名字 == "败")
+                    .find(|v| v.name == "败")
                     .ok_or_else(|| "结果枚举缺少 败 变体".to_string())?;
                 let src_err_ty = *src_err_v
-                    .载荷
+                    .payload
                     .first()
                     .ok_or_else(|| "结果.败 缺少错误载荷类型".to_string())?;
                 let dst_err_ty = *ret_err_v
-                    .载荷
+                    .payload
                     .first()
                     .ok_or_else(|| "返回结果.败 缺少错误载荷类型".to_string())?;
                 let src_err_llvm = self
@@ -248,31 +252,31 @@ impl<'ctx> CodegenBackend<'ctx> {
         let (lv, lt) = self
             .emit_expr(&nc.left)?
             .ok_or_else(|| "`??` 左侧表达式无值".to_string())?;
-        let QiType::装箱枚举(eidx) = lt else {
+        let QiType::BoxedEnum(eidx) = lt else {
             return Err(format!(
                 "`??` 左侧必须是 `选项<T>`，实际类型为 {}",
-                self.符号.type_name(lt)
+                self.symbol.type_name(lt)
             ));
         };
         let (enum_name, some_tag, inner_ty) = {
             let info = self
-                .符号
+                .symbol
                 .enum_info(eidx)
                 .ok_or_else(|| "`??`：枚举信息缺失".to_string())?;
-            if !info.名字.starts_with("选项$") {
+            if !info.name.starts_with("选项$") {
                 return Err(format!(
                     "`??` 左侧必须是 `选项<T>`，实际为 {}",
-                    super::super::enum_gen::enum_display_name(&info.名字)
+                    super::super::enum_gen::enum_display_name(&info.name)
                 ));
             }
             let some_v = info
                 .lookup_variant("有")
                 .ok_or_else(|| "选项枚举缺少 有 变体".to_string())?;
             let t = *some_v
-                .载荷
+                .payload
                 .first()
                 .ok_or_else(|| "选项.有 缺少载荷类型".to_string())?;
-            (info.名字.clone(), some_v.tag, t)
+            (info.name.clone(), some_v.tag, t)
         };
         let _ = enum_name;
 

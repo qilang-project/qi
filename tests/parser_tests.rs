@@ -148,7 +148,7 @@ fn test_parse_for_loop() {
 }
 
 #[test]
-fn test_parse_range_到_and_直到() {
+fn test_parse_range_inclusive_and_exclusive() {
     use qi_compiler::parser::ast::{AstNode, ForStatement};
 
     // 抽出 对于 循环里 range 节点的 inclusive 标志。
@@ -159,11 +159,11 @@ fn test_parse_range_到_and_直到() {
         // 找到第一个 对于语句（可能嵌在函数体里）。
         fn find(node: &AstNode) -> Option<bool> {
             match node {
-                AstNode::对于语句(ForStatement { range, .. }) => match &**range {
-                    AstNode::区间表达式(r) => Some(r.inclusive),
+                AstNode::ForStmt(ForStatement { range, .. }) => match &**range {
+                    AstNode::RangeExpr(r) => Some(r.inclusive),
                     _ => None,
                 },
-                AstNode::函数声明(f) => f.body.iter().find_map(find),
+                AstNode::FnDecl(f) => f.body.iter().find_map(find),
                 _ => None,
             }
         }

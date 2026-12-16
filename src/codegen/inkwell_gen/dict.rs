@@ -20,8 +20,8 @@ impl<'ctx> CodegenBackend<'ctx> {
         &mut self,
         cre: &DictCreateExpression,
     ) -> Result<(BasicValueEnum<'ctx>, QiType), String> {
-        let k_ty = self.符号.resolve_type(&cre.key_type);
-        let v_ty = self.符号.resolve_type(&cre.value_type);
+        let k_ty = self.symbol.resolve_type(&cre.key_type);
+        let v_ty = self.symbol.resolve_type(&cre.value_type);
         validate_dict_key_type(k_ty)?;
 
         let k_elem = ElemType::from_scalar(k_ty);
@@ -29,7 +29,7 @@ impl<'ctx> CodegenBackend<'ctx> {
         let dict_ty = QiType::dict_type(k_elem, v_elem);
 
         let i64t = self.ctx.i64_type();
-        let key_is_str = i64t.const_int(u64::from(k_ty == QiType::字符串), false);
+        let key_is_str = i64t.const_int(u64::from(k_ty == QiType::String), false);
         let val_rc = self.arc_enabled() && super::ownership::is_rc_type(v_ty);
         let val_is_rc = i64t.const_int(u64::from(val_rc), false);
         let val_dtor = if val_rc {
@@ -78,8 +78,8 @@ impl<'ctx> CodegenBackend<'ctx> {
         let kv_coerced = self.coerce_to_type(kv, kt, k_ty)?;
         let k_i64 = self.pack_val_to_i64(kv_coerced, k_ty)?;
 
-        let use_rc_key = self.arc_enabled() && k_ty == QiType::字符串;
-        let result = if v_ty == QiType::字符串 {
+        let use_rc_key = self.arc_enabled() && k_ty == QiType::String;
+        let result = if v_ty == QiType::String {
             let fname = if use_rc_key {
                 "qi_dict_get_str_rc_str"
             } else {
@@ -160,7 +160,7 @@ impl<'ctx> CodegenBackend<'ctx> {
         let vv_coerced = self.coerce_to_type(vv, vt, v_ty)?;
         let v_i64 = self.pack_val_to_i64(vv_coerced, v_ty)?;
 
-        let set_fn = if self.arc_enabled() && k_ty == QiType::字符串 {
+        let set_fn = if self.arc_enabled() && k_ty == QiType::String {
             "qi_dict_set_rc_str"
         } else {
             "qi_dict_set"
@@ -195,7 +195,7 @@ impl<'ctx> CodegenBackend<'ctx> {
             .try_as_basic_value()
             .basic()
             .ok_or_else(|| "qi_dict_len 未返回".to_string())?;
-        Ok((v, QiType::整数))
+        Ok((v, QiType::Int))
     }
 
     /// 尝试把 `obj.方法(args)` 分发为泛型字典的内建方法。
@@ -206,7 +206,7 @@ impl<'ctx> CodegenBackend<'ctx> {
         method: &str,
         args: &[AstNode],
     ) -> Result<Option<Option<(BasicValueEnum<'ctx>, QiType)>>, String> {
-        let recv_ty = infer_expr_type(object, &self.符号);
+        let recv_ty = infer_expr_type(object, &self.symbol);
         let Some((k_elem, v_elem)) = recv_ty.dict_key_val() else {
             return Ok(None);
         };
@@ -250,7 +250,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                         "dhas.b",
                     )
                     .map_err(|e| e.to_string())?;
-                Some((b.into(), QiType::布尔))
+                Some((b.into(), QiType::Bool))
             }
             "删除" => {
                 if args.len() != 1 {
@@ -283,7 +283,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                         "drem.b",
                     )
                     .map_err(|e| e.to_string())?;
-                Some((b.into(), QiType::布尔))
+                Some((b.into(), QiType::Bool))
             }
             "清空" => {
                 if !args.is_empty() {
@@ -313,7 +313,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                     .try_as_basic_value()
                     .basic()
                     .ok_or_else(|| "qi_dict_keys 未返回".to_string())?;
-                Some((arr, QiType::数组(k_elem)))
+                Some((arr, QiType::Array(k_elem)))
             }
             "值" => {
                 if !args.is_empty() {
@@ -330,7 +330,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                     .try_as_basic_value()
                     .basic()
                     .ok_or_else(|| "qi_dict_values 未返回".to_string())?;
-                Some((arr, QiType::数组(v_elem)))
+                Some((arr, QiType::Array(v_elem)))
             }
             "获取" => {
                 if args.len() != 2 {
@@ -378,7 +378,7 @@ impl<'ctx> CodegenBackend<'ctx> {
 
                 // hit：读字典中的值；若是 RC 类型，retain(+1) 使返回约定统一为 OWNED
                 self.builder.position_at_end(hit_bb);
-                let get_fn = if self.arc_enabled() && k_ty == QiType::字符串 {
+                let get_fn = if self.arc_enabled() && k_ty == QiType::String {
                     "qi_dict_get_rc_str"
                 } else {
                     "qi_dict_get"
@@ -495,8 +495,8 @@ impl<'ctx> CodegenBackend<'ctx> {
         t: QiType,
     ) -> Result<BasicValueEnum<'ctx>, String> {
         match t {
-            QiType::整数 | QiType::未知 | QiType::枚举(_) => Ok(raw.into()),
-            QiType::布尔 => {
+            QiType::Int | QiType::Unknown | QiType::Enum(_) => Ok(raw.into()),
+            QiType::Bool => {
                 let b = self
                     .builder
                     .build_int_compare(
@@ -508,19 +508,19 @@ impl<'ctx> CodegenBackend<'ctx> {
                     .map_err(|e| e.to_string())?;
                 Ok(b.into())
             }
-            QiType::浮点数 => self
+            QiType::Float => self
                 .builder
                 .build_bit_cast(raw, self.ctx.f64_type(), "dunpack.i2f")
                 .map_err(|e| e.to_string()),
-            QiType::字符串
-            | QiType::指针
-            | QiType::结构体(_)
-            | QiType::装箱枚举(_)
-            | QiType::函数值(_)
-            | QiType::数组(_)
-            | QiType::字典(_)
-            | QiType::通道(_)
-            | QiType::未来(_) => self
+            QiType::String
+            | QiType::Pointer
+            | QiType::Struct(_)
+            | QiType::BoxedEnum(_)
+            | QiType::FnValue(_)
+            | QiType::Array(_)
+            | QiType::Dict(_)
+            | QiType::Channel(_)
+            | QiType::Future(_) => self
                 .builder
                 .build_int_to_ptr(
                     raw,
@@ -529,19 +529,19 @@ impl<'ctx> CodegenBackend<'ctx> {
                 )
                 .map(Into::into)
                 .map_err(|e| e.to_string()),
-            QiType::空 => Err("字典值类型不能为 空".to_string()),
+            QiType::Void => Err("字典值类型不能为 空".to_string()),
         }
     }
 
     /// 取 RC 类型的精确析构函数指针 `void (*)(void*)`，交给 `qi_dict_new` 做级联释放。
     fn rc_release_fn_ptr(&mut self, t: QiType) -> PointerValue<'ctx> {
         let name = match t {
-            QiType::字符串 => "qi_string_free".to_string(),
-            QiType::结构体(idx) => super::ownership::struct_release_name(idx),
-            QiType::数组(e) => super::ownership::array_release_name(e),
-            QiType::装箱枚举(idx) => super::enum_gen::enum_release_name(idx),
-            QiType::函数值(_) => "qi_closure_release".to_string(),
-            QiType::字典(_) => "qi_dict_release".to_string(),
+            QiType::String => "qi_string_free".to_string(),
+            QiType::Struct(idx) => super::ownership::struct_release_name(idx),
+            QiType::Array(e) => super::ownership::array_release_name(e),
+            QiType::BoxedEnum(idx) => super::enum_gen::enum_release_name(idx),
+            QiType::FnValue(_) => "qi_closure_release".to_string(),
+            QiType::Dict(_) => "qi_dict_release".to_string(),
             _ => return self.ctx.ptr_type(AddressSpace::default()).const_null(),
         };
         let f = self.arc_runtime_fn(&name);
@@ -551,9 +551,7 @@ impl<'ctx> CodegenBackend<'ctx> {
 
 fn validate_dict_key_type(k: QiType) -> Result<(), String> {
     match k {
-        QiType::字符串 | QiType::整数 | QiType::浮点数 | QiType::布尔 | QiType::枚举(_) => {
-            Ok(())
-        }
+        QiType::String | QiType::Int | QiType::Float | QiType::Bool | QiType::Enum(_) => Ok(()),
         _ => Err(format!(
             "字典 键类型仅支持 字符串、整数、浮点数、布尔 或无载荷枚举（当前为 {:?}）",
             k

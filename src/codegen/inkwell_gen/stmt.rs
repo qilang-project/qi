@@ -21,19 +21,19 @@ impl<'ctx> CodegenBackend<'ctx> {
         // 无调试信息时是空操作。见 调试信息.rs。
         self.dbg_stmt(node);
         match node {
-            AstNode::变量声明(vd) => {
+            AstNode::VarDecl(vd) => {
                 // 类型：注解优先（结构体感知），否则由初值推断。
                 // 注解解析出结构体/基础类型即用；解析不出（未知）再退回初值推断。
-                let 注解已知 = vd
+                let annot_known = vd
                     .type_annotation
                     .as_ref()
-                    .map(|ann| self.符号.resolve_type(ann))
-                    .filter(|t| *t != QiType::未知);
+                    .map(|ann| self.symbol.resolve_type(ann))
+                    .filter(|t| *t != QiType::Unknown);
 
                 // 字符只在显示时区分（见 char_display.rs）：注解为 字符，
                 // 或无注解而初值本身是字符表达式。要在生成初值之前判 ——
                 // 初值里不会引用到本变量的新槽，但判定要看外层同名变量的旧槽。
-                let 是字符 = super::char_display::is_char_annotation(vd.type_annotation.as_ref())
+                let is_char = super::char_display::is_char_annotation(vd.type_annotation.as_ref())
                     || (vd.type_annotation.is_none()
                         && vd
                             .initializer
@@ -44,55 +44,55 @@ impl<'ctx> CodegenBackend<'ctx> {
                 // 构造/泛型结构体字面量）：先据注解期望生成，用其真实类型定槽 ——
                 // 覆盖规则②（有注解）与规则④（无注解，按参数反推实例）。
                 // 推断表达式类型 认不出这些表达式（返回 未知），必须先生成拿真实类型。
-                let 构造初值: Option<(inkwell::values::BasicValueEnum<'ctx>, QiType)> =
+                let init_val: Option<(inkwell::values::BasicValueEnum<'ctx>, QiType)> =
                     match &vd.initializer {
                         Some(init)
                             if self.recognize_ctor_call(init).is_some()
                                 || self.is_generic_typed_expr(init)
-                                || matches!(&**init, AstNode::匹配表达式(_))
-                                || (注解已知.is_none()
+                                || matches!(&**init, AstNode::MatchExpr(_))
+                                || (annot_known.is_none()
                                     && matches!(
                                         &**init,
-                                        AstNode::数组字面量表达式(_)
-                                            | AstNode::数组创建表达式(_)
-                                            | AstNode::数组切片表达式(_)
-                                            | AstNode::元组字面量表达式(_)
-                                            | AstNode::字典创建表达式(_)
-                                            | AstNode::闭包表达式(_)
-                                            | AstNode::间接调用表达式(_)
-                                            | AstNode::尝试传播表达式(_)
-                                            | AstNode::空合并表达式(_)
+                                        AstNode::ArrayLiteralExpr(_)
+                                            | AstNode::ArrayNewExpr(_)
+                                            | AstNode::SliceExpr(_)
+                                            | AstNode::TupleLiteralExpr(_)
+                                            | AstNode::DictNewExpr(_)
+                                            | AstNode::ClosureExpr(_)
+                                            | AstNode::IndirectCallExpr(_)
+                                            | AstNode::TryPropagateExpr(_)
+                                            | AstNode::NullCoalesceExpr(_)
                                     )) =>
                         {
                             Some(
-                                self.emit_with_expected(init, 注解已知)?
+                                self.emit_with_expected(init, annot_known)?
                                     .ok_or_else(|| format!("变量 {} 初值无值", vd.name))?,
                             )
                         }
                         _ => None,
                     };
 
-                let 初值类型 = match &构造初值 {
+                let init_type = match &init_val {
                     Some((_, vt)) => Some(*vt),
                     None => vd
                         .initializer
                         .as_ref()
-                        .map(|init| infer_expr_type(init, &self.符号)),
+                        .map(|init| infer_expr_type(init, &self.symbol)),
                 };
-                let 类型 = match (注解已知, 初值类型) {
+                let ty = match (annot_known, init_type) {
                     (Some(t), _) => t,
-                    (_, Some(t)) if t != QiType::未知 => t,
-                    _ => QiType::整数,
+                    (_, Some(t)) if t != QiType::Unknown => t,
+                    _ => QiType::Int,
                 };
 
                 let llvmt = self
-                    .llvm_basic_type(类型)
+                    .llvm_basic_type(ty)
                     .ok_or_else(|| format!("变量 {} 类型无效", vd.name))?;
                 // ARC：RC 槽（字符串/结构体/数组）统一在 entry 块 alloca + null
                 // 初始化（支配所有 return 点，出口统一释放合法；重入声明可安全
                 // 释放旧值）。非 ARC 路径也统一 entry 块 alloca（循环不吃栈）。
-                let 弧rc = self.arc_enabled() && super::ownership::is_rc_type(类型);
-                let ptr = if 弧rc {
+                let arc_rc = self.arc_enabled() && super::ownership::is_rc_type(ty);
+                let ptr = if arc_rc {
                     self.arc_rc_slot(func, &vd.name)?
                 } else {
                     self.entry_block_alloca(llvmt, &vd.name)?
@@ -100,7 +100,7 @@ impl<'ctx> CodegenBackend<'ctx> {
 
                 if let Some(init) = &vd.initializer {
                     // 构造子初值已提前生成；其余就地生成
-                    let (mut v, vt) = match 构造初值 {
+                    let (mut v, vt) = match init_val {
                         Some(x) => x,
                         None => self
                             .emit_expr(init)?
@@ -114,26 +114,27 @@ impl<'ctx> CodegenBackend<'ctx> {
                     // 只拦「注解为聚合 + 初值为标量」这一确定危险的组合，不碰
                     // 选项/结果/未来 的自动构造（走 构造初值 分支，vt 非标量）与
                     // FFI 整数句柄传参（那是形参协调，不经此处）。
-                    if 注解已知.is_some() {
-                        let 期望聚合 =
-                            matches!(类型, QiType::数组(_) | QiType::字典(_) | QiType::结构体(_));
-                        let 实为标量 = matches!(vt, QiType::整数 | QiType::浮点数 | QiType::布尔);
-                        if 期望聚合 && 实为标量 {
+                    if annot_known.is_some() {
+                        let expected_agg =
+                            matches!(ty, QiType::Array(_) | QiType::Dict(_) | QiType::Struct(_));
+                        let actual_scalar =
+                            matches!(vt, QiType::Int | QiType::Float | QiType::Bool);
+                        if expected_agg && actual_scalar {
                             return Err(format!(
                                 "变量 `{}` 类型不匹配：声明为聚合类型 {:?}，初值却是标量 {:?}。\
                                  若初值来自返回整数句柄的函数（如 字符串::分割 返回列表句柄），\
                                  请用 `整数` 接收句柄，再配合对应库（如 列表库）读取。",
-                                vd.name, 类型, vt
+                                vd.name, ty, vt
                             ));
                         }
                     }
                     // 隐式协调：整数→浮点提升、布尔(i1)→整数(i64) 加宽等
-                    v = self.coerce_to_type(v, vt, 类型)?;
-                    if 弧rc && v.is_pointer_value() {
+                    v = self.coerce_to_type(v, vt, ty)?;
+                    if arc_rc && v.is_pointer_value() {
                         // 先 retain 新值（BORROWED 时），再释放旧值（首轮为 null，
                         // 循环里重入声明时是上一轮的值），最后 store。
-                        self.arc_store_rc_slot(v, init, 类型);
-                        self.arc_release_old_rc_slot(ptr, 类型)?;
+                        self.arc_store_rc_slot(v, init, ty);
+                        self.arc_release_old_rc_slot(ptr, ty)?;
                     }
                     self.builder
                         .build_store(ptr, v)
@@ -141,29 +142,29 @@ impl<'ctx> CodegenBackend<'ctx> {
                 }
                 // 调试信息：让 lldb `frame variable` 认得出变量名。挂在声明处，
                 // 块作用域遮蔽的同名变量各自登记一条（DWARF 允许同名不同 scope）。
-                self.dbg_local_var(&vd.name, 类型, ptr, vd.span, None);
-                if 是字符 {
+                self.dbg_local_var(&vd.name, ty, ptr, vd.span, None);
+                if is_char {
                     self.mark_char_slot(ptr);
                 }
-                self.declare_local_slot(&vd.name, ptr, 类型);
-                self.符号.declare_var(&vd.name, 类型);
+                self.declare_local_slot(&vd.name, ptr, ty);
+                self.symbol.declare_var(&vd.name, ty);
                 Ok(())
             }
 
-            AstNode::元组解构声明(td) => {
+            AstNode::TupleDestructureDecl(td) => {
                 let (tv, tt) = self
                     .emit_expr(&td.initializer)?
                     .ok_or_else(|| "元组解构右值无值".to_string())?;
-                let QiType::结构体(sidx) = tt else {
+                let QiType::Struct(sidx) = tt else {
                     return Err(format!(
                         "元组解构 `变量 (...) = ...` 要求右值为元组或结构体，实际类型为 {}",
-                        self.符号.type_name(tt)
+                        self.symbol.type_name(tt)
                     ));
                 };
                 let (field_names, field_types) = self
-                    .符号
+                    .symbol
                     .struct_info(sidx)
-                    .map(|s| (s.字段名.clone(), s.字段类型.clone()))
+                    .map(|s| (s.field_name.clone(), s.field_types.clone()))
                     .ok_or_else(|| "元组结构体信息缺失".to_string())?;
                 if td.names.len() != field_types.len() {
                     return Err(format!(
@@ -203,14 +204,14 @@ impl<'ctx> CodegenBackend<'ctx> {
                         .map_err(|e| e.to_string())?;
                     self.dbg_local_var(name, ft, slot, td.span, None);
                     self.declare_local_slot(name, slot, ft);
-                    self.符号.declare_var(name, ft);
+                    self.symbol.declare_var(name, ft);
                 }
                 // Release temporary tuple after retaining all extracted RC fields.
                 self.arc_release_if_owned(tv, tt, &td.initializer);
                 Ok(())
             }
 
-            AstNode::表达式语句(es) => {
+            AstNode::ExprStmt(es) => {
                 if let Some((v, t)) = self.emit_expr(&es.expression)? {
                     // ARC：被丢弃的 OWNED RC 值（FFI 返回串没人接 / 结构体
                     // 数组临时没人存）→ release
@@ -219,12 +220,12 @@ impl<'ctx> CodegenBackend<'ctx> {
                 Ok(())
             }
 
-            AstNode::返回语句(ret) => {
+            AstNode::ReturnStmt(ret) => {
                 if self.in_defer {
                     return Err("`延迟` 块内不支持 `返回` 语句".to_string());
                 }
                 // 入口→main 返回 i32：无论 bare `返回` 还是带值，都 ret i32 0
-                if self.在入口中 {
+                if self.in_entry {
                     if let Some(expr) = &ret.value {
                         // 求值副作用，丢弃 —— OWNED RC 值按丢弃释放
                         if let Some((v, t)) = self.emit_expr(expr)? {
@@ -243,7 +244,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                     return Ok(());
                 }
                 // QI_CORO：协程体内 返回 → 存 promise + final suspend（真挂起点）。
-                if self.协程当前.is_some() {
+                if self.coro_curr.is_some() {
                     self.emit_defers(func)?;
                     self.emit_coro_return(ret.value.as_deref())?;
                     return Ok(());
@@ -251,12 +252,12 @@ impl<'ctx> CodegenBackend<'ctx> {
                 match &ret.value {
                     Some(expr) => {
                         // 规则①：返回语句以声明返回类型为构造子期望（选项/结果 定型）
-                        let rt = self.当前返回类型;
+                        let rt = self.current_ret_type;
                         let (v, vt) = self
                             .emit_with_expected(expr, Some(rt))?
                             .ok_or_else(|| "返回表达式无值".to_string())?;
                         // 声明返回 void：忽略返回值，emit ret void
-                        if rt == QiType::空 {
+                        if rt == QiType::Void {
                             self.arc_release_if_owned(v, vt, expr); // 值被丢弃
                             self.emit_defers(func)?;
                             self.prof_exit()?; // 剖析：void 返回出口计时
@@ -271,7 +272,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                             if self.arc_enabled()
                                 && matches!(
                                     vt,
-                                    QiType::结构体(_) | QiType::数组(_) | QiType::字典(_)
+                                    QiType::Struct(_) | QiType::Array(_) | QiType::Dict(_)
                                 )
                                 && !self.expr_owns_rc(expr, vt)
                             {
@@ -294,12 +295,12 @@ impl<'ctx> CodegenBackend<'ctx> {
                             // OWNED → 直接 ret（所有权移交调用方）。
                             // 结构体/数组按声明返回类型 rt retain（值可能经 FFI
                             // 透传 vt 标注不准 —— qi_obj_retain 跨 magic 安全）。
-                            let 该retain = if rt == QiType::字符串 {
-                                vt == QiType::字符串 && !self.expr_owns_str(expr)
+                            let should_retain = if rt == QiType::String {
+                                vt == QiType::String && !self.expr_owns_str(expr)
                             } else {
                                 super::ownership::is_rc_type(rt) && !self.expr_owns_rc(expr, rt)
                             };
-                            if self.arc_enabled() && 该retain && cv.is_pointer_value() {
+                            if self.arc_enabled() && should_retain && cv.is_pointer_value() {
                                 self.arc_retain_any(cv, rt);
                             }
                             self.emit_defers(func)?;
@@ -318,10 +319,10 @@ impl<'ctx> CodegenBackend<'ctx> {
                         self.prof_exit()?; // 剖析：bare 返回出口计时
                         self.arc_release_locals()?;
                         self.pop_try_frames()?;
-                        if self.当前返回类型.future_inner().is_some() {
+                        if self.current_ret_type.future_inner().is_some() {
                             let fut = self.wrap_ready_future(
                                 self.ctx.i64_type().const_zero().into(),
-                                super::types::QiType::整数,
+                                super::types::QiType::Int,
                             )?;
                             self.builder
                                 .build_return(Some(&fut))
@@ -334,7 +335,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                 Ok(())
             }
 
-            AstNode::如果语句(if_stmt) => {
+            AstNode::IfStmt(if_stmt) => {
                 let cond = self.emit_cond(&if_stmt.condition)?;
                 let then_bb = self.ctx.append_basic_block(func, "then");
                 let else_bb = self.ctx.append_basic_block(func, "else");
@@ -353,7 +354,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                 self.builder.position_at_end(else_bb);
                 if let Some(else_branch) = &if_stmt.else_branch {
                     match else_branch.as_ref() {
-                        AstNode::块语句(bs) => self.emit_block(&bs.statements, func)?,
+                        AstNode::BlockStmt(bs) => self.emit_block(&bs.statements, func)?,
                         // else if：else 分支是单条如果语句
                         other => self.emit_stmt(other, func)?,
                     }
@@ -364,7 +365,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                 Ok(())
             }
 
-            AstNode::当语句(w) => {
+            AstNode::WhileStmt(w) => {
                 let cond_bb = self.ctx.append_basic_block(func, "while.cond");
                 let body_bb = self.ctx.append_basic_block(func, "while.body");
                 let end_bb = self.ctx.append_basic_block(func, "while.end");
@@ -381,9 +382,9 @@ impl<'ctx> CodegenBackend<'ctx> {
 
                 self.builder.position_at_end(body_bb);
                 // 继续 → 重测条件；跳出 → 循环后
-                self.循环栈.push((cond_bb, end_bb));
+                self.loop_stack.push((cond_bb, end_bb));
                 let r = self.emit_block(&w.body, func);
-                self.循环栈.pop();
+                self.loop_stack.pop();
                 r?;
                 self.branch_if_unterminated(cond_bb)?;
 
@@ -391,56 +392,56 @@ impl<'ctx> CodegenBackend<'ctx> {
                 Ok(())
             }
 
-            AstNode::对于语句(f) => self.emit_for(f, func),
+            AstNode::ForStmt(f) => self.emit_for(f, func),
 
-            AstNode::跳出语句(_) => {
+            AstNode::BreakStmt(_) => {
                 if self.in_defer {
                     return Err("`延迟` 块内不支持 `跳出` 语句".to_string());
                 }
-                let (_, 出口) = self
-                    .循环栈
+                let (_, exit_bb) = self
+                    .loop_stack
                     .last()
                     .copied()
                     .ok_or_else(|| "跳出 只能出现在 当 / 对于 循环体内".to_string())?;
                 // RC 局部槽在函数出口统一释放（entry 块 alloca + null 初始化），
                 // 穿作用域跳转无需额外插释放。
                 self.builder
-                    .build_unconditional_branch(出口)
+                    .build_unconditional_branch(exit_bb)
                     .map_err(|e| e.to_string())?;
                 Ok(())
             }
 
-            AstNode::继续语句(_) => {
+            AstNode::ContinueStmt(_) => {
                 if self.in_defer {
                     return Err("`延迟` 块内不支持 `继续` 语句".to_string());
                 }
-                let (继续目标, _) = self
-                    .循环栈
+                let (cont_target, _) = self
+                    .loop_stack
                     .last()
                     .copied()
                     .ok_or_else(|| "继续 只能出现在 当 / 对于 循环体内".to_string())?;
                 self.builder
-                    .build_unconditional_branch(继续目标)
+                    .build_unconditional_branch(cont_target)
                     .map_err(|e| e.to_string())?;
                 Ok(())
             }
 
-            AstNode::选择表达式(s) => self.emit_select(s, func),
+            AstNode::SelectExpr(s) => self.emit_select(s, func),
 
-            AstNode::匹配表达式(m) => {
+            AstNode::MatchExpr(m) => {
                 if let Some((v, t)) = self.emit_match(m)? {
                     self.arc_release_if_owned(v, t, node);
                 }
                 Ok(())
             }
 
-            AstNode::块语句(bs) => self.emit_block(&bs.statements, func),
+            AstNode::BlockStmt(bs) => self.emit_block(&bs.statements, func),
 
-            AstNode::尝试语句(t) => self.emit_try(t, func),
+            AstNode::TryStmt(t) => self.emit_try(t, func),
 
-            AstNode::抛出语句(t) => self.emit_throw(t),
+            AstNode::ThrowStmt(t) => self.emit_throw(t),
 
-            AstNode::延迟语句(d) => {
+            AstNode::DeferStmt(d) => {
                 if self.in_defer {
                     return Err("`延迟` 块内不支持嵌套 `延迟` 语句".to_string());
                 }
@@ -448,7 +449,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                 self.builder
                     .build_store(flag, self.ctx.bool_type().const_int(1, false))
                     .map_err(|e| e.to_string())?;
-                let snapshot = self.变量表.clone();
+                let snapshot = self.var_table.clone();
                 self.defer_stack.push((flag, d.body.clone(), snapshot));
                 Ok(())
             }
@@ -520,14 +521,14 @@ impl<'ctx> CodegenBackend<'ctx> {
                 .map_err(|e| e.to_string())?;
 
             // Restore variable snapshot from defer registration site (all allocas live in entry block).
-            let saved_vars = std::mem::replace(&mut self.变量表, snapshot);
-            self.符号.enter_scope();
-            for (name, (_, ty)) in &self.变量表 {
-                self.符号.declare_var(name, *ty);
+            let saved_vars = std::mem::replace(&mut self.var_table, snapshot);
+            self.symbol.enter_scope();
+            for (name, (_, ty)) in &self.var_table {
+                self.symbol.declare_var(name, *ty);
             }
             let r = self.emit_block(&body, func);
-            self.符号.exit_scope();
-            self.变量表 = saved_vars;
+            self.symbol.exit_scope();
+            self.var_table = saved_vars;
             if let Err(e) = r {
                 self.in_defer = prev_in_defer;
                 return Err(e);
@@ -548,14 +549,14 @@ impl<'ctx> CodegenBackend<'ctx> {
         stmts: &[AstNode],
         func: FunctionValue<'ctx>,
     ) -> Result<(), String> {
-        self.符号.enter_scope();
-        self.作用域遮蔽栈.push(Vec::new());
+        self.symbol.enter_scope();
+        self.scope_shadow_stack.push(Vec::new());
         for s in stmts {
             let r = self.emit_stmt(s, func);
             if r.is_err() {
                 // 出错也要弹帧，保持栈平衡（错误会向上传播终止编译）
                 self.pop_scope_frame();
-                self.符号.exit_scope();
+                self.symbol.exit_scope();
                 return r;
             }
             // 已终结（return/break）后不再生成同块后续指令
@@ -564,7 +565,7 @@ impl<'ctx> CodegenBackend<'ctx> {
             }
         }
         self.pop_scope_frame();
-        self.符号.exit_scope();
+        self.symbol.exit_scope();
         Ok(())
     }
 
@@ -572,13 +573,13 @@ impl<'ctx> CodegenBackend<'ctx> {
     /// （退块时恢复）。函数顶层（无帧）行为与旧 flat 语义一致。
     pub(super) fn declare_local_slot(
         &mut self,
-        名: &str,
+        nm: &str,
         ptr: inkwell::values::PointerValue<'ctx>,
         t: QiType,
     ) {
-        let 旧 = self.变量表.insert(名.to_string(), (ptr, t));
-        if let Some(帧) = self.作用域遮蔽栈.last_mut() {
-            帧.push((名.to_string(), 旧));
+        let old = self.var_table.insert(nm.to_string(), (ptr, t));
+        if let Some(frame) = self.scope_shadow_stack.last_mut() {
+            frame.push((nm.to_string(), old));
         }
     }
 
@@ -586,15 +587,16 @@ impl<'ctx> CodegenBackend<'ctx> {
     /// 被移出的内层 RC 槽（字符串/结构体/数组）记入 弧隐藏引用计数槽 ——
     /// 它们是 entry 块 alloca + null 初始化，函数出口 / 协程 cleanup 仍需释放。
     pub(super) fn pop_scope_frame(&mut self) {
-        if let Some(帧) = self.作用域遮蔽栈.pop() {
-            for (名, 旧) in 帧.into_iter().rev() {
-                if let Some((内槽, 内t)) = self.变量表.remove(&名) {
-                    if super::ownership::is_rc_type(内t) {
-                        self.弧隐藏引用计数槽.push((名.clone(), 内槽, 内t));
+        if let Some(frame) = self.scope_shadow_stack.pop() {
+            for (nm, old) in frame.into_iter().rev() {
+                if let Some((inner_slot, inner_t)) = self.var_table.remove(&nm) {
+                    if super::ownership::is_rc_type(inner_t) {
+                        self.arc_hidden_rc_slots
+                            .push((nm.clone(), inner_slot, inner_t));
                     }
                 }
-                if let Some(项) = 旧 {
-                    self.变量表.insert(名, 项);
+                if let Some(elem_item) = old {
+                    self.var_table.insert(nm, elem_item);
                 }
             }
         }
@@ -609,7 +611,7 @@ impl<'ctx> CodegenBackend<'ctx> {
         func: FunctionValue<'ctx>,
     ) -> Result<(), String> {
         // 一等流迭代：`对于 片段 在 流式(会话, 提示) { ... }` —— 开流 → 逐块读到空 → 自动关流。
-        if let crate::parser::ast::AstNode::函数调用表达式(c) = f.range.as_ref() {
+        if let crate::parser::ast::AstNode::CallExpr(c) = f.range.as_ref() {
             if c.callee == "流式" && c.arguments.len() == 2 {
                 let c = c.clone();
                 return self.emit_for_stream(f, &c, func);
@@ -623,7 +625,7 @@ impl<'ctx> CodegenBackend<'ctx> {
 
         // range 若不是可识别的区间，先尝试「对于 x 在 数组/字典」遍历；
         // 都不是则退化为不执行（保守，不误生成）。
-        let (起, 止, 含端点) = match self.unpack_range(&f.range)? {
+        let (start_pos, end_pos, inclusive) = match self.unpack_range(&f.range)? {
             Some(x) => x,
             None => return self.emit_for_array(f, func),
         };
@@ -632,12 +634,12 @@ impl<'ctx> CodegenBackend<'ctx> {
         // entry 块 alloca：嵌套循环里的 for 不再每次外层迭代吃栈
         let ivar = self.entry_block_alloca(i64t.into(), &f.variable)?;
         self.builder
-            .build_store(ivar, 起)
+            .build_store(ivar, start_pos)
             .map_err(|e| e.to_string())?;
         // 循环变量自成一层作用域：遮蔽的外层同名变量在循环结束后恢复
-        self.作用域遮蔽栈.push(Vec::new());
-        self.declare_local_slot(&f.variable, ivar, QiType::整数);
-        self.符号.declare_var(&f.variable, QiType::整数);
+        self.scope_shadow_stack.push(Vec::new());
+        self.declare_local_slot(&f.variable, ivar, QiType::Int);
+        self.symbol.declare_var(&f.variable, QiType::Int);
 
         let cond_bb = self.ctx.append_basic_block(func, "for.cond");
         let body_bb = self.ctx.append_basic_block(func, "for.body");
@@ -655,14 +657,14 @@ impl<'ctx> CodegenBackend<'ctx> {
             .into_int_value();
         // `..` 半开（SLT，不含 止）；`到` 闭区间（SLE，含 止 —— 用 SLE 而非
         // 止+1，避免 止 = i64::MAX 时加一溢出）。
-        let 谓词 = if 含端点 {
+        let pred_val = if inclusive {
             IntPredicate::SLE
         } else {
             IntPredicate::SLT
         };
         let cond = self
             .builder
-            .build_int_compare(谓词, cur, 止, "for.cmp")
+            .build_int_compare(pred_val, cur, end_pos, "for.cmp")
             .map_err(|e| e.to_string())?;
         self.builder
             .build_conditional_branch(cond, body_bb, end_bb)
@@ -670,9 +672,9 @@ impl<'ctx> CodegenBackend<'ctx> {
 
         self.builder.position_at_end(body_bb);
         // 继续 → step（先自增再重测，不跳过步进）；跳出 → 循环后
-        self.循环栈.push((step_bb, end_bb));
+        self.loop_stack.push((step_bb, end_bb));
         let r = self.emit_block(&f.body, func);
-        self.循环栈.pop();
+        self.loop_stack.pop();
         if r.is_err() {
             self.pop_scope_frame(); // 循环变量帧（出错也保持栈平衡）
             return r;
@@ -713,13 +715,13 @@ impl<'ctx> CodegenBackend<'ctx> {
     ) -> Result<(), String> {
         use crate::parser::ast::{AstNode, IdentifierExpression, MethodCallExpression};
         let mkid = |n: &str| {
-            AstNode::标识符表达式(IdentifierExpression {
+            AstNode::IdentExpr(IdentifierExpression {
                 name: n.to_string(),
                 span: Default::default(),
             })
         };
         let mkcall = |obj: AstNode, m: &str, args: Vec<AstNode>| {
-            AstNode::方法调用表达式(MethodCallExpression {
+            AstNode::MethodCallExpr(MethodCallExpression {
                 object: Box::new(obj),
                 method_name: m.to_string(),
                 arguments: args,
@@ -730,38 +732,39 @@ impl<'ctx> CodegenBackend<'ctx> {
         let i64t = self.ctx.i64_type();
 
         // 流 = 大模型.流式对话(会话, 提示) —— 存进 i64 临时（唯一命名）
-        let 开流 = mkcall(
+        let open_stream = mkcall(
             mkid("大模型"),
             "流式对话",
             vec![c.arguments[0].clone(), c.arguments[1].clone()],
         );
-        let (流值, _) = self
-            .emit_expr(&开流)?
+        let (stream_val, _) = self
+            .emit_expr(&open_stream)?
             .ok_or_else(|| "流式对话无返回值".to_string())?;
-        let 流ptr = self.entry_block_alloca(i64t.into(), "__stream")?;
+        let stream_ptr = self.entry_block_alloca(i64t.into(), "__stream")?;
         self.builder
-            .build_store(流ptr, 流值)
+            .build_store(stream_ptr, stream_val)
             .map_err(|e| e.to_string())?;
-        let 流名 = format!("__stream{}", self.询问计数);
-        self.询问计数 += 1;
-        self.变量表.insert(流名.clone(), (流ptr, QiType::整数));
+        let stream_name = format!("__stream{}", self.ask_count);
+        self.ask_count += 1;
+        self.var_table
+            .insert(stream_name.clone(), (stream_ptr, QiType::Int));
 
         // 片段循环变量（字符串）——自成一层作用域，循环结束后恢复被遮蔽的外层同名变量
         let strt = self
-            .llvm_basic_type(QiType::字符串)
+            .llvm_basic_type(QiType::String)
             .ok_or_else(|| "字符串类型无效".to_string())?;
-        let 片段ptr = self.entry_block_alloca(strt, &f.variable)?;
-        self.作用域遮蔽栈.push(Vec::new());
-        self.declare_local_slot(&f.variable, 片段ptr, QiType::字符串);
-        self.符号.declare_var(&f.variable, QiType::字符串);
+        let piece_ptr = self.entry_block_alloca(strt, &f.variable)?;
+        self.scope_shadow_stack.push(Vec::new());
+        self.declare_local_slot(&f.variable, piece_ptr, QiType::String);
+        self.symbol.declare_var(&f.variable, QiType::String);
         // ARC：片段槽 null 初始化 —— 下面每轮读新块前要 release 旧块（首轮 release(null) 安全）。
         if self.arc_enabled() {
-            let 空指针 = self
+            let null_ptr = self
                 .ctx
                 .ptr_type(inkwell::AddressSpace::default())
                 .const_null();
             self.builder
-                .build_store(片段ptr, 空指针)
+                .build_store(piece_ptr, null_ptr)
                 .map_err(|e| e.to_string())?;
         }
 
@@ -775,24 +778,24 @@ impl<'ctx> CodegenBackend<'ctx> {
 
         // cond：片段 = 读取流(流)；字节长度==0 → end，否则 body
         self.builder.position_at_end(cond_bb);
-        let 读 = mkcall(mkid("大模型"), "读取流", vec![mkid(&流名)]);
-        let (片段值, _) = self
-            .emit_expr(&读)?
+        let read_val = mkcall(mkid("大模型"), "读取流", vec![mkid(&stream_name)]);
+        let (piece_val, _) = self
+            .emit_expr(&read_val)?
             .ok_or_else(|| "读取流无返回值".to_string())?;
         // ARC：释放上一块（首轮为 null，安全），再存新块 —— 否则长流每块都泄漏。
-        self.arc_release_old_str_slot(片段ptr)?;
+        self.arc_release_old_str_slot(piece_ptr)?;
         self.builder
-            .build_store(片段ptr, 片段值)
+            .build_store(piece_ptr, piece_val)
             .map_err(|e| e.to_string())?;
-        let 长 = mkcall(mkid("字符串"), "字节长度", vec![mkid(&f.variable)]);
-        let (len值, _) = self
-            .emit_expr(&长)?
+        let len_v = mkcall(mkid("字符串"), "字节长度", vec![mkid(&f.variable)]);
+        let (len_val, _) = self
+            .emit_expr(&len_v)?
             .ok_or_else(|| "字节长度无返回值".to_string())?;
         let is_empty = self
             .builder
             .build_int_compare(
                 IntPredicate::EQ,
-                len值.into_int_value(),
+                len_val.into_int_value(),
                 i64t.const_zero(),
                 "stream.empty",
             )
@@ -803,9 +806,9 @@ impl<'ctx> CodegenBackend<'ctx> {
 
         // body：跑循环体（继续→cond 再读一块；跳出→end）
         self.builder.position_at_end(body_bb);
-        self.循环栈.push((cond_bb, end_bb));
+        self.loop_stack.push((cond_bb, end_bb));
         let r = self.emit_block(&f.body, func);
-        self.循环栈.pop();
+        self.loop_stack.pop();
         if r.is_err() {
             self.pop_scope_frame(); // 片段变量帧
             return r;
@@ -814,8 +817,8 @@ impl<'ctx> CodegenBackend<'ctx> {
 
         // end：关流
         self.builder.position_at_end(end_bb);
-        let 关 = mkcall(mkid("大模型"), "关闭流", vec![mkid(&流名)]);
-        let r = self.emit_expr(&关);
+        let closed = mkcall(mkid("大模型"), "关闭流", vec![mkid(&stream_name)]);
+        let r = self.emit_expr(&closed);
         self.pop_scope_frame(); // 片段变量出作用域
         r?;
         Ok(())
@@ -843,8 +846,8 @@ impl<'ctx> CodegenBackend<'ctx> {
         if let Some((k_elem, v_elem)) = at.dict_key_val() {
             return self.emit_for_dict(f, func, av, at, k_elem, v_elem);
         }
-        let Some(元素) = at.array_elem() else {
-            let 提示 = if at == QiType::整数 {
+        let Some(elem) = at.array_elem() else {
+            let hint = if at == QiType::Int {
                 "\n  整数多半是**列表句柄**（分割 / 数据库查询 / 列表库 返回的都是）。\
                  \n  用 列表::转字符串数组(句柄) 先变成 数组<字符串> 再遍历。"
             } else {
@@ -852,23 +855,24 @@ impl<'ctx> CodegenBackend<'ctx> {
             };
             return Err(format!(
                 "`对于 {} 在 …` 只能遍历整数区间、数组或字典，这里是 {:?}{}",
-                f.variable, at, 提示
+                f.variable, at, hint
             ));
         };
         let base = av.into_pointer_value();
         let i64t = self.ctx.i64_type();
 
         // ARC：遍历期间**钉住**数组本体（隐藏槽里持一份引用，循环结束放掉）。
-        let 钉槽 = if self.arc_enabled() {
-            let 槽 = self.arc_rc_slot(func, "each.pin")?;
+        let pin_slot = if self.arc_enabled() {
+            let slot = self.arc_rc_slot(func, "each.pin")?;
             if !self.expr_owns_rc(&f.range, at) {
                 self.arc_retain_any(base.into(), at);
             }
             self.builder
-                .build_store(槽, base)
+                .build_store(slot, base)
                 .map_err(|e| e.to_string())?;
-            self.弧隐藏引用计数槽.push(("each.pin".to_string(), 槽, at));
-            Some(槽)
+            self.arc_hidden_rc_slots
+                .push(("each.pin".to_string(), slot, at));
+            Some(slot)
         } else {
             None
         };
@@ -890,14 +894,14 @@ impl<'ctx> CodegenBackend<'ctx> {
             Some(_) if f.variable != "_" => Some(f.variable.as_str()),
             _ => None,
         };
-        let 元素qi = 元素.scalar();
-        let 元素llvm = self.elem_llvm_type(元素);
+        let elem_qi = elem.scalar();
+        let elem_llvm = self.elem_llvm_type(elem);
         let evar = if elem_var_name != "_" {
             Some(
-                if self.arc_enabled() && super::ownership::is_rc_type(元素qi) {
+                if self.arc_enabled() && super::ownership::is_rc_type(elem_qi) {
                     self.arc_rc_slot(func, elem_var_name)?
                 } else {
-                    self.entry_block_alloca(元素llvm, elem_var_name)?
+                    self.entry_block_alloca(elem_llvm, elem_var_name)?
                 },
             )
         } else {
@@ -908,14 +912,14 @@ impl<'ctx> CodegenBackend<'ctx> {
             .build_store(ivar, i64t.const_zero())
             .map_err(|e| e.to_string())?;
         // 循环变量自成一层作用域，循环结束后恢复被遮蔽的外层同名变量
-        self.作用域遮蔽栈.push(Vec::new());
+        self.scope_shadow_stack.push(Vec::new());
         if let Some(iname) = idx_var_name {
-            self.declare_local_slot(iname, ivar, QiType::整数);
-            self.符号.declare_var(iname, QiType::整数);
+            self.declare_local_slot(iname, ivar, QiType::Int);
+            self.symbol.declare_var(iname, QiType::Int);
         }
         if let Some(eptr) = evar {
-            self.declare_local_slot(elem_var_name, eptr, 元素qi);
-            self.符号.declare_var(elem_var_name, 元素qi);
+            self.declare_local_slot(elem_var_name, eptr, elem_qi);
+            self.symbol.declare_var(elem_var_name, elem_qi);
         }
 
         let cond_bb = self.ctx.append_basic_block(func, "each.cond");
@@ -943,20 +947,20 @@ impl<'ctx> CodegenBackend<'ctx> {
         self.builder.position_at_end(body_bb);
         if let Some(eptr) = evar {
             // 元素槽 = i + 1（跳过长度头）→ 载入循环变量
-            let 偏移 = self
+            let offset = self
                 .builder
                 .build_int_add(cur, i64t.const_int(1, false), "each.idx1")
                 .map_err(|e| e.to_string())?;
-            let slot = self.slot_ptr_dyn(base, 元素llvm, 偏移)?;
+            let slot = self.slot_ptr_dyn(base, elem_llvm, offset)?;
             let ev = self
                 .builder
-                .build_load(元素llvm, slot, "each.elem")
+                .build_load(elem_llvm, slot, "each.elem")
                 .map_err(|e| e.to_string())?;
             // ARC：RC 元素拷入局部槽是借用 → 先 retain 新值，再释放上一轮旧值
             // （首轮为 null），最后 store；与出口「释放 RC 局部」平衡。
-            if self.arc_enabled() && super::ownership::is_rc_type(元素qi) {
-                self.arc_retain_any(ev, 元素qi);
-                self.arc_release_old_rc_slot(eptr, 元素qi)?;
+            if self.arc_enabled() && super::ownership::is_rc_type(elem_qi) {
+                self.arc_retain_any(ev, elem_qi);
+                self.arc_release_old_rc_slot(eptr, elem_qi)?;
             }
             self.builder
                 .build_store(eptr, ev)
@@ -964,9 +968,9 @@ impl<'ctx> CodegenBackend<'ctx> {
         }
 
         // 继续 → step（先步进再重测）；跳出 → 循环后
-        self.循环栈.push((step_bb, end_bb));
+        self.loop_stack.push((step_bb, end_bb));
         let r = self.emit_block(&f.body, func);
-        self.循环栈.pop();
+        self.loop_stack.pop();
         if r.is_err() {
             self.pop_scope_frame(); // 元素变量帧（出错也保持栈平衡）
             return r;
@@ -991,12 +995,12 @@ impl<'ctx> CodegenBackend<'ctx> {
             .map_err(|e| e.to_string())?;
 
         self.builder.position_at_end(end_bb);
-        if let Some(槽) = 钉槽 {
+        if let Some(slot) = pin_slot {
             // 正常走完 / 跳出：放掉钉住的那份，槽清空（出口再放读到 null，no-op）
-            self.arc_release_old_rc_slot(槽, at)?;
+            self.arc_release_old_rc_slot(slot, at)?;
             self.builder
                 .build_store(
-                    槽,
+                    slot,
                     self.ctx
                         .ptr_type(inkwell::AddressSpace::default())
                         .const_null(),
@@ -1023,7 +1027,7 @@ impl<'ctx> CodegenBackend<'ctx> {
         let ptrt = self.ctx.ptr_type(inkwell::AddressSpace::default());
         let k_ty = k_elem.scalar();
         let v_ty = v_elem.scalar();
-        let keys_arr_ty = QiType::数组(k_elem);
+        let keys_arr_ty = QiType::Array(k_elem);
 
         // Pin dictionary for the duration of the loop (handles OWNED temp dicts cleanly).
         let dict_pin = if self.arc_enabled() {
@@ -1034,7 +1038,7 @@ impl<'ctx> CodegenBackend<'ctx> {
             self.builder
                 .build_store(slot, dict_ptr)
                 .map_err(|e| e.to_string())?;
-            self.弧隐藏引用计数槽
+            self.arc_hidden_rc_slots
                 .push(("dict.pin".to_string(), slot, dt));
             Some(slot)
         } else {
@@ -1060,7 +1064,7 @@ impl<'ctx> CodegenBackend<'ctx> {
             self.builder
                 .build_store(slot, keys_base)
                 .map_err(|e| e.to_string())?;
-            self.弧隐藏引用计数槽
+            self.arc_hidden_rc_slots
                 .push(("diter.kpin".to_string(), slot, keys_arr_ty));
             Some(slot)
         } else {
@@ -1107,14 +1111,14 @@ impl<'ctx> CodegenBackend<'ctx> {
             .build_store(ivar, i64t.const_zero())
             .map_err(|e| e.to_string())?;
 
-        self.作用域遮蔽栈.push(Vec::new());
+        self.scope_shadow_stack.push(Vec::new());
         if let Some(kptr) = kvar {
             self.declare_local_slot(&f.variable, kptr, k_ty);
-            self.符号.declare_var(&f.variable, k_ty);
+            self.symbol.declare_var(&f.variable, k_ty);
         }
         if let (Some(vn), Some(vptr)) = (v_name, vvar) {
             self.declare_local_slot(vn, vptr, v_ty);
-            self.符号.declare_var(vn, v_ty);
+            self.symbol.declare_var(vn, v_ty);
         }
 
         let cond_bb = self.ctx.append_basic_block(func, "diter.cond");
@@ -1162,8 +1166,8 @@ impl<'ctx> CodegenBackend<'ctx> {
 
         if let Some(vptr) = vvar {
             let k_i64 = self.pack_val_to_i64(kval, k_ty)?;
-            let use_rc_key = self.arc_enabled() && k_ty == QiType::字符串;
-            let vval = if v_ty == QiType::字符串 {
+            let use_rc_key = self.arc_enabled() && k_ty == QiType::String;
+            let vval = if v_ty == QiType::String {
                 let fname = if use_rc_key {
                     "qi_dict_get_str_rc_str"
                 } else {
@@ -1212,9 +1216,9 @@ impl<'ctx> CodegenBackend<'ctx> {
                 .map_err(|e| e.to_string())?;
         }
 
-        self.循环栈.push((step_bb, end_bb));
+        self.loop_stack.push((step_bb, end_bb));
         let r = self.emit_block(&f.body, func);
-        self.循环栈.pop();
+        self.loop_stack.pop();
         if r.is_err() {
             self.pop_scope_frame();
             return r;
@@ -1269,22 +1273,22 @@ impl<'ctx> CodegenBackend<'ctx> {
         )>,
         String,
     > {
-        let AstNode::区间表达式(r) = range else {
+        let AstNode::RangeExpr(r) = range else {
             return Ok(None);
         };
-        let 关键字 = if r.inclusive { "到" } else { ".." };
+        let kw = if r.inclusive { "到" } else { ".." };
         let (sv, st) = self
             .emit_expr(&r.start)?
             .ok_or_else(|| "区间起点无值".to_string())?;
         let (ev, et) = self
             .emit_expr(&r.end)?
             .ok_or_else(|| "区间终点无值".to_string())?;
-        for (t, 侧) in [(st, "起点"), (et, "终点")] {
-            if t.is_float() || t == QiType::字符串 {
+        for (t, side) in [(st, "起点"), (et, "终点")] {
+            if t.is_float() || t == QiType::String {
                 return Err(format!(
                     "区间循环（{}）的{}必须是整数，不能是{}",
-                    关键字,
-                    侧,
+                    kw,
+                    side,
                     if t.is_float() {
                         "浮点数"
                     } else {
@@ -1294,7 +1298,7 @@ impl<'ctx> CodegenBackend<'ctx> {
             }
         }
         if !sv.is_int_value() || !ev.is_int_value() {
-            return Err(format!("区间循环（{}）的起止必须是整数", 关键字));
+            return Err(format!("区间循环（{}）的起止必须是整数", kw));
         }
         let s = self.widen_int_to_i64(sv.into_int_value())?;
         let e = self.widen_int_to_i64(ev.into_int_value())?;
@@ -1336,29 +1340,29 @@ impl<'ctx> CodegenBackend<'ctx> {
     fn coerce_return_val(
         &mut self,
         v: inkwell::values::BasicValueEnum<'ctx>,
-        实际: QiType,
-        期望: QiType,
+        actual: QiType,
+        expected: QiType,
     ) -> Result<inkwell::values::BasicValueEnum<'ctx>, String> {
         use inkwell::values::BasicValueEnum::*;
         // 目标是否 ptr 语义
-        let 目标ptr = matches!(
-            期望,
-            QiType::字符串
-                | QiType::结构体(_)
-                | QiType::装箱枚举(_)
-                | QiType::函数值(_)
-                | QiType::数组(_)
-                | QiType::字典(_)
-                | QiType::通道(_)
-                | QiType::未来(_)
+        let target_ptr = matches!(
+            expected,
+            QiType::String
+                | QiType::Struct(_)
+                | QiType::BoxedEnum(_)
+                | QiType::FnValue(_)
+                | QiType::Array(_)
+                | QiType::Dict(_)
+                | QiType::Channel(_)
+                | QiType::Future(_)
         );
         // 浮点提升
-        if 期望.is_float() && !实际.is_float() {
+        if expected.is_float() && !actual.is_float() {
             return self.convert_to_float(v);
         }
         match v {
             PointerValue(pv) => {
-                if 目标ptr {
+                if target_ptr {
                     Ok(v)
                 } else {
                     // ptr → i64 句柄
@@ -1370,7 +1374,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                 }
             }
             IntValue(iv) => {
-                if 目标ptr {
+                if target_ptr {
                     // i64 句柄 → ptr
                     Ok(self
                         .builder
@@ -1383,7 +1387,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                         .into())
                 } else {
                     // 整数位宽协调（布尔 i1 ↔ i64 等）
-                    let want_bits = if 期望 == QiType::布尔 { 1 } else { 64 };
+                    let want_bits = if expected == QiType::Bool { 1 } else { 64 };
                     let cur = iv.get_type().get_bit_width();
                     if cur == want_bits {
                         Ok(v)

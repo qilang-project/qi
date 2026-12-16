@@ -5,13 +5,13 @@ use crate::lexer::tokens::Span;
 /// Visibility modifier for declarations
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Visibility {
-    公开, // public
-    私有, // private (default)
+    Public,  // public
+    Private, // private (default)
 }
 
 impl Default for Visibility {
     fn default() -> Self {
-        Visibility::私有
+        Visibility::Private
     }
 }
 
@@ -19,67 +19,67 @@ impl Default for Visibility {
 #[derive(Debug, Clone)]
 pub enum AstNode {
     /// Top-level program
-    程序(Program),
+    Program(Program),
 
     // Statements
-    变量声明(VariableDeclaration),
-    元组解构声明(TupleDestructureDeclaration),
-    函数声明(FunctionDeclaration),
-    结构体声明(StructDeclaration),
-    方法声明(MethodDeclaration),
-    枚举声明(EnumDeclaration),
-    特性声明(TraitDeclaration),
-    实现块(ImplementationBlock),
-    联合体声明(UnionDeclaration),
-    外部声明(ExternBlock),
-    导出函数(ExportFunction),
-    如果语句(IfStatement),
-    循环语句(LoopStatement),
-    当语句(WhileStatement),
-    对于语句(ForStatement),
-    返回语句(ReturnStatement),
-    跳出语句(BreakStatement),
-    继续语句(ContinueStatement),
-    表达式语句(ExpressionStatement),
-    块语句(BlockStatement),
-    尝试语句(TryStatement),
-    抛出语句(ThrowStatement),
-    延迟语句(DeferStatement),
+    VarDecl(VariableDeclaration),
+    TupleDestructureDecl(TupleDestructureDeclaration),
+    FnDecl(FunctionDeclaration),
+    StructDecl(StructDeclaration),
+    MethodDecl(MethodDeclaration),
+    EnumDecl(EnumDeclaration),
+    TraitDecl(TraitDeclaration),
+    ImplBlock(ImplementationBlock),
+    UnionDecl(UnionDeclaration),
+    ExternDecl(ExternBlock),
+    ExportFn(ExportFunction),
+    IfStmt(IfStatement),
+    LoopStmt(LoopStatement),
+    WhileStmt(WhileStatement),
+    ForStmt(ForStatement),
+    ReturnStmt(ReturnStatement),
+    BreakStmt(BreakStatement),
+    ContinueStmt(ContinueStatement),
+    ExprStmt(ExpressionStatement),
+    BlockStmt(BlockStatement),
+    TryStmt(TryStatement),
+    ThrowStmt(ThrowStatement),
+    DeferStmt(DeferStatement),
 
     // Expressions
-    字面量表达式(LiteralExpression),
-    标识符表达式(IdentifierExpression),
-    二元操作表达式(BinaryExpression),
-    一元操作表达式(UnaryExpression),
-    类型转换表达式(TypeCastExpression),
-    函数调用表达式(FunctionCallExpression),
-    间接调用表达式(IndirectCallExpression),
-    等待表达式(AwaitExpression),
-    协程启动表达式(GoroutineSpawnExpression),
-    异步块表达式(AsyncBlockExpression),
-    赋值表达式(AssignmentExpression),
-    数组访问表达式(ArrayAccessExpression),
-    数组切片表达式(ArraySliceExpression),
-    数组字面量表达式(ArrayLiteralExpression),
-    元组字面量表达式(TupleLiteralExpression),
-    区间表达式(RangeExpression),
-    字符串连接表达式(StringConcatExpression),
-    结构体实例化表达式(StructLiteralExpression),
-    字段访问表达式(FieldAccessExpression),
-    方法调用表达式(MethodCallExpression),
-    数组创建表达式(ArrayCreateExpression),
-    字典创建表达式(DictCreateExpression),
-    通道创建表达式(ChannelCreateExpression),
-    通道发送表达式(ChannelSendExpression),
-    通道接收表达式(ChannelReceiveExpression),
-    选择表达式(SelectExpression),
-    取地址表达式(AddressOfExpression),
-    解引用表达式(DereferenceExpression),
-    闭包表达式(ClosureExpression),
-    匹配表达式(MatchExpression),
-    格式字符串表达式(FormatStringExpression),
-    尝试传播表达式(TryPropagateExpression),
-    空合并表达式(NullCoalesceExpression),
+    LiteralExpr(LiteralExpression),
+    IdentExpr(IdentifierExpression),
+    BinaryExpr(BinaryExpression),
+    UnaryExpr(UnaryExpression),
+    CastExpr(TypeCastExpression),
+    CallExpr(FunctionCallExpression),
+    IndirectCallExpr(IndirectCallExpression),
+    AwaitExpr(AwaitExpression),
+    SpawnExpr(GoroutineSpawnExpression),
+    AsyncBlockExpr(AsyncBlockExpression),
+    AssignExpr(AssignmentExpression),
+    IndexExpr(ArrayAccessExpression),
+    SliceExpr(ArraySliceExpression),
+    ArrayLiteralExpr(ArrayLiteralExpression),
+    TupleLiteralExpr(TupleLiteralExpression),
+    RangeExpr(RangeExpression),
+    StringConcatExpr(StringConcatExpression),
+    StructInitExpr(StructLiteralExpression),
+    FieldAccessExpr(FieldAccessExpression),
+    MethodCallExpr(MethodCallExpression),
+    ArrayNewExpr(ArrayCreateExpression),
+    DictNewExpr(DictCreateExpression),
+    ChannelNewExpr(ChannelCreateExpression),
+    ChannelSendExpr(ChannelSendExpression),
+    ChannelRecvExpr(ChannelReceiveExpression),
+    SelectExpr(SelectExpression),
+    AddrOfExpr(AddressOfExpression),
+    DerefExpr(DereferenceExpression),
+    ClosureExpr(ClosureExpression),
+    MatchExpr(MatchExpression),
+    FormatStringExpr(FormatStringExpression),
+    TryPropagateExpr(TryPropagateExpression),
+    NullCoalesceExpr(NullCoalesceExpression),
 }
 
 /// Program node
@@ -128,7 +128,7 @@ pub struct Annotation {
 
 /// 将前置注解列表附加到函数声明节点上（供 LALRPOP `AnnotatedFunctionDeclaration` 使用）。
 pub fn attach_fn_annotations(mut node: AstNode, attrs: Vec<Annotation>) -> AstNode {
-    if let AstNode::函数声明(ref mut fd) = node {
+    if let AstNode::FnDecl(ref mut fd) = node {
         fd.annotations = attrs;
     }
     node
@@ -160,10 +160,10 @@ pub fn wrap_async_return(is_async: bool, return_type: Option<TypeNode>) -> Optio
         return return_type;
     }
     match return_type {
-        Some(t @ TypeNode::未来类型(_)) => Some(t),
-        Some(t) => Some(TypeNode::未来类型(Box::new(t))),
-        None => Some(TypeNode::未来类型(Box::new(TypeNode::基础类型(
-            BasicType::空,
+        Some(t @ TypeNode::FutureType(_)) => Some(t),
+        Some(t) => Some(TypeNode::FutureType(Box::new(t))),
+        None => Some(TypeNode::FutureType(Box::new(TypeNode::BasicType(
+            BasicType::Void,
         )))),
     }
 }
@@ -298,11 +298,11 @@ pub struct LiteralExpression {
 /// Literal values
 #[derive(Debug, Clone)]
 pub enum LiteralValue {
-    整数(i64),
-    浮点数(f64),
-    字符串(String),
-    布尔(bool),
-    字符(char),
+    Int(i64),
+    Float(f64),
+    String(String),
+    Bool(bool),
+    Char(char),
 }
 
 /// Identifier expression
@@ -324,25 +324,25 @@ pub struct BinaryExpression {
 /// Binary operators
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BinaryOperator {
-    加,
-    减,
-    乘,
-    除,
-    取余,
-    等于,
-    不等于,
-    大于,
-    小于,
-    大于等于,
-    小于等于,
-    与,
-    或,
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Mod,
+    Eq,
+    Ne,
+    Gt,
+    Lt,
+    Ge,
+    Le,
+    And,
+    Or,
     // 位运算（仅整数合法）：& | ^ << >>（>> 为算术右移）
-    位与,
-    位或,
-    位异或,
-    左移,
-    右移,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl,
+    Shr,
 }
 
 /// Range expression（仅用于 `对于 i 在 起..止` / `对于 i 在 起 到 止` 的循环目标）。
@@ -366,9 +366,9 @@ pub struct UnaryExpression {
 /// Unary operators
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnaryOperator {
-    非, // ! or 非 - logical not
-    负, // - - negation
-    正, // + - positive (unary plus)
+    Not, // ! or 非 - logical not
+    Neg, // - - negation
+    Pos, // + - positive (unary plus)
 }
 
 /// Type cast expression (e.g., x 作为 整数)
@@ -466,31 +466,31 @@ pub struct AssignmentExpression {
 /// Type node
 #[derive(Debug, Clone, PartialEq)]
 pub enum TypeNode {
-    基础类型(BasicType),
-    函数类型(FunctionType),
-    数组类型(ArrayType),
-    结构体类型(StructType),
-    枚举类型(EnumType),
-    字典类型(DictionaryType),
-    列表类型(ListType),
-    集合类型(SetType),
-    通道类型(ChannelType),
-    指针类型(PointerType),
-    引用类型(ReferenceType),
-    未来类型(Box<TypeNode>), // Future<T> - 异步操作的返回类型
-    结果类型(ResultType),    // Result<T, E> - 结果类型
-    选项类型(OptionType),    // Option<T> - 选项类型
-    泛型类型(GenericType),   // Generic<T1, T2, ...> - 泛型类型
-    联合体类型(UnionType),   // Union type
-    元组类型(Vec<TypeNode>), // Lightweight tuple type: (T1, T2, ...)
-    自定义类型(String),      // 引用已定义的自定义类型(结构体或枚举)
+    BasicType(BasicType),
+    FnType(FunctionType),
+    ArrayType(ArrayType),
+    StructType(StructType),
+    EnumType(EnumType),
+    DictType(DictionaryType),
+    ListType(ListType),
+    SetType(SetType),
+    ChannelType(ChannelType),
+    PointerType(PointerType),
+    RefType(ReferenceType),
+    FutureType(Box<TypeNode>), // Future<T> - 异步操作的返回类型
+    ResultType(ResultType),    // Result<T, E> - 结果类型
+    OptionType(OptionType),    // Option<T> - 选项类型
+    GenericType(GenericType),  // Generic<T1, T2, ...> - 泛型类型
+    UnionType(UnionType),      // Union type
+    TupleType(Vec<TypeNode>),  // Lightweight tuple type: (T1, T2, ...)
+    CustomType(String),        // 引用已定义的自定义类型(结构体或枚举)
 }
 
 impl TypeNode {
     /// `通道<T>` → `T`；不是通道类型原样返回。通道创建表达式用它从类型构造器里取元素类型。
     pub fn unwrap_channel_element(self) -> TypeNode {
         match self {
-            TypeNode::通道类型(ct) => *ct.element_type,
+            TypeNode::ChannelType(ct) => *ct.element_type,
             other => other,
         }
     }
@@ -500,28 +500,52 @@ impl TypeNode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BasicType {
     // 数值类型
-    整数,   // i32
-    长整数, // i64
-    短整数, // i16
-    字节,   // u8
-    浮点数, // f64
+    Int,   // i32
+    Long,  // i64
+    Short, // i16
+    Byte,  // u8
+    Float, // f64
 
     // 逻辑和文本类型
-    布尔,   // bool
-    字符,   // char
-    字符串, // String
-    空,     // void/unit
+    Bool,   // bool
+    Char,   // char
+    String, // String
+    Void,   // void/unit
 
     // 容器类型
-    数组, // array
-    字典, // map/dict
-    列表, // Vec/List
-    集合, // Set
+    Array, // array
+    Dict,  // map/dict
+    List,  // Vec/List
+    Set,   // Set
 
     // 指针和引用类型
-    指针,     // pointer
-    引用,     // reference
-    可变引用, // mutable reference
+    Pointer, // pointer
+    Ref,     // reference
+    MutRef,  // mutable reference
+}
+
+impl BasicType {
+    /// Chinese Qi surface type name for user-facing diagnostics and docs.
+    pub fn qi_name(self) -> &'static str {
+        match self {
+            BasicType::Int => "整数",
+            BasicType::Long => "长整数",
+            BasicType::Short => "短整数",
+            BasicType::Byte => "字节",
+            BasicType::Float => "浮点数",
+            BasicType::Bool => "布尔",
+            BasicType::Char => "字符",
+            BasicType::String => "字符串",
+            BasicType::Void => "空",
+            BasicType::Array => "数组",
+            BasicType::Dict => "字典",
+            BasicType::List => "列表",
+            BasicType::Set => "集合",
+            BasicType::Pointer => "指针",
+            BasicType::Ref => "引用",
+            BasicType::MutRef => "可变引用",
+        }
+    }
 }
 
 /// Function type
@@ -852,19 +876,19 @@ pub struct DereferenceExpression {
 #[derive(Debug, Clone)]
 pub enum SelectCaseKind {
     /// Channel receive case: case <-channel:
-    通道接收 {
+    ChannelRecv {
         channel: Box<AstNode>,
         variable: Option<String>,
     },
     /// Channel send case: case channel <- value:
-    通道发送 {
+    ChannelSend {
         channel: Box<AstNode>,
         value: Box<AstNode>,
     },
     /// Default case: 默认:
-    默认,
+    Default,
     /// Timeout case: 情况 超时(毫秒):
-    超时 { 毫秒: Box<AstNode> },
+    Timeout { ms: Box<AstNode> },
 }
 
 // ===== 新增语言特性的 AST 节点 | New Language Features AST Nodes =====
@@ -928,34 +952,34 @@ pub struct MatchArm {
 #[derive(Debug, Clone)]
 pub enum MatchPattern {
     /// Literal pattern: 1, "hello", true
-    字面量(LiteralValue),
+    Literal(LiteralValue),
     /// Variable binding: x
-    变量绑定(String),
+    Binding(String),
     /// Wildcard pattern: _
-    通配符,
+    Wildcard,
     /// Struct pattern: Point { x, y }
-    结构体模式 {
+    StructPattern {
         struct_name: String,
         fields: Vec<(String, MatchPattern)>,
     },
     /// Enum variant pattern: Some(x), None
-    枚举变体模式 {
+    EnumVariantPattern {
         enum_name: Option<String>,
         variant_name: String,
         bindings: Vec<MatchPattern>,
     },
     /// Tuple pattern: (x, y)
-    元组模式(Vec<MatchPattern>),
+    TuplePattern(Vec<MatchPattern>),
     /// Array pattern: [a, b, c]
-    数组模式(Vec<MatchPattern>),
+    ArrayPattern(Vec<MatchPattern>),
     /// Range pattern: 1..10
-    范围模式 {
+    RangePattern {
         start: Option<Box<AstNode>>,
         end: Option<Box<AstNode>>,
         inclusive: bool,
     },
     /// Or pattern: A | B
-    或模式(Vec<MatchPattern>),
+    OrPattern(Vec<MatchPattern>),
 }
 
 /// Union declaration (联合体声明)
@@ -994,9 +1018,9 @@ pub struct FormatStringExpression {
 #[derive(Debug, Clone)]
 pub enum FormatStringPart {
     /// Literal string text
-    文本(String),
+    Text(String),
     /// Interpolated expression with optional format specifier
-    表达式 {
+    Expr {
         expr: Box<AstNode>,
         format: Option<String>,
     },
@@ -1056,15 +1080,13 @@ pub fn make_generic_call(
     lalrpop_util::ParseError<usize, lalrpop_util::lexer::Token<'static>, &'static str>,
 > {
     match callee {
-        AstNode::标识符表达式(id) => {
-            Ok(AstNode::函数调用表达式(FunctionCallExpression {
-                module_qualifier: None,
-                callee: id.name,
-                type_arguments: targs,
-                arguments: args,
-                span: Span::new(sp_l, sp_r),
-            }))
-        }
+        AstNode::IdentExpr(id) => Ok(AstNode::CallExpr(FunctionCallExpression {
+            module_qualifier: None,
+            callee: id.name,
+            type_arguments: targs,
+            arguments: args,
+            span: Span::new(sp_l, sp_r),
+        })),
         _ => Err(lalrpop_util::ParseError::User {
             error: "显式泛型类型实参只能跟在函数名后，例如 最大::<整数>(3, 5)",
         }),
@@ -1153,7 +1175,7 @@ pub fn parse_format_string(content: &str) -> AstNode {
         if chars[i] == '{' || chars[i] == '｛' {
             // Save current text if any
             if !current_text.is_empty() {
-                parts.push(FormatStringPart::文本(current_text.clone()));
+                parts.push(FormatStringPart::Text(current_text.clone()));
                 current_text.clear();
             }
 
@@ -1200,13 +1222,13 @@ pub fn parse_format_string(content: &str) -> AstNode {
                 // 报错位置和措辞都不变。
                 let expr = match crate::parser::cached_expr_parser().parse(expr_str) {
                     Ok(node) => node,
-                    Err(_) => AstNode::标识符表达式(IdentifierExpression {
+                    Err(_) => AstNode::IdentExpr(IdentifierExpression {
                         name: expr_str.to_string(),
                         span: Default::default(),
                     }),
                 };
 
-                parts.push(FormatStringPart::表达式 {
+                parts.push(FormatStringPart::Expr {
                     expr: Box::new(expr),
                     format: None,
                 });
@@ -1221,10 +1243,10 @@ pub fn parse_format_string(content: &str) -> AstNode {
 
     // Save any remaining text
     if !current_text.is_empty() {
-        parts.push(FormatStringPart::文本(current_text));
+        parts.push(FormatStringPart::Text(current_text));
     }
 
-    AstNode::格式字符串表达式(FormatStringExpression {
+    AstNode::FormatStringExpr(FormatStringExpression {
         parts,
         span: Default::default(),
     })
@@ -1247,18 +1269,18 @@ pub fn parse_format_string(content: &str) -> AstNode {
 /// 裸类型名：内建的映射成基础类型节点，其余当自定义类型。
 pub fn type_node_from_name(name: String) -> TypeNode {
     match name.as_str() {
-        "整数" => TypeNode::基础类型(BasicType::整数),
-        "长整数" => TypeNode::基础类型(BasicType::长整数),
-        "短整数" => TypeNode::基础类型(BasicType::短整数),
-        "字节" => TypeNode::基础类型(BasicType::字节),
-        "浮点数" => TypeNode::基础类型(BasicType::浮点数),
-        "布尔" => TypeNode::基础类型(BasicType::布尔),
-        "字符" => TypeNode::基础类型(BasicType::字符),
-        "字符串" => TypeNode::基础类型(BasicType::字符串),
-        "空" => TypeNode::基础类型(BasicType::空),
+        "整数" => TypeNode::BasicType(BasicType::Int),
+        "长整数" => TypeNode::BasicType(BasicType::Long),
+        "短整数" => TypeNode::BasicType(BasicType::Short),
+        "字节" => TypeNode::BasicType(BasicType::Byte),
+        "浮点数" => TypeNode::BasicType(BasicType::Float),
+        "布尔" => TypeNode::BasicType(BasicType::Bool),
+        "字符" => TypeNode::BasicType(BasicType::Char),
+        "字符串" => TypeNode::BasicType(BasicType::String),
+        "空" => TypeNode::BasicType(BasicType::Void),
         // 裸 `指针` = 不透明 C void*（C FFI 句柄：malloc/free/上下文指针）
-        "指针" => TypeNode::基础类型(BasicType::指针),
-        _ => TypeNode::自定义类型(name),
+        "指针" => TypeNode::BasicType(BasicType::Pointer),
+        _ => TypeNode::CustomType(name),
     }
 }
 
@@ -1267,43 +1289,43 @@ pub fn type_node_from_name(name: String) -> TypeNode {
 /// 语法层不做数量校验。
 pub fn generic_type_node_from_name(name: String, mut args: Vec<TypeNode>) -> TypeNode {
     match (name.as_str(), args.len()) {
-        ("数组", 1) => TypeNode::数组类型(ArrayType {
+        ("数组", 1) => TypeNode::ArrayType(ArrayType {
             element_type: Box::new(args.remove(0)),
             size: None,
         }),
-        ("列表", 1) => TypeNode::列表类型(ListType {
+        ("列表", 1) => TypeNode::ListType(ListType {
             element_type: Box::new(args.remove(0)),
         }),
-        ("通道", 1) => TypeNode::通道类型(ChannelType {
+        ("通道", 1) => TypeNode::ChannelType(ChannelType {
             element_type: Box::new(args.remove(0)),
         }),
-        ("未来", 1) => TypeNode::未来类型(Box::new(args.remove(0))),
-        ("指针", 1) => TypeNode::指针类型(PointerType {
+        ("未来", 1) => TypeNode::FutureType(Box::new(args.remove(0))),
+        ("指针", 1) => TypeNode::PointerType(PointerType {
             target_type: Box::new(args.remove(0)),
         }),
-        ("选项", 1) => TypeNode::选项类型(OptionType {
+        ("选项", 1) => TypeNode::OptionType(OptionType {
             inner_type: Box::new(args.remove(0)),
         }),
         // `结果<T>` 的错误类型默认字符串 —— 与 2.0 之前的语法规则一致
-        ("结果", 1) => TypeNode::结果类型(ResultType {
+        ("结果", 1) => TypeNode::ResultType(ResultType {
             ok_type: Box::new(args.remove(0)),
-            err_type: Box::new(TypeNode::基础类型(BasicType::字符串)),
+            err_type: Box::new(TypeNode::BasicType(BasicType::String)),
         }),
         ("结果", 2) => {
             let err = args.remove(1);
-            TypeNode::结果类型(ResultType {
+            TypeNode::ResultType(ResultType {
                 ok_type: Box::new(args.remove(0)),
                 err_type: Box::new(err),
             })
         }
         ("字典", 2) => {
             let value_type = args.remove(1);
-            TypeNode::字典类型(DictionaryType {
+            TypeNode::DictType(DictionaryType {
                 key_type: Box::new(args.remove(0)),
                 value_type: Box::new(value_type),
             })
         }
-        _ => TypeNode::泛型类型(GenericType {
+        _ => TypeNode::GenericType(GenericType {
             base_type: name,
             type_arguments: args,
         }),
@@ -1314,14 +1336,14 @@ pub fn generic_type_node_from_name(name: String, mut args: Vec<TypeNode>) -> Typ
 pub fn generic_empty_brace_expr(name: String, mut targs: Vec<TypeNode>, span: Span) -> AstNode {
     if name == "字典" && targs.len() == 2 {
         let value_type = targs.remove(1);
-        AstNode::字典创建表达式(DictCreateExpression {
+        AstNode::DictNewExpr(DictCreateExpression {
             key_type: targs.remove(0),
             value_type,
             entries: vec![],
             span,
         })
     } else {
-        AstNode::结构体实例化表达式(StructLiteralExpression {
+        AstNode::StructInitExpr(StructLiteralExpression {
             struct_name: name,
             type_arguments: targs,
             fields: vec![],
@@ -1340,7 +1362,7 @@ pub fn generic_dict_create_expr(
 ) -> Result<AstNode, &'static str> {
     if name == "字典" && targs.len() == 2 {
         let value_type = targs.remove(1);
-        Ok(AstNode::字典创建表达式(DictCreateExpression {
+        Ok(AstNode::DictNewExpr(DictCreateExpression {
             key_type: targs.remove(0),
             value_type,
             entries,
@@ -1358,8 +1380,8 @@ pub fn make_assign_expr(
     span: Span,
 ) -> Result<AstNode, &'static str> {
     match &left {
-        AstNode::标识符表达式(_) | AstNode::字段访问表达式(_) | AstNode::数组访问表达式(_) => {
-            Ok(AstNode::赋值表达式(AssignmentExpression {
+        AstNode::IdentExpr(_) | AstNode::FieldAccessExpr(_) | AstNode::IndexExpr(_) => {
+            Ok(AstNode::AssignExpr(AssignmentExpression {
                 target: Box::new(left),
                 value: Box::new(right),
                 span,
@@ -1377,10 +1399,10 @@ pub fn make_compound_assign_expr(
     span: Span,
 ) -> Result<AstNode, &'static str> {
     match &left {
-        AstNode::标识符表达式(_) | AstNode::字段访问表达式(_) | AstNode::数组访问表达式(_) => {
-            Ok(AstNode::赋值表达式(AssignmentExpression {
+        AstNode::IdentExpr(_) | AstNode::FieldAccessExpr(_) | AstNode::IndexExpr(_) => {
+            Ok(AstNode::AssignExpr(AssignmentExpression {
                 target: Box::new(left.clone()),
-                value: Box::new(AstNode::二元操作表达式(BinaryExpression {
+                value: Box::new(AstNode::BinaryExpr(BinaryExpression {
                     left: Box::new(left),
                     operator,
                     right: Box::new(right),

@@ -68,9 +68,9 @@ fn requires_return(return_type: &Option<TypeNode>) -> bool {
 
 fn is_void(t: &TypeNode) -> bool {
     match t {
-        TypeNode::基础类型(BasicType::空) => true,
-        TypeNode::自定义类型(name) => name == "空",
-        TypeNode::未来类型(inner) => is_void(inner),
+        TypeNode::BasicType(BasicType::Void) => true,
+        TypeNode::CustomType(name) => name == "空",
+        TypeNode::FutureType(inner) => is_void(inner),
         _ => false,
     }
 }
@@ -81,25 +81,25 @@ fn block_terminates(stmts: &[AstNode]) -> bool {
 
 fn stmt_terminates(node: &AstNode) -> bool {
     match node {
-        AstNode::返回语句(_) | AstNode::抛出语句(_) => true,
-        AstNode::块语句(b) => block_terminates(&b.statements),
-        AstNode::如果语句(s) => {
+        AstNode::ReturnStmt(_) | AstNode::ThrowStmt(_) => true,
+        AstNode::BlockStmt(b) => block_terminates(&b.statements),
+        AstNode::IfStmt(s) => {
             block_terminates(&s.then_branch)
                 && s.else_branch.as_deref().is_some_and(stmt_terminates)
         }
-        AstNode::循环语句(s) => !contains_break(&s.body),
-        AstNode::当语句(s) => is_always_true(&s.condition) && !contains_break(&s.body),
-        AstNode::尝试语句(s) => {
+        AstNode::LoopStmt(s) => !contains_break(&s.body),
+        AstNode::WhileStmt(s) => is_always_true(&s.condition) && !contains_break(&s.body),
+        AstNode::TryStmt(s) => {
             let finally_exits = s.finally_body.as_deref().is_some_and(block_terminates);
             let try_exits = block_terminates(&s.try_body)
                 && s.catch_clauses.iter().all(|c| block_terminates(&c.body));
             finally_exits || try_exits
         }
-        AstNode::表达式语句(e) => stmt_terminates(&e.expression),
-        AstNode::匹配表达式(m) => {
+        AstNode::ExprStmt(e) => stmt_terminates(&e.expression),
+        AstNode::MatchExpr(m) => {
             !m.arms.is_empty() && m.arms.iter().all(|arm| block_terminates(&arm.body))
         }
-        AstNode::选择表达式(s) => {
+        AstNode::SelectExpr(s) => {
             let mut arms = s
                 .cases
                 .iter()
@@ -108,8 +108,8 @@ fn stmt_terminates(node: &AstNode) -> bool {
                 .peekable();
             arms.peek().is_some() && arms.all(|c| block_terminates(&c.body))
         }
-        AstNode::函数调用表达式(call) => is_exit_name(&call.callee),
-        AstNode::方法调用表达式(call) => is_exit_name(&call.method_name),
+        AstNode::CallExpr(call) => is_exit_name(&call.callee),
+        AstNode::MethodCallExpr(call) => is_exit_name(&call.method_name),
         _ => false,
     }
 }
@@ -122,9 +122,9 @@ fn is_exit_name(name: &str) -> bool {
 
 fn is_always_true(cond: &AstNode) -> bool {
     match cond {
-        AstNode::字面量表达式(lit) => match &lit.value {
-            LiteralValue::布尔(b) => *b,
-            LiteralValue::整数(n) => *n != 0,
+        AstNode::LiteralExpr(lit) => match &lit.value {
+            LiteralValue::Bool(b) => *b,
+            LiteralValue::Int(n) => *n != 0,
             _ => false,
         },
         _ => false,
@@ -140,19 +140,19 @@ fn contains_break(stmts: &[AstNode]) -> bool {
 
 fn break_in(node: &AstNode) -> bool {
     match node {
-        AstNode::跳出语句(_) => true,
-        AstNode::块语句(b) => contains_break(&b.statements),
-        AstNode::如果语句(s) => {
+        AstNode::BreakStmt(_) => true,
+        AstNode::BlockStmt(b) => contains_break(&b.statements),
+        AstNode::IfStmt(s) => {
             contains_break(&s.then_branch) || s.else_branch.as_deref().is_some_and(break_in)
         }
-        AstNode::尝试语句(s) => {
+        AstNode::TryStmt(s) => {
             contains_break(&s.try_body)
                 || s.catch_clauses.iter().any(|c| contains_break(&c.body))
                 || s.finally_body.as_deref().is_some_and(contains_break)
         }
-        AstNode::表达式语句(e) => break_in(&e.expression),
-        AstNode::匹配表达式(m) => m.arms.iter().any(|arm| contains_break(&arm.body)),
-        AstNode::选择表达式(s) => s
+        AstNode::ExprStmt(e) => break_in(&e.expression),
+        AstNode::MatchExpr(m) => m.arms.iter().any(|arm| contains_break(&arm.body)),
+        AstNode::SelectExpr(s) => s
             .cases
             .iter()
             .chain(s.default_case.iter())

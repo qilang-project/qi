@@ -79,7 +79,7 @@ impl<'ctx> CodegenBackend<'ctx> {
         let mut arms: Vec<SelectArm<'ctx>> = Vec::new();
         for case in &s.cases {
             match &case.kind {
-                SelectCaseKind::通道接收 { channel, .. } => {
+                SelectCaseKind::ChannelRecv { channel, .. } => {
                     let (chv, cht) = self
                         .emit_expr(channel)?
                         .ok_or_else(|| "选择 通道表达式无值".to_string())?;
@@ -91,7 +91,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                         element: cht.channel_elem(),
                     });
                 }
-                SelectCaseKind::通道发送 { channel, value } => {
+                SelectCaseKind::ChannelSend { channel, value } => {
                     let channel = self.eval_channel_ptr(channel)?;
                     let (v, t) = self
                         .emit_expr(value)?
@@ -122,7 +122,7 @@ impl<'ctx> CodegenBackend<'ctx> {
         // 超时：截止时刻 = 进入时刻 + 毫秒（只求一次）
         let timeout = match &s.timeout_case {
             Some(tc) => {
-                let SelectCaseKind::超时 { 毫秒: millis } = &tc.kind else {
+                let SelectCaseKind::Timeout { ms: millis } = &tc.kind else {
                     return Err("选择：超时分支结构异常".to_string());
                 };
                 let get_ms =
@@ -236,7 +236,7 @@ impl<'ctx> CodegenBackend<'ctx> {
         for (i, (case, body_bb)) in s.cases.iter().zip(body_blocks).enumerate() {
             self.builder.position_at_end(body_bb);
             self.release_unsent_select_values(&arms, Some(i));
-            let SelectCaseKind::通道接收 { variable, .. } = &case.kind else {
+            let SelectCaseKind::ChannelRecv { variable, .. } = &case.kind else {
                 self.emit_block(&case.body, func)?;
                 self.branch_if_unterminated(end_bb)?;
                 continue;
@@ -267,13 +267,13 @@ impl<'ctx> CodegenBackend<'ctx> {
                 continue;
             };
             // 绑定只在本分支可见：自己一层作用域。
-            self.符号.enter_scope();
-            self.作用域遮蔽栈.push(Vec::new());
+            self.symbol.enter_scope();
+            self.scope_shadow_stack.push(Vec::new());
             let result = self
                 .bind_select_receive(func, name, value, value_type)
                 .and_then(|_| self.emit_block(&case.body, func));
             self.pop_scope_frame();
-            self.符号.exit_scope();
+            self.symbol.exit_scope();
             result?;
             self.branch_if_unterminated(end_bb)?;
         }
@@ -307,7 +307,7 @@ impl<'ctx> CodegenBackend<'ctx> {
             .build_store(slot, value)
             .map_err(|e| e.to_string())?;
         self.declare_local_slot(name, slot, value_type);
-        self.符号.declare_var(name, value_type);
+        self.symbol.declare_var(name, value_type);
         Ok(())
     }
 

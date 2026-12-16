@@ -20,13 +20,13 @@ impl<'ctx> CodegenBackend<'ctx> {
     ///
     /// 调用点：各函数/方法/闭包/入口 body 生成的最开头（已 position_at_end(entry)）。
     /// 每次进函数体都先清空 剖析名/剖析槽，再按需重设，避免跨函数串用。
-    pub(super) fn prof_enter(&mut self, 显示名: &str) -> Result<(), String> {
-        self.剖析名 = None;
-        self.剖析槽 = None;
-        if !self.剖析 {
+    pub(super) fn prof_enter(&mut self, display_name: &str) -> Result<(), String> {
+        self.prof_name = None;
+        self.prof_slot = None;
+        if !self.profiler {
             return Ok(());
         }
-        let name_ptr = self.emit_immortal_string(显示名, "qi.prof.name")?;
+        let name_ptr = self.emit_immortal_string(display_name, "qi.prof.name")?;
         let enter = self
             .module
             .get_function("qi_prof_enter")
@@ -47,8 +47,8 @@ impl<'ctx> CodegenBackend<'ctx> {
         self.builder
             .build_store(slot, t)
             .map_err(|e| e.to_string())?;
-        self.剖析名 = Some(name_ptr);
-        self.剖析槽 = Some(slot);
+        self.prof_name = Some(name_ptr);
+        self.prof_slot = Some(slot);
         Ok(())
     }
 
@@ -56,10 +56,10 @@ impl<'ctx> CodegenBackend<'ctx> {
     ///
     /// 关或未设名/槽（如剖析未开启的函数）时空操作。
     pub(super) fn prof_exit(&mut self) -> Result<(), String> {
-        if !self.剖析 {
+        if !self.profiler {
             return Ok(());
         }
-        let (name_ptr, slot) = match (self.剖析名, self.剖析槽) {
+        let (name_ptr, slot) = match (self.prof_name, self.prof_slot) {
             (Some(n), Some(s)) => (n, s),
             _ => return Ok(()),
         };

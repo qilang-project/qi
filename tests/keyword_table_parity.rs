@@ -138,7 +138,7 @@ fn grammar_terminals() -> HashSet<String> {
 }
 
 #[test]
-fn 词表与语法终结符完全一致() {
+fn test_lexer_and_grammar_terminals_match() {
     let grammar = grammar_terminals();
     assert!(
         grammar.len() > 30,
@@ -150,25 +150,25 @@ fn 词表与语法终结符完全一致() {
         .map(|s| s.to_string())
         .collect();
 
-    let mut 表里多的: Vec<_> = table.difference(&grammar).cloned().collect();
-    let mut 语法多的: Vec<_> = grammar.difference(&table).cloned().collect();
-    表里多的.sort();
-    语法多的.sort();
+    let mut extra_in_table: Vec<_> = table.difference(&grammar).cloned().collect();
+    let mut extra_in_grammar: Vec<_> = grammar.difference(&table).cloned().collect();
+    extra_in_table.sort();
+    extra_in_grammar.sort();
     assert!(
-        表里多的.is_empty(),
+        extra_in_table.is_empty(),
         "reserved.rs 里这些词语法根本没有 —— 白占用户的名字：{:?}\n\
          语法里删掉一个终结符后，记得同步 reserved.rs。",
-        表里多的
+        extra_in_table
     );
     assert!(
-        语法多的.is_empty(),
+        extra_in_grammar.is_empty(),
         "语法里这些终结符没进 reserved.rs —— 报错提示会说不出「是保留字」：{:?}",
-        语法多的
+        extra_in_grammar
     );
 }
 
 #[test]
-fn keywords_rs_是保留字的子集() {
+fn test_keywords_subset_of_reserved() {
     let reserved: HashSet<String> = qi_compiler::parser::reserved::RESERVED_WORDS
         .iter()
         .map(|s| s.to_string())
@@ -191,7 +191,7 @@ fn keywords_rs_是保留字的子集() {
 /// 规则收回（语法里有 `"词" => "词".to_string()` 这一臂）。只在表里登记、语法没收回，
 /// 报错提示会说「能当名字」，实际却解析失败；反过来则提示说它是保留字。
 #[test]
-fn 上下文关键字被标识符规则收回() {
+fn test_contextual_keywords_recovered_as_ident() {
     let src = include_str!("../src/parser/grammar.lalrpop");
     let reserved: HashSet<&str> = qi_compiler::parser::reserved::RESERVED_WORDS
         .iter()

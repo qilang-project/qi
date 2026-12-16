@@ -34,7 +34,7 @@ pub fn uses_gui(programs: &[crate::parser::ast::Program]) -> bool {
             path == "标准库.图形化" || path == "图形化"
         });
         let declares_gui = p.statements.iter().any(|stmt| match stmt {
-            crate::parser::ast::AstNode::外部声明(blk) => {
+            crate::parser::ast::AstNode::ExternDecl(blk) => {
                 blk.functions.iter().any(|f| f.name.starts_with("qi_gui_"))
             }
             _ => false,
@@ -72,7 +72,7 @@ pub fn uses_macos_tls_frameworks(programs: &[crate::parser::ast::Program]) -> bo
                 .any(|m| path == *m || path.starts_with(&format!("{}.", m)))
         });
         let declares_tls = p.statements.iter().any(|stmt| match stmt {
-            crate::parser::ast::AstNode::外部声明(blk) => blk.functions.iter().any(|f| {
+            crate::parser::ast::AstNode::ExternDecl(blk) => blk.functions.iter().any(|f| {
                 f.name.starts_with("qi_http_")
                     || f.name.starts_with("qi_llm_")
                     || f.name.starts_with("qi_mcp_")
@@ -185,11 +185,11 @@ impl QiCompiler {
             }
         }
         let exe = std::env::current_exe().map_err(CompilerError::Io)?;
-        let 归档名 = archive_name(false);
+        let archive_name = archive_name(false);
         // 安装后/发布包布局：<prefix>/bin/qi → <prefix>/lib/qi/<归档>
         // （installer 装到 /usr/local;release tar/zip 解压即用同构）
         if let Some(prefix) = exe.parent().and_then(|p| p.parent()) {
-            let p = prefix.join("lib/qi").join(归档名);
+            let p = prefix.join("lib/qi").join(archive_name);
             if p.exists() {
                 Self::warn_stale_archive(&p);
                 return Ok(p);
@@ -198,7 +198,10 @@ impl QiCompiler {
         // 开发布局：qilang/target/debug/qi → 上溯到 qilang
         if let Some(ws) = workspace_root(&exe) {
             for profile in ["debug", "release"] {
-                let p = ws.join("qi-runtime/target").join(profile).join(归档名);
+                let p = ws
+                    .join("qi-runtime/target")
+                    .join(profile)
+                    .join(archive_name);
                 if p.exists() {
                     Self::warn_stale_archive(&p);
                     return Ok(p);

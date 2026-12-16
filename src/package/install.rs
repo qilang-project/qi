@@ -21,13 +21,13 @@ pub const MARKER_FILE_NAME: &str = ".qi_registry.toml";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InstallMarker {
     #[serde(rename = "名称")]
-    pub 名称: String,
+    pub ident_name: String,
     #[serde(rename = "版本")]
-    pub 版本: String,
+    pub version: String,
     #[serde(rename = "sha256")]
     pub sha256: String,
     #[serde(rename = "来源")]
-    pub 来源: String,
+    pub source_url: String,
 }
 
 /// 读取已装包的标记（不存在 / 读不动 → None）。
@@ -36,13 +36,14 @@ pub struct InstallMarker {
 /// 但这文件躺在包目录里，人看见了顺手改成裸键 `名称 = "…"` 是很自然的事，
 /// 那在 TOML 1.0 里非法 —— 不归一化的话表现是「莫名其妙每次都重装」。
 pub fn read_marker(package_dir: &Path) -> Option<InstallMarker> {
-    let 内容 = std::fs::read_to_string(package_dir.join(MARKER_FILE_NAME)).ok()?;
-    toml::from_str(&crate::package::normalize_manifest_text(&内容)).ok()
+    let content = std::fs::read_to_string(package_dir.join(MARKER_FILE_NAME)).ok()?;
+    toml::from_str(&crate::package::normalize_manifest_text(&content)).ok()
 }
 
-fn write_marker(package_dir: &Path, 标记: &InstallMarker) -> Result<(), String> {
-    let 内容 = toml::to_string_pretty(标记).map_err(|e| format!("序列化安装标记失败: {}", e))?;
-    std::fs::write(package_dir.join(MARKER_FILE_NAME), 内容)
+fn write_marker(package_dir: &Path, marker: &InstallMarker) -> Result<(), String> {
+    let content =
+        toml::to_string_pretty(marker).map_err(|e| format!("序列化安装标记失败: {}", e))?;
+    std::fs::write(package_dir.join(MARKER_FILE_NAME), content)
         .map_err(|e| format!("写入安装标记失败 {}: {}", package_dir.display(), e))
 }
 
@@ -50,12 +51,12 @@ fn write_marker(package_dir: &Path, 标记: &InstallMarker) -> Result<(), String
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InstallResult {
     /// 已装好且 sha256 一致 —— 跳过
-    已是(String),
+    AlreadyInstalled(String),
     /// 本次真装了（可能是首装，也可能是内容对不上后重装）
-    已装 {
-        版本: String,
+    Installed {
+        version: String,
         sha256: String,
-        文件数: usize,
+        file_count: usize,
     },
 }
 
@@ -65,70 +66,74 @@ pub enum InstallResult {
 /// 注册中心事后改了同一个版本号的包体（协议禁止但要防），或者 lock 被人改坏，
 /// 都必须当场停下来而不是默默装个别的东西。
 pub fn install_one_package(
-    中心: &RegistryClient,
-    名称: &str,
-    版本: &str,
+    registry: &RegistryClient,
+    ident_name: &str,
+    version: &str,
     package_dir: &Path,
-    锁定sha256: Option<&str>,
+    locked_sha256: Option<&str>,
 ) -> Result<InstallResult, String> {
     // ── 幂等短路：目录在、标记在、版本对、sha256 对上就直接跳过 ──
-    if let Some(标记) = read_marker(package_dir) {
-        let 期望 = 锁定sha256.unwrap_or(标记.sha256.as_str());
-        if 标记.版本 == 版本 && 标记.sha256 == 期望 && package_dir.join("qi.toml").exists()
+    if let Some(marker) = read_marker(package_dir) {
+        let expected = locked_sha256.unwrap_or(marker.sha256.as_str());
+        if marker.version == version
+            && marker.sha256 == expected
+            && package_dir.join("qi.toml").exists()
         {
-            return Ok(InstallResult::已是(标记.版本));
+            return Ok(InstallResult::AlreadyInstalled(marker.version));
         }
     }
 
     // ── 先问元数据：拿权威 sha256，顺便把「没这个版本」跟「服务挂了」分开 ──
-    let 元数据 = 中心.get_version_meta(名称, 版本)?.ok_or_else(|| {
-        format!(
-            "注册中心 {} 上没有 {} 的 {} 版本\n  用 `qi 包 搜索 {}` 看看有哪些包，或确认版本号",
-            中心.base_url(),
-            名称,
-            版本,
-            名称
-        )
-    })?;
+    let metadata = registry
+        .get_version_meta(ident_name, version)?
+        .ok_or_else(|| {
+            format!(
+                "注册中心 {} 上没有 {} 的 {} 版本\n  用 `qi 包 搜索 {}` 看看有哪些包，或确认版本号",
+                registry.base_url(),
+                ident_name,
+                version,
+                ident_name
+            )
+        })?;
 
-    if 元数据.sha256.trim().is_empty() {
+    if metadata.sha256.trim().is_empty() {
         return Err(format!(
             "注册中心 {} 返回的 {} {} 版本元数据里没有 sha256，无法校验完整性，拒绝安装",
-            中心.base_url(),
-            名称,
-            版本
+            registry.base_url(),
+            ident_name,
+            version
         ));
     }
 
     // lock 钉死的与注册中心当前给的不一致 —— 不下载就先停
-    if let Some(锁定) = 锁定sha256 {
-        if 锁定 != 元数据.sha256 {
+    if let Some(locked) = locked_sha256 {
+        if locked != metadata.sha256 {
             return Err(format!(
                 "qi.lock 锁定的 {} {} 与注册中心当前的对不上，拒绝安装：\n  qi.lock : {}\n  注册中心: {}\n  版本内容一旦发布就不可变。要么 lock 被改过，要么注册中心换掉了同版本的包体。",
-                名称, 版本, 锁定, 元数据.sha256
+                ident_name, version, locked, metadata.sha256
             ));
         }
     }
 
-    let 包体 = 中心.download(名称, 版本)?;
-    let 实际 = archive::compute_sha256(&包体);
-    if 实际 != 元数据.sha256 {
+    let pkg_body = registry.download(ident_name, version)?;
+    let actual = archive::compute_sha256(&pkg_body);
+    if actual != metadata.sha256 {
         return Err(format!(
             "{} {} 下载内容校验失败，已丢弃：\n  期望 sha256: {}\n  实际 sha256: {}\n  可能是传输损坏或注册中心数据不一致，重试一次；仍不符请报给注册中心维护者。",
-            名称, 版本, 元数据.sha256, 实际
+            ident_name, version, metadata.sha256, actual
         ));
     }
 
     // ── 校验通过才动磁盘。先解到同级临时目录，成功后整体替换 ──
     // 直接往 包目录 里解会有半成品风险：解一半失败就留下个「看起来装好了、
     // 其实缺文件」的目录，下次幂等检查还可能因为标记不在而重装，但编译已经先炸了。
-    let 父目录 = package_dir
+    let parent_dir = package_dir
         .parent()
         .ok_or_else(|| format!("无效的安装目录: {}", package_dir.display()))?;
-    std::fs::create_dir_all(父目录)
-        .map_err(|e| format!("创建 {} 失败: {}", 父目录.display(), e))?;
+    std::fs::create_dir_all(parent_dir)
+        .map_err(|e| format!("创建 {} 失败: {}", parent_dir.display(), e))?;
 
-    let 临时目录 = 父目录.join(format!(
+    let tmp_dir = parent_dir.join(format!(
         ".{}.tmp{}",
         package_dir
             .file_name()
@@ -136,32 +141,32 @@ pub fn install_one_package(
             .unwrap_or_else(|| "pkg".to_string()),
         std::process::id()
     ));
-    let _ = std::fs::remove_dir_all(&临时目录);
+    let _ = std::fs::remove_dir_all(&tmp_dir);
 
-    let 落地 = (|| -> Result<usize, String> {
-        let 文件数 = archive::unpack_tarball(&包体, &临时目录)?;
-        if !临时目录.join("qi.toml").exists() {
+    let landed = (|| -> Result<usize, String> {
+        let file_count = archive::unpack_tarball(&pkg_body, &tmp_dir)?;
+        if !tmp_dir.join("qi.toml").exists() {
             return Err(format!(
                 "{} {} 的包体里没有包根 qi.toml，不是合法的 qi 包",
-                名称, 版本
+                ident_name, version
             ));
         }
         write_marker(
-            &临时目录,
+            &tmp_dir,
             &InstallMarker {
-                名称: 名称.to_string(),
-                版本: 版本.to_string(),
-                sha256: 元数据.sha256.clone(),
-                来源: 中心.base_url().to_string(),
+                ident_name: ident_name.to_string(),
+                version: version.to_string(),
+                sha256: metadata.sha256.clone(),
+                source_url: registry.base_url().to_string(),
             },
         )?;
-        Ok(文件数)
+        Ok(file_count)
     })();
 
-    let 文件数 = match 落地 {
+    let file_count = match landed {
         Ok(n) => n,
         Err(e) => {
-            let _ = std::fs::remove_dir_all(&临时目录);
+            let _ = std::fs::remove_dir_all(&tmp_dir);
             return Err(e);
         }
     };
@@ -169,26 +174,26 @@ pub fn install_one_package(
     // 内容对不上就是要**整体换掉**，不能只覆盖同名文件：旧版本多出来的
     // 文件留在那里，编译器的模块扫描照样能看见，会撞出莫名其妙的重复符号。
     let _ = std::fs::remove_dir_all(package_dir);
-    std::fs::rename(&临时目录, package_dir).map_err(|e| {
-        let _ = std::fs::remove_dir_all(&临时目录);
+    std::fs::rename(&tmp_dir, package_dir).map_err(|e| {
+        let _ = std::fs::remove_dir_all(&tmp_dir);
         format!(
             "移动安装目录失败 {} -> {}: {}",
-            临时目录.display(),
+            tmp_dir.display(),
             package_dir.display(),
             e
         )
     })?;
 
-    Ok(InstallResult::已装 {
-        版本: 版本.to_string(),
-        sha256: 元数据.sha256,
-        文件数,
+    Ok(InstallResult::Installed {
+        version: version.to_string(),
+        sha256: metadata.sha256,
+        file_count,
     })
 }
 
 /// 项目的 qi_packages 目录。
-pub fn package_dir(项目根: &Path) -> PathBuf {
-    项目根.join("qi_packages")
+pub fn package_dir(project_root: &Path) -> PathBuf {
+    project_root.join("qi_packages")
 }
 
 #[cfg(test)]
@@ -197,20 +202,20 @@ mod tests {
 
     #[test]
     fn test_marker_roundtrip() {
-        let 临时 = tempfile::TempDir::new().unwrap();
-        let 标记 = InstallMarker {
-            名称: "试验包".to_string(),
-            版本: "0.1.0".to_string(),
+        let tmp = tempfile::TempDir::new().unwrap();
+        let marker = InstallMarker {
+            ident_name: "试验包".to_string(),
+            version: "0.1.0".to_string(),
             sha256: "abc123".to_string(),
-            来源: "http://127.0.0.1:43510".to_string(),
+            source_url: "http://127.0.0.1:43510".to_string(),
         };
-        write_marker(临时.path(), &标记).unwrap();
-        assert_eq!(read_marker(临时.path()).unwrap(), 标记);
+        write_marker(tmp.path(), &marker).unwrap();
+        assert_eq!(read_marker(tmp.path()).unwrap(), marker);
     }
 
     #[test]
     fn test_missing_marker_returns_none() {
-        let 临时 = tempfile::TempDir::new().unwrap();
-        assert!(read_marker(临时.path()).is_none());
+        let tmp = tempfile::TempDir::new().unwrap();
+        assert!(read_marker(tmp.path()).is_none());
     }
 }

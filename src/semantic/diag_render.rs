@@ -10,29 +10,29 @@ use crate::semantic::type_checker::TypeError;
 /// 类型的人话显示：`基础类型(整数)` 调试串 → 「整数」；容器/泛型递归展开。
 pub fn format_type_display(t: &TypeNode) -> String {
     match t {
-        TypeNode::基础类型(b) => format!("{:?}", b), // BasicType 变体名即中文
-        TypeNode::自定义类型(n) => n.clone(),
-        TypeNode::数组类型(a) => format!("数组<{}>", format_type_display(&a.element_type)),
-        TypeNode::列表类型(l) => format!("列表<{}>", format_type_display(&l.element_type)),
-        TypeNode::集合类型(s) => format!("集合<{}>", format_type_display(&s.element_type)),
-        TypeNode::字典类型(d) => format!(
+        TypeNode::BasicType(b) => b.qi_name().to_string(),
+        TypeNode::CustomType(n) => n.clone(),
+        TypeNode::ArrayType(a) => format!("数组<{}>", format_type_display(&a.element_type)),
+        TypeNode::ListType(l) => format!("列表<{}>", format_type_display(&l.element_type)),
+        TypeNode::SetType(s) => format!("集合<{}>", format_type_display(&s.element_type)),
+        TypeNode::DictType(d) => format!(
             "字典<{}, {}>",
             format_type_display(&d.key_type),
             format_type_display(&d.value_type)
         ),
-        TypeNode::通道类型(c) => format!("通道<{}>", format_type_display(&c.element_type)),
-        TypeNode::指针类型(p) => format!("指针<{}>", format_type_display(&p.target_type)),
-        TypeNode::引用类型(r) => format!("引用<{}>", format_type_display(&r.target_type)),
-        TypeNode::未来类型(inner) => format!("未来<{}>", format_type_display(inner)),
-        TypeNode::选项类型(o) => format!("选项<{}>", format_type_display(&o.inner_type)),
-        TypeNode::结果类型(r) => {
+        TypeNode::ChannelType(c) => format!("通道<{}>", format_type_display(&c.element_type)),
+        TypeNode::PointerType(p) => format!("指针<{}>", format_type_display(&p.target_type)),
+        TypeNode::RefType(r) => format!("引用<{}>", format_type_display(&r.target_type)),
+        TypeNode::FutureType(inner) => format!("未来<{}>", format_type_display(inner)),
+        TypeNode::OptionType(o) => format!("选项<{}>", format_type_display(&o.inner_type)),
+        TypeNode::ResultType(r) => {
             format!(
                 "结果<{}, {}>",
                 format_type_display(&r.ok_type),
                 format_type_display(&r.err_type)
             )
         }
-        TypeNode::泛型类型(g) => format!(
+        TypeNode::GenericType(g) => format!(
             "{}<{}>",
             g.base_type,
             g.type_arguments
@@ -41,8 +41,8 @@ pub fn format_type_display(t: &TypeNode) -> String {
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
-        TypeNode::函数类型(_) => "函数".to_string(),
-        TypeNode::元组类型(elems) => format!(
+        TypeNode::FnType(_) => "函数".to_string(),
+        TypeNode::TupleType(elems) => format!(
             "({})",
             elems
                 .iter()

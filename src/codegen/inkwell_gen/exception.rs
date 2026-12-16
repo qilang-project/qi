@@ -76,18 +76,18 @@ impl<'ctx> CodegenBackend<'ctx> {
         // 裸跳转，本来就没有 SEH 帧要展开（见 exception_ffi.rs 里
         // throw_with 的注释：longjmp 那条路径上一个拥有堆内存的局部都不许有）。
         let win = self.is_windows_target();
-        let 名 = if win { "_setjmp" } else { "setjmp" };
-        if let Some(f) = self.module.get_function(名) {
+        let nm = if win { "_setjmp" } else { "setjmp" };
+        if let Some(f) = self.module.get_function(nm) {
             return f;
         }
         let i32t = self.ctx.i32_type();
         let ptrt = self.ctx.ptr_type(AddressSpace::default());
-        let 签名 = if win {
+        let sig = if win {
             i32t.fn_type(&[ptrt.into(), ptrt.into()], false)
         } else {
             i32t.fn_type(&[ptrt.into()], false)
         };
-        let f = self.module.add_function(名, 签名, None);
+        let f = self.module.add_function(nm, sig, None);
         let kind = inkwell::attributes::Attribute::get_named_enum_kind_id("returns_twice");
         f.add_attribute(
             inkwell::attributes::AttributeLoc::Function,
@@ -162,10 +162,10 @@ impl<'ctx> CodegenBackend<'ctx> {
         //
         // 顺序：stage 把消息**拷进** LAST_ERROR（此后消息指针死活无关）→
         // 释放本帧局部（消息本身可能就是其中一个 RC 局部）→ throw_staged。
-        let 抛前释放 = (self.arc_enabled() || !self.defer_stack.is_empty())
-            && self.try深度 == 0
-            && self.协程当前.is_none();
-        if 抛前释放 {
+        let release_before_throw = (self.arc_enabled() || !self.defer_stack.is_empty())
+            && self.try_depth == 0
+            && self.coro_curr.is_none();
+        if release_before_throw {
             let stage_fn = self.get_exc_runtime("qi_exc_stage")?;
             self.builder
                 .build_call(stage_fn, &[msg.into()], "")
@@ -195,11 +195,11 @@ impl<'ctx> CodegenBackend<'ctx> {
     /// 深度 0（不在 try 体内）时零 IR。catch/finally 体生成时深度已回落，
     /// 其内 `返回` 只弹真正还压着的外层帧。
     pub(super) fn pop_try_frames(&mut self) -> Result<(), String> {
-        if self.try深度 == 0 {
+        if self.try_depth == 0 {
             return Ok(());
         }
         let pop_fn = self.get_exc_runtime("qi_exc_pop")?;
-        for _ in 0..self.try深度 {
+        for _ in 0..self.try_depth {
             self.builder
                 .build_call(pop_fn, &[], "")
                 .map_err(|e| e.to_string())?;
@@ -225,21 +225,22 @@ impl<'ctx> CodegenBackend<'ctx> {
             .basic()
             .ok_or_else(|| "alloc_frame 未返回".to_string())?;
         // Windows 的 _setjmp 要第二个参数（帧指针），传 NULL = 不做 unwind
-        let setjmp实参: Vec<inkwell::values::BasicMetadataValueEnum> = if self.is_windows_target() {
-            let 空 = self.ctx.ptr_type(AddressSpace::default()).const_null();
-            vec![buf.into(), 空.into()]
+        let setjmp_args: Vec<inkwell::values::BasicMetadataValueEnum> = if self.is_windows_target()
+        {
+            let empty = self.ctx.ptr_type(AddressSpace::default()).const_null();
+            vec![buf.into(), empty.into()]
         } else {
             vec![buf.into()]
         };
         let rc = self
             .builder
-            .build_call(setjmp_fn, &setjmp实参, "exc.rc")
+            .build_call(setjmp_fn, &setjmp_args, "exc.rc")
             .map_err(|e| e.to_string())?
             .try_as_basic_value()
             .basic()
             .ok_or_else(|| "setjmp 未返回".to_string())?
             .into_int_value();
-        let 正常 = self
+        let normal = self
             .builder
             .build_int_compare(
                 inkwell::IntPredicate::EQ,
@@ -249,7 +250,7 @@ impl<'ctx> CodegenBackend<'ctx> {
             )
             .map_err(|e| e.to_string())?;
         self.builder
-            .build_conditional_branch(正常, ok_bb, catch_bb)
+            .build_conditional_branch(normal, ok_bb, catch_bb)
             .map_err(|e| e.to_string())?;
         Ok(())
     }
@@ -290,7 +291,7 @@ impl<'ctx> CodegenBackend<'ctx> {
         t: &TryStatement,
         func: FunctionValue<'ctx>,
     ) -> Result<(), String> {
-        self.本函数用过尝试 = true;
+        self.fn_used_try = true;
         let pop_fn = self.get_exc_runtime("qi_exc_pop")?;
 
         let try_bb = self.ctx.append_basic_block(func, "try.body");
@@ -303,15 +304,15 @@ impl<'ctx> CodegenBackend<'ctx> {
         // E4：体内深度 +1 —— `返回` 语句据此在 ret 前补弹本帧（嵌套累加）
         // 协程体：同步记录 catch_bb，供挂起点前弹帧、恢复后在活栈帧上重装 setjmp。
         self.builder.position_at_end(try_bb);
-        self.try深度 += 1;
-        if let Some(c) = self.协程当前.as_mut() {
-            c.try_catch栈.push(catch_bb);
+        self.try_depth += 1;
+        if let Some(c) = self.coro_curr.as_mut() {
+            c.try_catch_stack.push(catch_bb);
         }
         let try_res = self.emit_block(&t.try_body, func);
-        if let Some(c) = self.协程当前.as_mut() {
-            c.try_catch栈.pop();
+        if let Some(c) = self.coro_curr.as_mut() {
+            c.try_catch_stack.pop();
         }
-        self.try深度 -= 1;
+        self.try_depth -= 1;
         try_res?;
         if !self.cur_block_terminated() {
             self.builder
@@ -328,12 +329,12 @@ impl<'ctx> CodegenBackend<'ctx> {
             .build_call(pop_fn, &[], "")
             .map_err(|e| e.to_string())?;
         if let Some(clause) = t.catch_clauses.first() {
-            self.符号.enter_scope();
+            self.symbol.enter_scope();
             // 错误变量自成一层作用域（同 对于 的循环变量）：出 catch 恢复外层同名
             // 变量，本 catch 的串槽记进隐藏槽由函数出口释放。以前直接覆盖 变量表，
             // 一个函数里几个 `捕获 错误` 用同一个名字时，先前几个槽从出口释放
             // 名单上掉了 —— N 个同名 catch 漏 N-1 条消息串。
-            self.作用域遮蔽栈.push(Vec::new());
+            self.scope_shadow_stack.push(Vec::new());
             if let Some(var) = &clause.error_var {
                 let msg_fn = self.get_exc_runtime("qi_exc_message")?;
                 let msg = self
@@ -363,8 +364,8 @@ impl<'ctx> CodegenBackend<'ctx> {
                 self.builder
                     .build_store(slot, msg)
                     .map_err(|e| e.to_string())?;
-                self.declare_local_slot(var, slot, super::types::QiType::字符串);
-                self.符号.declare_var(var, super::types::QiType::字符串);
+                self.declare_local_slot(var, slot, super::types::QiType::String);
+                self.symbol.declare_var(var, super::types::QiType::String);
             }
             for s in &clause.body {
                 self.emit_stmt(s, func)?;
@@ -372,7 +373,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                     break;
                 }
             }
-            self.符号.exit_scope();
+            self.symbol.exit_scope();
             self.pop_scope_frame();
             if !self.cur_block_terminated() {
                 let clear_fn = self.get_exc_runtime("qi_exc_clear")?;

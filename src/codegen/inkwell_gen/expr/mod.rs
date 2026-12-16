@@ -32,7 +32,7 @@ impl<'ctx> CodegenBackend<'ctx> {
         s: &str,
         name_hint: &str,
     ) -> Result<inkwell::values::PointerValue<'ctx>, String> {
-        if let Some(p) = self.字符串字面量缓存.get(s) {
+        if let Some(p) = self.str_lit_cache.get(s) {
             return Ok(*p);
         }
         let i64t = self.ctx.i64_type();
@@ -76,7 +76,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                 ],
             )
         };
-        self.字符串字面量缓存.insert(s.to_string(), ptr);
+        self.str_lit_cache.insert(s.to_string(), ptr);
         Ok(ptr)
     }
 
@@ -87,21 +87,21 @@ impl<'ctx> CodegenBackend<'ctx> {
     ) -> Result<Option<(BasicValueEnum<'ctx>, QiType)>, String> {
         // 内建构造子（有/无/成/败）—— 无期望上下文时按参数反推（规则④）。
         // 有期望的位置（返回/变量注解/形参/枚举载荷）走 生成带期望 提前定型。
-        if let Some((名, 参数)) = self.recognize_ctor_call(node) {
-            return self.emit_ctor(&名, &参数, None).map(Some);
+        if let Some((nm, params)) = self.recognize_ctor_call(node) {
+            return self.emit_ctor(&nm, &params, None).map(Some);
         }
         // 用户泛型枚举构造（盒装.满(x) / 盒装.空盒）—— 无期望时按载荷反推
-        if let Some((模板, 变体, 参数)) = self.recognize_generic_enum_construct(node) {
+        if let Some((template, variant, params)) = self.recognize_generic_enum_construct(node) {
             return self
-                .emit_generic_enum_construct(&模板, &变体, &参数, None)
+                .emit_generic_enum_construct(&template, &variant, &params, None)
                 .map(Some);
         }
         match node {
-            AstNode::字面量表达式(lit) => Ok(Some(self.emit_literal(&lit.value)?)),
+            AstNode::LiteralExpr(lit) => Ok(Some(self.emit_literal(&lit.value)?)),
 
-            AstNode::标识符表达式(id) => {
+            AstNode::IdentExpr(id) => {
                 // 局部变量优先
-                if let Some((ptr, t)) = self.变量表.get(&id.name).cloned() {
+                if let Some((ptr, t)) = self.var_table.get(&id.name).cloned() {
                     let llvmt = self
                         .llvm_basic_type(t)
                         .ok_or_else(|| format!("变量 {} 类型无效", id.name))?;
@@ -112,7 +112,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                     return Ok(Some((v, t)));
                 }
                 // 全局变量
-                if let Some((g, t)) = self.全局变量表.get(&id.name).map(|(g, t)| (*g, *t)) {
+                if let Some((g, t)) = self.global_vars.get(&id.name).map(|(g, t)| (*g, *t)) {
                     let llvmt = self
                         .llvm_basic_type(t)
                         .ok_or_else(|| format!("全局 {} 类型无效", id.name))?;
@@ -129,66 +129,66 @@ impl<'ctx> CodegenBackend<'ctx> {
                 Err(format!("未声明的变量: {}", id.name))
             }
 
-            AstNode::二元操作表达式(b) => self.emit_binary(b).map(Some),
+            AstNode::BinaryExpr(b) => self.emit_binary(b).map(Some),
 
             // `x 作为 T` 显式类型转换（此前无此臂 → 落到兜底 None，
             // 报「变量 y 初值无值」——bug ④）
-            AstNode::类型转换表达式(tc) => self.emit_type_cast(tc).map(Some),
+            AstNode::CastExpr(tc) => self.emit_type_cast(tc).map(Some),
 
-            AstNode::一元操作表达式(u) => {
+            AstNode::UnaryExpr(u) => {
                 let (v, t) = self
                     .emit_expr(&u.operand)?
                     .ok_or_else(|| "一元操作数无值".to_string())?;
                 match u.operator {
-                    UnaryOperator::负 => {
+                    UnaryOperator::Neg => {
                         if t.is_float() {
                             let r = self
                                 .builder
                                 .build_float_neg(v.into_float_value(), "fneg")
                                 .map_err(|e| e.to_string())?;
-                            Ok(Some((r.into(), QiType::浮点数)))
+                            Ok(Some((r.into(), QiType::Float)))
                         } else {
                             let r = self
                                 .builder
                                 .build_int_neg(v.into_int_value(), "ineg")
                                 .map_err(|e| e.to_string())?;
-                            Ok(Some((r.into(), QiType::整数)))
+                            Ok(Some((r.into(), QiType::Int)))
                         }
                     }
-                    UnaryOperator::非 => {
+                    UnaryOperator::Not => {
                         let r = self
                             .builder
                             .build_not(v.into_int_value(), "not")
                             .map_err(|e| e.to_string())?;
-                        Ok(Some((r.into(), QiType::布尔)))
+                        Ok(Some((r.into(), QiType::Bool)))
                     }
-                    UnaryOperator::正 => Ok(Some((v, t))),
+                    UnaryOperator::Pos => Ok(Some((v, t))),
                 }
             }
 
-            AstNode::字符串连接表达式(sc) => {
-                let (l, l新) = self.emit_concat_operand(&sc.left)?;
-                let (r, r新) = self.emit_concat_operand(&sc.right)?;
+            AstNode::StringConcatExpr(sc) => {
+                let (l, lhs_new) = self.emit_concat_operand(&sc.left)?;
+                let (r, rhs_new) = self.emit_concat_operand(&sc.right)?;
                 Ok(Some((
-                    self.concat_strings_with_release(l, l新, r, r新)?,
-                    QiType::字符串,
+                    self.concat_strings_with_release(l, lhs_new, r, rhs_new)?,
+                    QiType::String,
                 )))
             }
 
-            AstNode::函数调用表达式(call) => self.emit_fn_call(call),
+            AstNode::CallExpr(call) => self.emit_fn_call(call),
 
-            AstNode::间接调用表达式(ic) => {
+            AstNode::IndirectCallExpr(ic) => {
                 let (callee_val, callee_ty) = self
                     .emit_expr(&ic.callee)?
                     .ok_or_else(|| "被调用的表达式无值".to_string())?;
                 let fidx = callee_ty.fn_value_index().ok_or_else(|| {
                     format!(
                         "表达式类型为 {}，不是可调用的函数值",
-                        self.符号.type_name(callee_ty)
+                        self.symbol.type_name(callee_ty)
                     )
                 })?;
                 let sig = self
-                    .符号
+                    .symbol
                     .fn_value_sig(fidx)
                     .cloned()
                     .ok_or_else(|| "间接调用的函数签名缺失".to_string())?;
@@ -203,27 +203,27 @@ impl<'ctx> CodegenBackend<'ctx> {
                 Ok(res)
             }
 
-            AstNode::结构体实例化表达式(lit) => self.emit_struct_literal(lit).map(Some),
+            AstNode::StructInitExpr(lit) => self.emit_struct_literal(lit).map(Some),
 
-            AstNode::闭包表达式(c) => self.emit_closure_expr(c).map(Some),
-            AstNode::尝试传播表达式(tp) => self.emit_try_propagate(tp).map(Some),
-            AstNode::空合并表达式(nc) => self.emit_null_coalesce(nc).map(Some),
+            AstNode::ClosureExpr(c) => self.emit_closure_expr(c).map(Some),
+            AstNode::TryPropagateExpr(tp) => self.emit_try_propagate(tp).map(Some),
+            AstNode::NullCoalesceExpr(nc) => self.emit_null_coalesce(nc).map(Some),
 
-            AstNode::通道创建表达式(c) => self.emit_channel_create(c).map(Some),
-            AstNode::通道发送表达式(s) => self.emit_channel_send(s).map(Some),
-            AstNode::通道接收表达式(r) => self.emit_channel_recv(r).map(Some),
-            AstNode::协程启动表达式(g) => self.emit_goroutine_spawn(g),
+            AstNode::ChannelNewExpr(c) => self.emit_channel_create(c).map(Some),
+            AstNode::ChannelSendExpr(s) => self.emit_channel_send(s).map(Some),
+            AstNode::ChannelRecvExpr(r) => self.emit_channel_recv(r).map(Some),
+            AstNode::SpawnExpr(g) => self.emit_goroutine_spawn(g),
 
-            AstNode::字段访问表达式(fa) => {
+            AstNode::FieldAccessExpr(fa) => {
                 // 枚举构造 `颜色.红` / `形状.点`：接收者是枚举名（非变量）且字段是其变体
-                if let AstNode::标识符表达式(id) = fa.object.as_ref() {
-                    if !self.变量表.contains_key(&id.name)
-                        && !self.全局变量表.contains_key(&id.name)
-                        && self.符号.is_enum_name(&id.name)
+                if let AstNode::IdentExpr(id) = fa.object.as_ref() {
+                    if !self.var_table.contains_key(&id.name)
+                        && !self.global_vars.contains_key(&id.name)
+                        && self.symbol.is_enum_name(&id.name)
                     {
-                        if let Some(eidx) = self.符号.enum_index(&id.name) {
+                        if let Some(eidx) = self.symbol.enum_index(&id.name) {
                             if self
-                                .符号
+                                .symbol
                                 .enum_info(eidx)
                                 .and_then(|e| e.lookup_variant(&fa.field))
                                 .is_some()
@@ -237,7 +237,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                 }
                 // 数组 / 字典 .长度 属性
                 if fa.field == "长度" {
-                    let obj_ty = infer_expr_type(&fa.object, &self.符号);
+                    let obj_ty = infer_expr_type(&fa.object, &self.symbol);
                     if obj_ty.array_elem().is_some() {
                         let (av, at) = self
                             .emit_expr(&fa.object)?
@@ -258,12 +258,12 @@ impl<'ctx> CodegenBackend<'ctx> {
                 self.emit_field_access(&fa.object, &fa.field).map(Some)
             }
 
-            AstNode::数组字面量表达式(arr) => self.emit_array_literal(arr).map(Some),
-            AstNode::数组创建表达式(cre) => self.emit_array_create(cre).map(Some),
-            AstNode::字典创建表达式(cre) => self.emit_dict_create(cre).map(Some),
-            AstNode::数组访问表达式(acc) => self.emit_array_access(acc).map(Some),
-            AstNode::数组切片表达式(sl) => self.emit_array_slice(sl).map(Some),
-            AstNode::元组字面量表达式(tup) => {
+            AstNode::ArrayLiteralExpr(arr) => self.emit_array_literal(arr).map(Some),
+            AstNode::ArrayNewExpr(cre) => self.emit_array_create(cre).map(Some),
+            AstNode::DictNewExpr(cre) => self.emit_dict_create(cre).map(Some),
+            AstNode::IndexExpr(acc) => self.emit_array_access(acc).map(Some),
+            AstNode::SliceExpr(sl) => self.emit_array_slice(sl).map(Some),
+            AstNode::TupleLiteralExpr(tup) => {
                 let mut vals = Vec::with_capacity(tup.elements.len());
                 let mut types = Vec::with_capacity(tup.elements.len());
                 for elem in &tup.elements {
@@ -273,7 +273,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                     vals.push(v);
                     types.push(vt);
                 }
-                let idx = self.符号.intern_tuple_struct(&types);
+                let idx = self.symbol.intern_tuple_struct(&types);
                 let st = self.get_struct_llvm(idx)?;
                 let size = self
                     .ctx
@@ -310,25 +310,25 @@ impl<'ctx> CodegenBackend<'ctx> {
                         .build_store(fptr, v)
                         .map_err(|e| e.to_string())?;
                 }
-                Ok(Some((base.into(), QiType::结构体(idx))))
+                Ok(Some((base.into(), QiType::Struct(idx))))
             }
 
             // 取地址：局部/全局变量 → 其 alloca 指针（按 字符串/ptr 语义暴露）
-            AstNode::取地址表达式(a) => {
-                if let AstNode::标识符表达式(id) = a.expression.as_ref() {
-                    let ptr = if let Some((p, _)) = self.变量表.get(&id.name) {
+            AstNode::AddrOfExpr(a) => {
+                if let AstNode::IdentExpr(id) = a.expression.as_ref() {
+                    let ptr = if let Some((p, _)) = self.var_table.get(&id.name) {
                         *p
-                    } else if let Some((g, _)) = self.全局变量表.get(&id.name) {
+                    } else if let Some((g, _)) = self.global_vars.get(&id.name) {
                         g.as_pointer_value()
                     } else {
                         return Err(format!("取地址：未声明变量 {}", id.name));
                     };
-                    return Ok(Some((ptr.into(), QiType::字符串)));
+                    return Ok(Some((ptr.into(), QiType::String)));
                 }
                 Err("取地址仅支持变量".to_string())
             }
             // 解引用：ptr → load i64（当整数用；指针演示够用）
-            AstNode::解引用表达式(d) => {
+            AstNode::DerefExpr(d) => {
                 let (v, _t) = self
                     .emit_expr(&d.expression)?
                     .ok_or_else(|| "解引用操作数无值".to_string())?;
@@ -347,21 +347,21 @@ impl<'ctx> CodegenBackend<'ctx> {
                     .builder
                     .build_load(self.ctx.i64_type(), p, "deref")
                     .map_err(|e| e.to_string())?;
-                Ok(Some((val, QiType::整数)))
+                Ok(Some((val, QiType::Int)))
             }
 
-            AstNode::等待表达式(a) => self.emit_await(&a.expression).map(Some),
+            AstNode::AwaitExpr(a) => self.emit_await(&a.expression).map(Some),
 
-            AstNode::方法调用表达式(mc) => {
+            AstNode::MethodCallExpr(mc) => {
                 // 0a) 枚举构造 `形状.圆(3.14)`：接收者是枚举名（非变量）且方法是带载荷变体
-                if let AstNode::标识符表达式(id) = mc.object.as_ref() {
-                    if !self.变量表.contains_key(&id.name)
-                        && !self.全局变量表.contains_key(&id.name)
-                        && self.符号.is_enum_name(&id.name)
+                if let AstNode::IdentExpr(id) = mc.object.as_ref() {
+                    if !self.var_table.contains_key(&id.name)
+                        && !self.global_vars.contains_key(&id.name)
+                        && self.symbol.is_enum_name(&id.name)
                     {
-                        if let Some(eidx) = self.符号.enum_index(&id.name) {
+                        if let Some(eidx) = self.symbol.enum_index(&id.name) {
                             if self
-                                .符号
+                                .symbol
                                 .enum_info(eidx)
                                 .and_then(|e| e.lookup_variant(&mc.method_name))
                                 .is_some()
@@ -374,8 +374,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                     }
                 }
                 // 0) 未来::就绪 / 未来::失败 静态方法
-                if matches!(mc.object.as_ref(), AstNode::标识符表达式(id) if id.name == "未来")
-                {
+                if matches!(mc.object.as_ref(), AstNode::IdentExpr(id) if id.name == "未来") {
                     if let Some(v) =
                         self.emit_future_static_method(&mc.method_name, &mc.arguments)?
                     {
@@ -401,9 +400,9 @@ impl<'ctx> CodegenBackend<'ctx> {
                 // 1.5) IO.打印行/打印：接收者是模块名（非变量）时走通用打印（支持多参 + 各类型重载），
                 //      避免 stdlib 单参 qi_runtime_println 收到多参报错。
                 if matches!(mc.method_name.as_str(), "打印行" | "打印")
-                    && matches!(mc.object.as_ref(), AstNode::标识符表达式(id)
-                        if !self.变量表.contains_key(&id.name)
-                            && !self.全局变量表.contains_key(&id.name))
+                    && matches!(mc.object.as_ref(), AstNode::IdentExpr(id)
+                        if !self.var_table.contains_key(&id.name)
+                            && !self.global_vars.contains_key(&id.name))
                 {
                     if let Some(v) = self.emit_print_method(&mc.method_name, &mc.arguments)? {
                         return Ok(v);
@@ -423,10 +422,10 @@ impl<'ctx> CodegenBackend<'ctx> {
                 //      按**那个包**解析，而不是退回裸名 —— 裸名一旦跨包重名
                 //      （Harness 也有 会话存储.创建持久会话）就会歧义失败。
                 //      重载集 是「当前包优先」的，所以临时把解析包切过去即可。
-                if let AstNode::标识符表达式(id) = mc.object.as_ref() {
+                if let AstNode::IdentExpr(id) = mc.object.as_ref() {
                     // 只排除**局部**变量：同名全局往往是另一个包的模块级变量，
                     // 显式写出来的包别名应当胜过它（结构体方法调用已在分支 1 处理）。
-                    if !self.变量表.contains_key(&id.name) {
+                    if !self.var_table.contains_key(&id.name) {
                         // 限定名解析成「定义了这个函数的那个包」，依次试三种写法。
                         //
                         // 别名表存的是**导入路径全名**（`导入 Web.查询 作为 查`
@@ -439,51 +438,51 @@ impl<'ctx> CodegenBackend<'ctx> {
                         // 不是名字的一部分）。以前只有标准库分发那条路 trim 了它，
                         // 用户包解析拿的是原样带前缀的名字 —— 于是 `包::函数()` 永远
                         // 查不到，只有 `包.函数()` 能用。两种写法在语言里是等价的。
-                        let 方法名 = mc.method_name.trim_start_matches(':').to_string();
-                        let 有此函数 = |包: &str| {
-                            self.符号
-                                .函数按包
-                                .contains_key(&(包.to_string(), 方法名.clone()))
+                        let method_name = mc.method_name.trim_start_matches(':').to_string();
+                        let has_fn = |pkg: &str| {
+                            self.symbol
+                                .fns_by_pkg
+                                .contains_key(&(pkg.to_string(), method_name.clone()))
                         };
-                        let 别名指向 = self.包别名.get(&id.name).cloned();
-                        let 包名 = 别名指向
+                        let alias_target = self.pkg_alias.get(&id.name).cloned();
+                        let pkg_name = alias_target
                             .clone()
-                            .filter(|包| 有此函数(包))
+                            .filter(|pkg| has_fn(pkg))
                             .or_else(|| {
                                 // 全名不匹配 → 试末段（Web.查询 → 查询）
-                                别名指向
+                                alias_target
                                     .as_deref()
-                                    .and_then(|全名| 全名.rsplit('.').next())
-                                    .filter(|末段| 有此函数(末段))
-                                    .map(|末段| 末段.to_string())
+                                    .and_then(|full_name| full_name.rsplit('.').next())
+                                    .filter(|last_seg| has_fn(last_seg))
+                                    .map(|last_seg| last_seg.to_string())
                             })
                             .or_else(|| {
                                 // `导入 界面;` 这种同项目模块不进别名表，限定名就是包名
-                                有此函数(&id.name).then(|| id.name.clone())
+                                has_fn(&id.name).then(|| id.name.clone())
                             });
-                        if let Some(包) = 包名 {
+                        if let Some(pkg) = pkg_name {
                             let call = crate::parser::ast::FunctionCallExpression {
                                 module_qualifier: None,
-                                callee: 方法名.clone(),
+                                callee: method_name.clone(),
                                 type_arguments: vec![],
                                 arguments: mc.arguments.clone(),
                                 span: mc.span.clone(),
                             };
-                            self.限定包 = Some(包);
+                            self.qual_pkg = Some(pkg);
                             return self.emit_fn_call(&call);
                         }
                     }
                 }
-                if let AstNode::标识符表达式(id) = mc.object.as_ref() {
-                    let 方法名 = mc.method_name.trim_start_matches(':');
-                    if !self.变量表.contains_key(&id.name)
-                        && !self.全局变量表.contains_key(&id.name)
-                        && (self.符号.resolve_fn(方法名).is_some()
-                            || super::type_check::builtin_ret_type(方法名).is_some())
+                if let AstNode::IdentExpr(id) = mc.object.as_ref() {
+                    let method_name = mc.method_name.trim_start_matches(':');
+                    if !self.var_table.contains_key(&id.name)
+                        && !self.global_vars.contains_key(&id.name)
+                        && (self.symbol.resolve_fn(method_name).is_some()
+                            || super::type_check::builtin_ret_type(method_name).is_some())
                     {
                         let call = crate::parser::ast::FunctionCallExpression {
                             module_qualifier: None,
-                            callee: 方法名.to_string(),
+                            callee: method_name.to_string(),
                             type_arguments: vec![],
                             arguments: mc.arguments.clone(),
                             span: mc.span.clone(),
@@ -498,18 +497,18 @@ impl<'ctx> CodegenBackend<'ctx> {
                 Err(format!("无法解析方法调用: {}", mc.method_name))
             }
 
-            AstNode::赋值表达式(a) => {
+            AstNode::AssignExpr(a) => {
                 match a.target.as_ref() {
-                    AstNode::标识符表达式(id) => {
+                    AstNode::IdentExpr(id) => {
                         let (mut v, vt) = self
                             .emit_expr(&a.value)?
                             .ok_or_else(|| "赋值右值无值".to_string())?;
                         // 局部变量优先，否则全局
                         let (ptr, target_t) =
-                            if let Some((p, t)) = self.变量表.get(&id.name).cloned() {
+                            if let Some((p, t)) = self.var_table.get(&id.name).cloned() {
                                 (p, t)
                             } else if let Some((g, t)) =
-                                self.全局变量表.get(&id.name).map(|(g, t)| (*g, *t))
+                                self.global_vars.get(&id.name).map(|(g, t)| (*g, *t))
                             {
                                 (g.as_pointer_value(), t)
                             } else {
@@ -532,21 +531,19 @@ impl<'ctx> CodegenBackend<'ctx> {
                         Ok(Some((v, target_t)))
                     }
                     // 字段赋值 x.字段 = 值
-                    AstNode::字段访问表达式(fa) => self
+                    AstNode::FieldAccessExpr(fa) => self
                         .emit_field_assign(&fa.object, &fa.field, &a.value)
                         .map(Some),
                     // 下标赋值 甲[i] = 值
-                    AstNode::数组访问表达式(acc) => {
-                        self.emit_array_elem_assign(acc, &a.value).map(Some)
-                    }
+                    AstNode::IndexExpr(acc) => self.emit_array_elem_assign(acc, &a.value).map(Some),
                     _ => Err("暂只支持标识符 / 字段 / 数组下标赋值".to_string()),
                 }
             }
 
             // 匹配（match）：语句语义的 if-else 链降级（见 匹配.rs），不产生值
-            AstNode::匹配表达式(m) => self.emit_match(m),
+            AstNode::MatchExpr(m) => self.emit_match(m),
 
-            AstNode::格式字符串表达式(fs) => self.gen_format_string(fs).map(Some),
+            AstNode::FormatStringExpr(fs) => self.gen_format_string(fs).map(Some),
 
             _ => Ok(None),
         }
@@ -555,25 +552,23 @@ impl<'ctx> CodegenBackend<'ctx> {
     /// 字面量降级。
     fn emit_literal(&mut self, v: &LiteralValue) -> Result<(BasicValueEnum<'ctx>, QiType), String> {
         Ok(match v {
-            LiteralValue::整数(n) => (
+            LiteralValue::Int(n) => (
                 self.ctx.i64_type().const_int(*n as u64, true).into(),
-                QiType::整数,
+                QiType::Int,
             ),
-            LiteralValue::浮点数(f) => {
-                (self.ctx.f64_type().const_float(*f).into(), QiType::浮点数)
-            }
-            LiteralValue::布尔(b) => (
+            LiteralValue::Float(f) => (self.ctx.f64_type().const_float(*f).into(), QiType::Float),
+            LiteralValue::Bool(b) => (
                 self.ctx.bool_type().const_int(*b as u64, false).into(),
-                QiType::布尔,
+                QiType::Bool,
             ),
-            LiteralValue::字符(c) => (
+            LiteralValue::Char(c) => (
                 self.ctx.i64_type().const_int(*c as u64, false).into(),
-                QiType::整数,
+                QiType::Int,
             ),
-            LiteralValue::字符串(s) => {
+            LiteralValue::String(s) => {
                 // 带 immortal header 的全局常量（可安全 retain/release），而非裸 rodata
                 let p = self.emit_immortal_string(s, "qi.str")?;
-                (p.into(), QiType::字符串)
+                (p.into(), QiType::String)
             }
         })
     }
@@ -586,15 +581,15 @@ impl<'ctx> CodegenBackend<'ctx> {
         use BinaryOperator::*;
 
         // 字符串 + 字符串 → 拼接
-        if b.operator == 加 {
-            let lt = infer_expr_type(&b.left, &self.符号);
-            let rt = infer_expr_type(&b.right, &self.符号);
-            if lt == QiType::字符串 || rt == QiType::字符串 {
-                let (l, l新) = self.emit_concat_operand(&b.left)?;
-                let (r, r新) = self.emit_concat_operand(&b.right)?;
+        if b.operator == Add {
+            let lt = infer_expr_type(&b.left, &self.symbol);
+            let rt = infer_expr_type(&b.right, &self.symbol);
+            if lt == QiType::String || rt == QiType::String {
+                let (l, lhs_new) = self.emit_concat_operand(&b.left)?;
+                let (r, rhs_new) = self.emit_concat_operand(&b.right)?;
                 return Ok((
-                    self.concat_strings_with_release(l, l新, r, r新)?,
-                    QiType::字符串,
+                    self.concat_strings_with_release(l, lhs_new, r, rhs_new)?,
+                    QiType::String,
                 ));
             }
         }
@@ -617,63 +612,63 @@ impl<'ctx> CodegenBackend<'ctx> {
         // 改法是标准的控制流降级：左边为真/假就直接跳过右边，用 phi 收口。
         //   与：left ? eval(right) : false
         //   或：left ? true : eval(right)
-        if b.operator == 与 || b.operator == 或 {
-            let 是与 = b.operator == 与;
-            let 左值 = self.emit_as_i1(&b.left)?;
-            let 当前函数 = self
+        if b.operator == And || b.operator == Or {
+            let is_and = b.operator == And;
+            let lhs_val = self.emit_as_i1(&b.left)?;
+            let curr_fn = self
                 .builder
                 .get_insert_block()
                 .and_then(|bb| bb.get_parent())
                 .ok_or_else(|| "逻辑短路：不在函数体内".to_string())?;
 
-            let 右块 = self.ctx.append_basic_block(当前函数, "短路.右");
-            let 汇合块 = self.ctx.append_basic_block(当前函数, "短路.汇合");
+            let rhs_bb = self.ctx.append_basic_block(curr_fn, "短路.右");
+            let merge_bb = self.ctx.append_basic_block(curr_fn, "短路.汇合");
 
             // 左操作数可能自己就是一串控制流（嵌套的 与/或），phi 要认的是
             // **求完左边之后所在的那个块**，不是进函数时那个。
-            let 左结束块 = self
+            let lhs_end_bb = self
                 .builder
                 .get_insert_block()
                 .ok_or_else(|| "逻辑短路：左操作数后无插入点".to_string())?;
-            if 是与 {
+            if is_and {
                 self.builder
-                    .build_conditional_branch(左值, 右块, 汇合块)
+                    .build_conditional_branch(lhs_val, rhs_bb, merge_bb)
                     .map_err(|e| e.to_string())?;
             } else {
                 self.builder
-                    .build_conditional_branch(左值, 汇合块, 右块)
+                    .build_conditional_branch(lhs_val, merge_bb, rhs_bb)
                     .map_err(|e| e.to_string())?;
             }
 
-            self.builder.position_at_end(右块);
-            let 右值 = self.emit_as_i1(&b.right)?;
+            self.builder.position_at_end(rhs_bb);
+            let rhs_val = self.emit_as_i1(&b.right)?;
             // 同理：右操作数也可能建了块，phi 认的是它结束时所在的块
-            let 右结束块 = self
+            let rhs_end_bb = self
                 .builder
                 .get_insert_block()
                 .ok_or_else(|| "逻辑短路：右操作数后无插入点".to_string())?;
             self.builder
-                .build_unconditional_branch(汇合块)
+                .build_unconditional_branch(merge_bb)
                 .map_err(|e| e.to_string())?;
 
-            self.builder.position_at_end(汇合块);
+            self.builder.position_at_end(merge_bb);
             let i1 = self.ctx.bool_type();
             let phi = self
                 .builder
-                .build_phi(i1, if 是与 { "与" } else { "或" })
+                .build_phi(i1, if is_and { "与" } else { "或" })
                 .map_err(|e| e.to_string())?;
             // 短路那条边带的是定值：与 短路出 假，或 短路出 真
-            let 短路值 = if 是与 {
+            let short_circuit_val = if is_and {
                 i1.const_zero()
             } else {
                 i1.const_all_ones()
             };
-            phi.add_incoming(&[(&短路值, 左结束块), (&右值, 右结束块)]);
-            return Ok((phi.as_basic_value(), QiType::布尔));
+            phi.add_incoming(&[(&short_circuit_val, lhs_end_bb), (&rhs_val, rhs_end_bb)]);
+            return Ok((phi.as_basic_value(), QiType::Bool));
         }
 
         // 位运算：& | ^ << >>（仅整数合法）
-        if matches!(b.operator, 位与 | 位或 | 位异或 | 左移 | 右移) {
+        if matches!(b.operator, BitAnd | BitOr | BitXor | Shl | Shr) {
             return self.emit_bitwise(b);
         }
 
@@ -685,11 +680,8 @@ impl<'ctx> CodegenBackend<'ctx> {
             .ok_or_else(|| "二元右操作数无值".to_string())?;
 
         // 字符串比较：== / != / < / <= / > / >= → qi_runtime_string_compare(返回 <0/0/>0)
-        if (lt == QiType::字符串 || rt == QiType::字符串)
-            && matches!(
-                b.operator,
-                等于 | 不等于 | 大于 | 小于 | 大于等于 | 小于等于
-            )
+        if (lt == QiType::String || rt == QiType::String)
+            && matches!(b.operator, Eq | Ne | Gt | Lt | Ge | Le)
         {
             let cmp =
                 self.call_returning_i32("qi_runtime_string_compare", &[lv.into(), rv.into()])?;
@@ -698,30 +690,27 @@ impl<'ctx> CodegenBackend<'ctx> {
             self.arc_release_str_if_owned(rv, rt, &b.right);
             let zero = self.ctx.i32_type().const_zero();
             let pred = match b.operator {
-                等于 => IntPredicate::EQ,
-                不等于 => IntPredicate::NE,
-                大于 => IntPredicate::SGT,
-                小于 => IntPredicate::SLT,
-                大于等于 => IntPredicate::SGE,
-                小于等于 => IntPredicate::SLE,
+                Eq => IntPredicate::EQ,
+                Ne => IntPredicate::NE,
+                Gt => IntPredicate::SGT,
+                Lt => IntPredicate::SLT,
+                Ge => IntPredicate::SGE,
+                Le => IntPredicate::SLE,
                 _ => unreachable!(),
             };
             let c = self
                 .builder
                 .build_int_compare(pred, cmp, zero, "strcmp")
                 .map_err(|e| e.to_string())?;
-            return Ok((c.into(), QiType::布尔));
+            return Ok((c.into(), QiType::Bool));
         }
 
         // 指针比较：任一操作数是 指针 → 两侧统一 ptrtoint 成 i64 再整数比较。
         // 覆盖 `malloc(n) != 0`（右侧是整数字面量）、指针==指针、指针!=指针。
         // 指针不参与算术（malloc 结果只能比较/传回 C），算术运算人话报错，
         // 也避免指针值落进下面的 into_int_value panic。
-        if lt == QiType::指针 || rt == QiType::指针 {
-            if !matches!(
-                b.operator,
-                等于 | 不等于 | 大于 | 小于 | 大于等于 | 小于等于
-            ) {
+        if lt == QiType::Pointer || rt == QiType::Pointer {
+            if !matches!(b.operator, Eq | Ne | Gt | Lt | Ge | Le) {
                 return Err(
                     "指针不支持算术运算 —— 只能做比较（== != 大于 小于 …）或传回 C 函数"
                         .to_string(),
@@ -753,92 +742,92 @@ impl<'ctx> CodegenBackend<'ctx> {
                 }
             };
             let pred = match b.operator {
-                等于 => IntPredicate::EQ,
-                不等于 => IntPredicate::NE,
+                Eq => IntPredicate::EQ,
+                Ne => IntPredicate::NE,
                 // 地址序比较按无符号（指针无正负）
-                大于 => IntPredicate::UGT,
-                小于 => IntPredicate::ULT,
-                大于等于 => IntPredicate::UGE,
-                小于等于 => IntPredicate::ULE,
+                Gt => IntPredicate::UGT,
+                Lt => IntPredicate::ULT,
+                Ge => IntPredicate::UGE,
+                Le => IntPredicate::ULE,
                 _ => unreachable!(),
             };
             let c = self
                 .builder
                 .build_int_compare(pred, li, ri, "ptrcmp")
                 .map_err(|e| e.to_string())?;
-            return Ok((c.into(), QiType::布尔));
+            return Ok((c.into(), QiType::Bool));
         }
 
         // 复合类型（结构体/装箱枚举/数组/…）不支持算术与比较 —— 人话报错，
         // 不落进 int 路径（指针值 into_int_value 会 panic）。泛型 T 实例化成
         // 这类类型时用 `>` 等比较也在此拦截。无载荷枚举是 i64 tag，放行。
-        for (t, 侧) in [(lt, "左"), (rt, "右")] {
-            let 种类 = match t {
-                QiType::结构体(_) => Some("结构体"),
-                QiType::装箱枚举(_) => Some("带载荷枚举"),
-                QiType::数组(_) => Some("数组"),
-                QiType::函数值(_) => Some("函数值"),
-                QiType::未来(_) => Some("未来"),
-                QiType::通道(_) => Some("通道"),
+        for (t, side) in [(lt, "左"), (rt, "右")] {
+            let kind = match t {
+                QiType::Struct(_) => Some("结构体"),
+                QiType::BoxedEnum(_) => Some("带载荷枚举"),
+                QiType::Array(_) => Some("数组"),
+                QiType::FnValue(_) => Some("函数值"),
+                QiType::Future(_) => Some("未来"),
+                QiType::Channel(_) => Some("通道"),
                 _ => None,
             };
-            if let Some(n) = 种类 {
+            if let Some(n) = kind {
                 return Err(format!(
                     "比较/算术运算不支持{}操作数（{}）。比较只对 整数/浮点数/字符串 合法；枚举请用 匹配 解构后再比较",
-                    侧, n
+                    side, n
                 ));
             }
         }
 
-        let 用浮点 = lt.is_float() || rt.is_float();
+        let use_float = lt.is_float() || rt.is_float();
 
-        if 用浮点 {
+        if use_float {
             let lf = self.to_float(lv, lt)?;
             let rf = self.to_float(rv, rt)?;
             let v: BasicValueEnum = match b.operator {
-                加 => self
+                Add => self
                     .builder
                     .build_float_add(lf, rf, "fadd")
                     .map_err(|e| e.to_string())?
                     .into(),
-                减 => self
+                Sub => self
                     .builder
                     .build_float_sub(lf, rf, "fsub")
                     .map_err(|e| e.to_string())?
                     .into(),
-                乘 => self
+                Mul => self
                     .builder
                     .build_float_mul(lf, rf, "fmul")
                     .map_err(|e| e.to_string())?
                     .into(),
-                除 => self
+                Div => self
                     .builder
                     .build_float_div(lf, rf, "fdiv")
                     .map_err(|e| e.to_string())?
                     .into(),
-                取余 => self
+                Mod => self
                     .builder
                     .build_float_rem(lf, rf, "frem")
                     .map_err(|e| e.to_string())?
                     .into(),
                 _ => {
                     let pred = match b.operator {
-                        等于 => FloatPredicate::OEQ,
-                        不等于 => FloatPredicate::ONE,
-                        大于 => FloatPredicate::OGT,
-                        小于 => FloatPredicate::OLT,
-                        大于等于 => FloatPredicate::OGE,
-                        小于等于 => FloatPredicate::OLE,
+                        Eq => FloatPredicate::OEQ,
+                        Ne => FloatPredicate::ONE,
+                        Gt => FloatPredicate::OGT,
+                        Lt => FloatPredicate::OLT,
+                        Ge => FloatPredicate::OGE,
+                        Le => FloatPredicate::OLE,
                         _ => return Err("非法浮点比较".to_string()),
                     };
                     let c = self
                         .builder
                         .build_float_compare(pred, lf, rf, "fcmp")
                         .map_err(|e| e.to_string())?;
-                    return Ok((c.into(), QiType::布尔));
+                    return Ok((c.into(), QiType::Bool));
                 }
             };
-            Ok((v, QiType::浮点数))
+            Ok((v, QiType::Float))
         } else {
             let mut li = lv.into_int_value();
             let mut ri = rv.into_int_value();
@@ -861,48 +850,49 @@ impl<'ctx> CodegenBackend<'ctx> {
             // sext/zext 成 i64 了，见 外部.rs 的 c_i32ret_s / c_i32ret_u），但这条
             // 不该靠「目前到不了」维持：真漏进来时要的是 verifier 当场拦下，
             // 而不是这里替它猜一个符号性。
-            let (左宽, 右宽) = (li.get_type().get_bit_width(), ri.get_type().get_bit_width());
-            if 左宽 != 右宽 && 左宽.min(右宽) == 1 {
+            let (lhs_width, rhs_width) =
+                (li.get_type().get_bit_width(), ri.get_type().get_bit_width());
+            if lhs_width != rhs_width && lhs_width.min(rhs_width) == 1 {
                 li = self.widen_int_to_i64(li)?;
                 ri = self.widen_int_to_i64(ri)?;
             }
             let v: BasicValueEnum = match b.operator {
-                加 => self
+                Add => self
                     .builder
                     .build_int_add(li, ri, "iadd")
                     .map_err(|e| e.to_string())?
                     .into(),
-                减 => self
+                Sub => self
                     .builder
                     .build_int_sub(li, ri, "isub")
                     .map_err(|e| e.to_string())?
                     .into(),
-                乘 => self
+                Mul => self
                     .builder
                     .build_int_mul(li, ri, "imul")
                     .map_err(|e| e.to_string())?
                     .into(),
                 // 除零抛异常、INT64_MIN / -1 回绕（见 runtime_checks.rs）
-                除 => self.emit_int_division(li, ri, false)?.into(),
-                取余 => self.emit_int_division(li, ri, true)?.into(),
+                Div => self.emit_int_division(li, ri, false)?.into(),
+                Mod => self.emit_int_division(li, ri, true)?.into(),
                 _ => {
                     let pred = match b.operator {
-                        等于 => IntPredicate::EQ,
-                        不等于 => IntPredicate::NE,
-                        大于 => IntPredicate::SGT,
-                        小于 => IntPredicate::SLT,
-                        大于等于 => IntPredicate::SGE,
-                        小于等于 => IntPredicate::SLE,
+                        Eq => IntPredicate::EQ,
+                        Ne => IntPredicate::NE,
+                        Gt => IntPredicate::SGT,
+                        Lt => IntPredicate::SLT,
+                        Ge => IntPredicate::SGE,
+                        Le => IntPredicate::SLE,
                         _ => return Err("非法整数比较".to_string()),
                     };
                     let c = self
                         .builder
                         .build_int_compare(pred, li, ri, "icmp")
                         .map_err(|e| e.to_string())?;
-                    return Ok((c.into(), QiType::布尔));
+                    return Ok((c.into(), QiType::Bool));
                 }
             };
-            Ok((v, QiType::整数))
+            Ok((v, QiType::Int))
         }
     }
 
@@ -913,28 +903,28 @@ impl<'ctx> CodegenBackend<'ctx> {
         b: &crate::parser::ast::BinaryExpression,
     ) -> Result<(BasicValueEnum<'ctx>, QiType), String> {
         use BinaryOperator::*;
-        let 符号 = match b.operator {
-            位与 => "&",
-            位或 => "|",
-            位异或 => "^",
-            左移 => "<<",
-            右移 => ">>",
+        let symbol = match b.operator {
+            BitAnd => "&",
+            BitOr => "|",
+            BitXor => "^",
+            Shl => "<<",
+            Shr => ">>",
             _ => unreachable!(),
         };
         // 先按推断类型把浮点/字符串挡在编译期（人话报错）
-        for (side, 侧名) in [(&b.left, "左"), (&b.right, "右")] {
-            let t = infer_expr_type(side, &self.符号);
+        for (side, side_name) in [(&b.left, "左"), (&b.right, "右")] {
+            let t = infer_expr_type(side, &self.symbol);
             match t {
-                QiType::浮点数 => {
+                QiType::Float => {
                     return Err(format!(
                         "位运算 {} 只能用于整数，{}操作数是浮点数。请先用 浮点数转整数(...) 转换",
-                        符号, 侧名
+                        symbol, side_name
                     ));
                 }
-                QiType::字符串 => {
+                QiType::String => {
                     return Err(format!(
                         "位运算 {} 只能用于整数，{}操作数是字符串",
-                        符号, 侧名
+                        symbol, side_name
                     ));
                 }
                 _ => {}
@@ -948,41 +938,41 @@ impl<'ctx> CodegenBackend<'ctx> {
             .ok_or_else(|| "位运算右操作数无值".to_string())?;
         // 生成后再兜一层（推断为 未知 但实际生成出浮点/指针值的情况）
         if !lv.is_int_value() || !rv.is_int_value() {
-            return Err(format!("位运算 {} 只能用于整数", 符号));
+            return Err(format!("位运算 {} 只能用于整数", symbol));
         }
         let li = self.widen_int_to_i64(lv.into_int_value())?;
         let ri = self.widen_int_to_i64(rv.into_int_value())?;
         let _ = (lt, rt);
         let v: BasicValueEnum = match b.operator {
-            位与 => self
+            BitAnd => self
                 .builder
                 .build_and(li, ri, "band")
                 .map_err(|e| e.to_string())?
                 .into(),
-            位或 => self
+            BitOr => self
                 .builder
                 .build_or(li, ri, "bor")
                 .map_err(|e| e.to_string())?
                 .into(),
-            位异或 => self
+            BitXor => self
                 .builder
                 .build_xor(li, ri, "bxor")
                 .map_err(|e| e.to_string())?
                 .into(),
-            左移 => self
+            Shl => self
                 .builder
                 .build_left_shift(li, ri, "shl")
                 .map_err(|e| e.to_string())?
                 .into(),
             // 算术右移（带符号，i64）
-            右移 => self
+            Shr => self
                 .builder
                 .build_right_shift(li, ri, true, "ashr")
                 .map_err(|e| e.to_string())?
                 .into(),
             _ => unreachable!(),
         };
-        Ok((v, QiType::整数))
+        Ok((v, QiType::Int))
     }
 
     /// 窄位宽整数（典型 i1 布尔）zext 到 i64；已是 i64 原样返回。
@@ -1019,25 +1009,25 @@ impl<'ctx> CodegenBackend<'ctx> {
     pub(super) fn coerce_to_type(
         &mut self,
         v: BasicValueEnum<'ctx>,
-        实际: QiType,
-        期望: QiType,
+        actual: QiType,
+        expected: QiType,
     ) -> Result<BasicValueEnum<'ctx>, String> {
-        let 目标ptr = matches!(
-            期望,
-            QiType::字符串
-                | QiType::指针
-                | QiType::结构体(_)
-                | QiType::装箱枚举(_)
-                | QiType::函数值(_)
-                | QiType::数组(_)
-                | QiType::字典(_)
-                | QiType::通道(_)
-                | QiType::未来(_)
+        let target_ptr = matches!(
+            expected,
+            QiType::String
+                | QiType::Pointer
+                | QiType::Struct(_)
+                | QiType::BoxedEnum(_)
+                | QiType::FnValue(_)
+                | QiType::Array(_)
+                | QiType::Dict(_)
+                | QiType::Channel(_)
+                | QiType::Future(_)
         );
-        if 期望.is_float() && !实际.is_float() && v.is_int_value() {
-            return Ok(self.to_float(v, 实际)?.into());
+        if expected.is_float() && !actual.is_float() && v.is_int_value() {
+            return Ok(self.to_float(v, actual)?.into());
         }
-        if v.is_pointer_value() && !目标ptr && 期望 != QiType::未知 {
+        if v.is_pointer_value() && !target_ptr && expected != QiType::Unknown {
             // ptr → i64 句柄（如通道句柄 / 传给 整数 形参）
             return Ok(self
                 .builder
@@ -1045,7 +1035,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                 .map_err(|e| e.to_string())?
                 .into());
         }
-        if v.is_int_value() && 目标ptr {
+        if v.is_int_value() && target_ptr {
             // i64 句柄 → ptr（如整数句柄传给 字符串/结构体 形参）
             return Ok(self
                 .builder
@@ -1059,7 +1049,7 @@ impl<'ctx> CodegenBackend<'ctx> {
         }
         // 布尔(i1) → 整数(i64) 隐式加宽：比较/逻辑结果当整数用（真=1 假=0）。
         // 覆盖 实参 / 变量初值与赋值 / 数组元素 等一切「期待整数拿到 i1」处。
-        if v.is_int_value() && 期望 == QiType::整数 {
+        if v.is_int_value() && expected == QiType::Int {
             let iv = v.into_int_value();
             if iv.get_type().get_bit_width() < 64 {
                 return Ok(self.widen_int_to_i64(iv)?.into());
@@ -1092,7 +1082,7 @@ impl<'ctx> CodegenBackend<'ctx> {
         // 先据 AST 结构判断「若结果是字符串，是否为新建临时」。
         // QI_ARC=1：改用统一所有权判定（OWNED = 拼接后可释放），覆盖 FFI 返回串 /
         // 用户函数返回串等更多回收点；关闭时保留旧启发式，行为不变。
-        let 结构上新建 = if self.arc_enabled() {
+        let struct_newly_created = if self.arc_enabled() {
             self.expr_owns_str(node)
         } else {
             is_fresh_string_expr(node)
@@ -1102,12 +1092,12 @@ impl<'ctx> CodegenBackend<'ctx> {
             .emit_expr(node)?
             .ok_or_else(|| "字符串拼接操作数无值".to_string())?;
         match t {
-            QiType::字符串 => Ok((v.into_pointer_value(), 结构上新建)),
+            QiType::String => Ok((v.into_pointer_value(), struct_newly_created)),
             // 字符拼进字符串是那个字符，不是码点数字（见 char_display.rs）
-            QiType::整数 | QiType::未知 if is_char && v.is_int_value() => {
+            QiType::Int | QiType::Unknown if is_char && v.is_int_value() => {
                 Ok((self.char_to_string(v.into_int_value())?, true))
             }
-            QiType::整数 | QiType::布尔 | QiType::未知 => {
+            QiType::Int | QiType::Bool | QiType::Unknown => {
                 let iv = v.into_int_value();
                 // 布尔/未知先扩展到 i64
                 let iv = if iv.get_type().get_bit_width() != 64 {
@@ -1123,14 +1113,17 @@ impl<'ctx> CodegenBackend<'ctx> {
                     true,
                 ))
             }
-            QiType::浮点数 => Ok((
+            QiType::Float => Ok((
                 self.call_returning_ptr(
                     "qi_runtime_float_to_string",
                     &[v.into_float_value().into()],
                 )?,
                 true,
             )),
-            _ => Ok((self.emit_as_string_legacy(node, v, t)?, 结构上新建)),
+            _ => Ok((
+                self.emit_as_string_legacy(node, v, t)?,
+                struct_newly_created,
+            )),
         }
     }
 
@@ -1142,20 +1135,20 @@ impl<'ctx> CodegenBackend<'ctx> {
         t: QiType,
     ) -> Result<inkwell::values::PointerValue<'ctx>, String> {
         match t {
-            QiType::字符串 => Ok(v.into_pointer_value()),
-            QiType::结构体(_) => Err("结构体不能直接拼接为字符串".to_string()),
-            QiType::函数值(_) => Err("函数值不能拼接为字符串".to_string()),
-            QiType::数组(_) => Err("数组不能直接拼接为字符串".to_string()),
-            QiType::字典(_) => Err("字典不能直接拼接为字符串".to_string()),
-            QiType::通道(_) => Err("通道不能拼接为字符串".to_string()),
-            QiType::未来(_) => Err("未来不能直接拼接为字符串（先 等待）".to_string()),
-            QiType::枚举(_) | QiType::装箱枚举(_) => {
+            QiType::String => Ok(v.into_pointer_value()),
+            QiType::Struct(_) => Err("结构体不能直接拼接为字符串".to_string()),
+            QiType::FnValue(_) => Err("函数值不能拼接为字符串".to_string()),
+            QiType::Array(_) => Err("数组不能直接拼接为字符串".to_string()),
+            QiType::Dict(_) => Err("字典不能直接拼接为字符串".to_string()),
+            QiType::Channel(_) => Err("通道不能拼接为字符串".to_string()),
+            QiType::Future(_) => Err("未来不能直接拼接为字符串（先 等待）".to_string()),
+            QiType::Enum(_) | QiType::BoxedEnum(_) => {
                 Err("枚举不能直接拼接为字符串（用 匹配 解构）".to_string())
             }
-            QiType::空 => Err("空值不能拼接".to_string()),
-            QiType::指针 => Err("C 指针不能直接拼接为字符串（先 作为 整数）".to_string()),
+            QiType::Void => Err("空值不能拼接".to_string()),
+            QiType::Pointer => Err("C 指针不能直接拼接为字符串（先 作为 整数）".to_string()),
             // 数值类型在 生成拼接操作数 里已转字符串处理，不会走到这里
-            QiType::整数 | QiType::布尔 | QiType::浮点数 | QiType::未知 => {
+            QiType::Int | QiType::Bool | QiType::Float | QiType::Unknown => {
                 Err("数值应先经 生成拼接操作数 转字符串".to_string())
             }
         }
@@ -1194,16 +1187,16 @@ impl<'ctx> CodegenBackend<'ctx> {
     fn concat_strings_with_release(
         &mut self,
         l: inkwell::values::PointerValue<'ctx>,
-        l新建: bool,
+        lhs_created: bool,
         r: inkwell::values::PointerValue<'ctx>,
-        r新建: bool,
+        rhs_created: bool,
     ) -> Result<BasicValueEnum<'ctx>, String> {
         let p = self.call_returning_ptr("qi_runtime_string_concat", &[l.into(), r.into()])?;
         // concat 已完成，操作数字节不再需要 —— 释放本次新建的临时值。
-        if l新建 {
+        if lhs_created {
             self.release_temp_str(l);
         }
-        if r新建 {
+        if rhs_created {
             self.release_temp_str(r);
         }
         Ok(p.into())
@@ -1272,13 +1265,13 @@ impl<'ctx> CodegenBackend<'ctx> {
 /// 因为那两个函数的产物一定是新建临时）。
 pub(super) fn is_fresh_string_expr(node: &AstNode) -> bool {
     match node {
-        AstNode::字符串连接表达式(_) => true,
-        AstNode::二元操作表达式(b) => b.operator == crate::parser::ast::BinaryOperator::加,
+        AstNode::StringConcatExpr(_) => true,
+        AstNode::BinaryExpr(b) => b.operator == crate::parser::ast::BinaryOperator::Add,
         // 格式字符串：含插值 → qi_string_format_parts 的新串；纯文本 → 字面量（immortal）
-        AstNode::格式字符串表达式(fs) => fs
+        AstNode::FormatStringExpr(fs) => fs
             .parts
             .iter()
-            .any(|p| matches!(p, crate::parser::ast::FormatStringPart::表达式 { .. })),
+            .any(|p| matches!(p, crate::parser::ast::FormatStringPart::Expr { .. })),
         _ => false,
     }
 }

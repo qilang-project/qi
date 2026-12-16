@@ -381,7 +381,7 @@ fn stream_tape_both_ways_and_partial_not_recorded() {
         );
 
         // 端点换成连不上的：键没命中而偷偷联网会当场失败，不会蒙混过关
-        let (out, 错) = run_qi(
+        let (out, err_val) = run_qi(
             "流式.qi",
             "http://127.0.0.1:1",
             &[("QI_LLM_REPLAY", "1"), ("QI_LLM_TAPE", &tape_path)],
@@ -392,14 +392,14 @@ fn stream_tape_both_ways_and_partial_not_recorded() {
             "{}: 回放不出内容:\n{}\n{}",
             label,
             out,
-            错
+            err_val
         );
         // 恰好一条未命中 = 半途那次；多了就是键不匹配
-        let n_miss = 错.matches("未命中").count() + out.matches("未命中").count();
+        let n_miss = err_val.matches("未命中").count() + out.matches("未命中").count();
         assert_eq!(
             n_miss, 1,
             "{}: 未命中次数应恰为 1（半途那次）。多了说明键不匹配。\n{}\n{}",
-            label, out, 错
+            label, out, err_val
         );
     }
 }
@@ -431,17 +431,17 @@ fn tape_recorded_by_ffi_replays_in_qi() {
 
     // 回放时把端点换成一个**连不上**的地址：万一键没命中而代码悄悄去联网，
     // 这里会直接失败，而不是偷偷真调一次 API 让测试蒙混过关。
-    let (out, 错) = run_qi(
+    let (out, err_val) = run_qi(
         "三家对话.qi",
         "http://127.0.0.1:1",
         &[("QI_LLM_REPLAY", "1"), ("QI_LLM_TAPE", &tape_path)],
         false,
     );
     assert!(
-        !out.contains("未命中") && !错.contains("未命中"),
+        !out.contains("未命中") && !err_val.contains("未命中"),
         "qi 实现拼出的请求体跟 Rust 版不同 —— 磁带键变了，所有历史录制都会静默失配。\n{}\n{}",
         out,
-        错
+        err_val
     );
     // openai 分支的假响应是「候选0…」（多候选共用同一个 fixture）
     assert!(
@@ -471,17 +471,17 @@ fn tape_recorded_by_qi_replays_in_ffi() {
     );
     assert!(tape.exists(), "qi 实现没录出磁带");
 
-    let (out, 错) = run_qi(
+    let (out, err_val) = run_qi(
         "三家对话.qi",
         "http://127.0.0.1:1",
         &[("QI_LLM_REPLAY", "1"), ("QI_LLM_TAPE", &tape_path)],
         true,
     );
     assert!(
-        !out.contains("未命中") && !错.contains("未命中"),
+        !out.contains("未命中") && !err_val.contains("未命中"),
         "Rust 实现放不了 qi 录的磁带：\n{}\n{}",
         out,
-        错
+        err_val
     );
 }
 

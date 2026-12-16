@@ -60,7 +60,7 @@ impl<'ctx> CodegenBackend<'ctx> {
         callee: &str,
         arguments: &[AstNode],
     ) -> Result<Option<Option<(BasicValueEnum<'ctx>, QiType)>>, String> {
-        let Some((ffi, 参数种类, 返回句柄)) = sync_builtin_table(callee) else {
+        let Some((ffi, param_kinds, ret_handle)) = sync_builtin_table(callee) else {
             return Ok(None);
         };
 
@@ -70,7 +70,7 @@ impl<'ctx> CodegenBackend<'ctx> {
         // ——报错里连函数名和行号都没有。让路给后面的解析链（用户函数 / 无限定
         // 标准库回退，如 3 参的 工具控制.完成）；全都不认时，表达式.rs 的未定义
         // 分支会再查一次这张表，报出「需要 N 个实参」。
-        if arguments.len() != 参数种类.len() {
+        if arguments.len() != param_kinds.len() {
             return Ok(None);
         }
 
@@ -83,14 +83,14 @@ impl<'ctx> CodegenBackend<'ctx> {
             Some(f) => f,
             None => {
                 let mut ps: Vec<inkwell::types::BasicMetadataTypeEnum> = Vec::new();
-                for k in 参数种类 {
+                for k in param_kinds {
                     ps.push(match k {
                         'h' => ptrt.into(),
                         'i' => i32t.into(),
                         _ => i64t.into(), // 'l'
                     });
                 }
-                let ft = if 返回句柄 {
+                let ft = if ret_handle {
                     ptrt.fn_type(&ps, false)
                 } else if matches!(
                     ffi,
@@ -111,7 +111,7 @@ impl<'ctx> CodegenBackend<'ctx> {
 
         // 实参
         let mut args: Vec<BasicMetadataValueEnum> = Vec::new();
-        for (i, k) in 参数种类.iter().enumerate() {
+        for (i, k) in param_kinds.iter().enumerate() {
             let (v, _t) = self
                 .emit_expr(&arguments[i])?
                 .ok_or_else(|| "同步内建实参无值".to_string())?;
@@ -148,13 +148,13 @@ impl<'ctx> CodegenBackend<'ctx> {
             .map_err(|e| e.to_string())?;
         match cs.try_as_basic_value().basic() {
             Some(v) => {
-                if 返回句柄 {
+                if ret_handle {
                     // ptr 句柄 → i64 暴露
                     let iv = self
                         .builder
                         .build_ptr_to_int(v.into_pointer_value(), i64t, "p2h")
                         .map_err(|e| e.to_string())?;
-                    Ok(Some(Some((iv.into(), QiType::整数))))
+                    Ok(Some(Some((iv.into(), QiType::Int))))
                 } else {
                     // i32/i64 返回 → 统一扩到 i64
                     let iv = v.into_int_value();
@@ -165,7 +165,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                     } else {
                         iv
                     };
-                    Ok(Some(Some((iv.into(), QiType::整数))))
+                    Ok(Some(Some((iv.into(), QiType::Int))))
                 }
             }
             None => Ok(Some(None)),
@@ -187,7 +187,7 @@ impl<'ctx> CodegenBackend<'ctx> {
             }
             None => self.ctx.i64_type().const_zero(),
         };
-        let 元素 = super::types::ElemType::from_scalar(self.符号.resolve_type(&c.element_type));
+        let elem = super::types::ElemType::from_scalar(self.symbol.resolve_type(&c.element_type));
         // R3：协程模式用协程原生通道（单线程执行器内、非阻塞、i64 直传）。
         let ffi = if self.coro_enabled() {
             "qi_coro_chan_new"
@@ -213,7 +213,7 @@ impl<'ctx> CodegenBackend<'ctx> {
             .try_as_basic_value()
             .basic()
             .ok_or_else(|| "create_channel 未返回".to_string())?;
-        Ok((ptr, QiType::通道(元素)))
+        Ok((ptr, QiType::Channel(elem)))
     }
 
     /// `ch <- v` → qi_runtime_channel_send(ch_ptr, v_i64)。返回状态整数。
@@ -243,7 +243,7 @@ impl<'ctx> CodegenBackend<'ctx> {
         //   接收方永远等不到 → 整个程序挂住。
         let f = if self.coro_enabled() {
             let ptrt = self.ctx.ptr_type(AddressSpace::default());
-            let ffi_name = if self.协程当前.is_some() {
+            let ffi_name = if self.coro_curr.is_some() {
                 "qi_coro_chan_try_send"
             } else {
                 "qi_coro_chan_send_blocking"
@@ -270,14 +270,14 @@ impl<'ctx> CodegenBackend<'ctx> {
 
         // R5 park-wake 背压：协程体内、有界通道满（try_send 返 1）→ 把当前协程连同值
         // park 进 send_waiters，挂起；接收方腾空位时补值并唤醒本协程（视作已发）。
-        if self.coro_enabled() && self.协程当前.is_some() {
+        if self.coro_enabled() && self.coro_curr.is_some() {
             let ptrt = self.ctx.ptr_type(AddressSpace::default());
             let func = self
                 .builder
                 .get_insert_block()
                 .and_then(|b| b.get_parent())
                 .ok_or_else(|| "通道发送：无当前函数".to_string())?;
-            let 满 = self
+            let full = self
                 .builder
                 .build_int_compare(
                     IntPredicate::NE,
@@ -289,7 +289,7 @@ impl<'ctx> CodegenBackend<'ctx> {
             let park_bb = self.ctx.append_basic_block(func, "chsend.park");
             let done_bb = self.ctx.append_basic_block(func, "chsend.done");
             self.builder
-                .build_conditional_branch(满, park_bb, done_bb)
+                .build_conditional_branch(full, park_bb, done_bb)
                 .map_err(|e| e.to_string())?;
             self.builder.position_at_end(park_bb);
             let park = self.get_or_declare_fn(
@@ -306,7 +306,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                 .build_unconditional_branch(done_bb)
                 .map_err(|e| e.to_string())?;
             self.builder.position_at_end(done_bb);
-            return Ok((self.ctx.i64_type().const_zero().into(), QiType::整数));
+            return Ok((self.ctx.i64_type().const_zero().into(), QiType::Int));
         }
 
         // i32 状态 → 扩到 i64
@@ -314,7 +314,7 @@ impl<'ctx> CodegenBackend<'ctx> {
             .builder
             .build_int_z_extend(r.into_int_value(), self.ctx.i64_type(), "st")
             .map_err(|e| e.to_string())?;
-        Ok((r64.into(), QiType::整数))
+        Ok((r64.into(), QiType::Int))
     }
 
     /// `<- ch` → runtime ABI：`receive(ch, &slot)` 把 slot 填成**指向 boxed i64 的指针**
@@ -350,7 +350,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                     .i32_type()
                     .fn_type(&[ptrt.into(), ptrt.into()], false),
             );
-            let 在协程体内 = self.协程当前.is_some();
+            let in_coro_body = self.coro_curr.is_some();
 
             let check_bb = self.ctx.append_basic_block(func, "corecv.check");
             let wait_bb = self.ctx.append_basic_block(func, "corecv.wait");
@@ -369,7 +369,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                 .basic()
                 .ok_or_else(|| "qi_coro_chan_try_recv 无返回".to_string())?
                 .into_int_value();
-            let 取到 = self
+            let fetched = self
                 .builder
                 .build_int_compare(
                     IntPredicate::EQ,
@@ -379,12 +379,12 @@ impl<'ctx> CodegenBackend<'ctx> {
                 )
                 .map_err(|e| e.to_string())?;
             self.builder
-                .build_conditional_branch(取到, got_bb, wait_bb)
+                .build_conditional_branch(fetched, got_bb, wait_bb)
                 .map_err(|e| e.to_string())?;
 
             // wait：协程体内→让出+挂起；顶层→驱动执行器一步。都回 check 重试。
             self.builder.position_at_end(wait_bb);
-            if 在协程体内 {
+            if in_coro_body {
                 // R5 park-wake：把当前协程 park 进通道 recv_waiters（不空转），发送方
                 // 到来时唤醒。挂起 → 控制权回 executor；resume 后回 check 重试 try_recv。
                 let park = self.get_or_declare_fn(
@@ -487,39 +487,40 @@ impl<'ctx> CodegenBackend<'ctx> {
         use super::types::ElemType;
         let ptrt = self.ctx.ptr_type(AddressSpace::default());
         let Some(element) = element else {
-            return Ok((v.into(), QiType::整数));
+            return Ok((v.into(), QiType::Int));
         };
         let (rv, rt): (BasicValueEnum<'ctx>, QiType) = match element {
-            ElemType::整数 => (v.into(), QiType::整数),
-            ElemType::浮点数 => (
+            ElemType::Int => (v.into(), QiType::Int),
+            ElemType::Float => (
                 self.builder
                     .build_bit_cast(v, self.ctx.f64_type(), "bits2f")
                     .map_err(|e| e.to_string())?,
-                QiType::浮点数,
+                QiType::Float,
             ),
-            ElemType::布尔 => (
+            ElemType::Bool => (
                 self.builder
                     .build_int_truncate(v, self.ctx.bool_type(), "i2b")
                     .map_err(|e| e.to_string())?
                     .into(),
-                QiType::布尔,
+                QiType::Bool,
             ),
-            ElemType::指针 => (
+            ElemType::Pointer => (
                 self.builder
                     .build_int_to_ptr(v, ptrt, "i2p")
                     .map_err(|e| e.to_string())?
                     .into(),
-                QiType::字符串,
+                QiType::String,
             ),
-            ElemType::结构体(_) | ElemType::Nested(_) | ElemType::Dict(_) | ElemType::函数值(_) => {
-                (
-                    self.builder
-                        .build_int_to_ptr(v, ptrt, "i2p")
-                        .map_err(|e| e.to_string())?
-                        .into(),
-                    element.scalar(),
-                )
-            }
+            ElemType::Struct(_)
+            | ElemType::Nested(_)
+            | ElemType::Dict(_)
+            | ElemType::FnValue(_) => (
+                self.builder
+                    .build_int_to_ptr(v, ptrt, "i2p")
+                    .map_err(|e| e.to_string())?
+                    .into(),
+                element.scalar(),
+            ),
         };
         Ok((rv, rt))
     }
@@ -542,13 +543,13 @@ impl<'ctx> CodegenBackend<'ctx> {
         // 调用点代码本身就会 ramp+qi_coro_spawn（把协程排进 PENDING），这里生成表达式
         // 并丢弃返回的 coro future 即完成「fire-and-forget 调度到执行器」。父协程之后
         // 让出（等待/通道挂起）时执行器轮转即会驱动它。非协程调用仍走下面的 tokio 路径。
-        if let AstNode::函数调用表达式(call) = &*g.expression {
+        if let AstNode::CallExpr(call) = &*g.expression {
             if self.call_is_coro(call) {
                 self.emit_expr(&g.expression)?;
                 return Ok(None);
             }
         }
-        if let AstNode::方法调用表达式(mc) = &*g.expression {
+        if let AstNode::MethodCallExpr(mc) = &*g.expression {
             if self.method_call_is_coro(mc) {
                 self.emit_expr(&g.expression)?;
                 return Ok(None);
@@ -559,11 +560,11 @@ impl<'ctx> CodegenBackend<'ctx> {
         let ptrt = self.ctx.ptr_type(AddressSpace::default());
 
         // 1. 表达式 → nullary 闭包体（一条表达式语句：求值并丢弃）
-        let body = vec![AstNode::表达式语句(ExpressionStatement {
+        let body = vec![AstNode::ExprStmt(ExpressionStatement {
             expression: g.expression.clone(),
             span: g.span.clone(),
         })];
-        let 闭包obj = self.synth_nullary_closure(body, g.span)?;
+        let closure_obj = self.synth_nullary_closure(body, g.span)?;
 
         // 2. 共享 trampoline
         let tramp = self.get_goroutine_trampoline()?;
@@ -571,13 +572,13 @@ impl<'ctx> CodegenBackend<'ctx> {
         // 3. 栈上 i64 = ptrtoint(闭包obj)；其指针即 1 元素 args 数组（*const i64）。
         //    runtime 侧会把这 1 个 i64 拷贝走，故用栈 alloca 安全（spawn 时读取即拷贝）。
         //    entry 块 alloca：循环里反复 启动 不吃栈；spawn 调用即拷贝，复用安全。
-        let 数组 = self.entry_block_alloca(i64t.into(), "go_args")?;
+        let arr = self.entry_block_alloca(i64t.into(), "go_args")?;
         let obj_i = self
             .builder
-            .build_ptr_to_int(闭包obj, i64t, "obj2i")
+            .build_ptr_to_int(closure_obj, i64t, "obj2i")
             .map_err(|e| e.to_string())?;
         self.builder
-            .build_store(数组, obj_i)
+            .build_store(arr, obj_i)
             .map_err(|e| e.to_string())?;
 
         // 4. spawn（fire-and-forget）
@@ -587,7 +588,7 @@ impl<'ctx> CodegenBackend<'ctx> {
             .ok_or_else(|| "运行时函数未声明: qi_runtime_spawn_goroutine_with_args".to_string())?;
         let one = i64t.const_int(1, false);
         self.builder
-            .build_call(spawn, &[tramp.into(), 数组.into(), one.into()], "go_spawn")
+            .build_call(spawn, &[tramp.into(), arr.into(), one.into()], "go_spawn")
             .map_err(|e| e.to_string())?;
         Ok(None)
     }
@@ -604,11 +605,11 @@ impl<'ctx> CodegenBackend<'ctx> {
         let fn_type = self.ctx.void_type().fn_type(&[ptrt.into()], false);
         let tramp = self.module.add_function(NAME, fn_type, None);
 
-        let 保存 = self.builder.get_insert_block();
+        let saved = self.builder.get_insert_block();
         // 这个 trampoline 是在某条语句中途合成的：它没有 DISubprogram，
         // 继承外层的调试位置会被 verifier 拦下。摘下来、出去时放回去 ——
         // 只清不放回也不行，外层这条语句剩下的调用就没位置了。
-        let 调试位置 = self.dbg_suspend_loc();
+        let debug_loc = self.dbg_suspend_loc();
         let entry = self.ctx.append_basic_block(tramp, "entry");
         self.builder.position_at_end(entry);
 
@@ -639,9 +640,9 @@ impl<'ctx> CodegenBackend<'ctx> {
             .ok_or_else(|| "get_fn 未返回".to_string())?
             .into_pointer_value();
         // 调 fn(env=fat)（nullary 闭包：仅 env 参，void 返回）
-        let 闭包fn类型 = self.ctx.void_type().fn_type(&[ptrt.into()], false);
+        let closure_fn_ty = self.ctx.void_type().fn_type(&[ptrt.into()], false);
         self.builder
-            .build_indirect_call(闭包fn类型, fptr, &[obj.into()], "go_call")
+            .build_indirect_call(closure_fn_ty, fptr, &[obj.into()], "go_call")
             .map_err(|e| e.to_string())?;
         // ARC（E1）：spawn 是发送即转移 —— 闭包 obj 的 +1（创建时 rc=1）随
         // spawn 移交 goroutine；体跑完在此释放（归零调 env dtor 级联释放捕获）。
@@ -655,10 +656,10 @@ impl<'ctx> CodegenBackend<'ctx> {
         }
         self.builder.build_return(None).map_err(|e| e.to_string())?;
 
-        if let Some(bb) = 保存 {
+        if let Some(bb) = saved {
             self.builder.position_at_end(bb);
         }
-        self.dbg_restore_loc(调试位置);
+        self.dbg_restore_loc(debug_loc);
         Ok(tramp.as_global_value().as_pointer_value())
     }
 

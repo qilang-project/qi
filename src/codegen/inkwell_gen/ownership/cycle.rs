@@ -35,323 +35,331 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 /// Linter 模式（由 QI_LINT 环境变量决定）。
 enum LintMode {
-    关闭,
-    警告,
-    严格,
+    Off,
+    Warn,
+    Strict,
 }
 
 fn read_lint_mode() -> LintMode {
     match std::env::var("QI_LINT") {
         Ok(v) if v == "0" || v.eq_ignore_ascii_case("false") || v.eq_ignore_ascii_case("off") => {
-            LintMode::关闭
+            LintMode::Off
         }
         Ok(v) if v.eq_ignore_ascii_case("strict") || v.eq_ignore_ascii_case("error") => {
-            LintMode::严格
+            LintMode::Strict
         }
-        _ => LintMode::警告,
+        _ => LintMode::Warn,
     }
 }
 
 /// RC 强引用图。节点按连续下标编号；`名字[i]` 为节点 i 的人类可读类型名。
 struct RefGraph {
-    邻接: Vec<Vec<usize>>,
-    名字: Vec<String>,
+    adj: Vec<Vec<usize>>,
+    name: Vec<String>,
 }
 
 /// 结构体/装箱枚举 在图里的键（用于去重建节点）。
 #[derive(PartialEq, Eq, Hash, Clone, Copy)]
 enum NodeKey {
-    结构体(u32),
-    枚举(u32),
+    Struct(u32),
+    Enum(u32),
 }
 
 /// 由一个字段/载荷类型求它强持有的目标节点键（无强引用则 None）。
 /// 枚举一律查注册表的 `装箱` 标志判定 RC —— 因为自引用枚举的载荷类型在
 /// `解析枚举变体` 阶段可能记成 `枚举(i)`（彼时 i 的装箱标志尚未回填），
 /// 不能只信类型 tag 的 枚举/装箱枚举 之分。
-fn out_edge_target(t: QiType, 符号: &SymbolTable) -> Option<NodeKey> {
+fn out_edge_target(t: QiType, symbol: &SymbolTable) -> Option<NodeKey> {
     match t {
-        QiType::结构体(i) => Some(NodeKey::结构体(i)),
-        QiType::枚举(i) | QiType::装箱枚举(i) => {
-            if 符号.枚举.get(i as usize).map(|e| e.装箱).unwrap_or(false) {
-                Some(NodeKey::枚举(i))
+        QiType::Struct(i) => Some(NodeKey::Struct(i)),
+        QiType::Enum(i) | QiType::BoxedEnum(i) => {
+            if symbol
+                .enum_def
+                .get(i as usize)
+                .map(|e| e.boxed)
+                .unwrap_or(false)
+            {
+                Some(NodeKey::Enum(i))
             } else {
                 None // 无载荷枚举 = 纯 i64 tag，非 RC
             }
         }
         // 数组<结构体>：自引用容器（树/图节点的经典环）要报。
         // 数组<指针语义元素>（装箱枚举/字符串/函数值）元素类型已丢索引，不建边。
-        QiType::数组(ElemType::结构体(i)) => Some(NodeKey::结构体(i)),
+        QiType::Array(ElemType::Struct(i)) => Some(NodeKey::Struct(i)),
         _ => None,
     }
 }
 
 /// 类型名的人类可读渲染：去掉 `结构体N_` 内部前缀、把 `模板$实参` 还原成 `模板<实参>`。
 /// 如 `选项$结构体0_节点` → `选项<节点>`，`对$整数` → `对<整数>`，`账户` → `账户`。
-fn display_type_name(名: &str) -> String {
-    match 名.split_once('$') {
-        Some((模板, 实参)) => {
-            format!("{}<{}>", clean_type_segment(模板), display_type_name(实参))
+fn display_type_name(nm: &str) -> String {
+    match nm.split_once('$') {
+        Some((template, args)) => {
+            format!(
+                "{}<{}>",
+                clean_type_segment(template),
+                display_type_name(args)
+            )
         }
-        None => clean_type_segment(名),
+        None => clean_type_segment(nm),
     }
 }
 
-fn clean_type_segment(段: &str) -> String {
+fn clean_type_segment(segment: &str) -> String {
     // 结构体实例名片段形如 `结构体{N}_{原名}`（见 符号表::类型名）；还原为原名。
-    if let Some(rest) = 段.strip_prefix("结构体") {
+    if let Some(rest) = segment.strip_prefix("结构体") {
         if let Some(us) = rest.find('_') {
             return rest[us + 1..].to_string();
         }
     }
-    段.to_string()
+    segment.to_string()
 }
 
 /// 从符号表构建 RC 强引用有向图。
-fn build_ref_graph(符号: &SymbolTable) -> RefGraph {
+fn build_ref_graph(symbol: &SymbolTable) -> RefGraph {
     // 1) 建节点：所有结构体 + 所有「装箱」枚举（无载荷枚举非 RC，跳过）。
-    let mut 键到号: HashMap<NodeKey, usize> = HashMap::new();
-    let mut 名字: Vec<String> = Vec::new();
+    let mut key_to_id: HashMap<NodeKey, usize> = HashMap::new();
+    let mut name: Vec<String> = Vec::new();
 
-    for (i, s) in 符号.结构体.iter().enumerate() {
-        键到号.insert(NodeKey::结构体(i as u32), 名字.len());
-        名字.push(display_type_name(&s.名字));
+    for (i, s) in symbol.struct_def.iter().enumerate() {
+        key_to_id.insert(NodeKey::Struct(i as u32), name.len());
+        name.push(display_type_name(&s.name));
     }
-    for (j, e) in 符号.枚举.iter().enumerate() {
-        if e.装箱 {
-            键到号.insert(NodeKey::枚举(j as u32), 名字.len());
-            名字.push(display_type_name(&e.名字));
+    for (j, e) in symbol.enum_def.iter().enumerate() {
+        if e.boxed {
+            key_to_id.insert(NodeKey::Enum(j as u32), name.len());
+            name.push(display_type_name(&e.name));
         }
     }
 
-    let mut 邻接: Vec<Vec<usize>> = vec![Vec::new(); 名字.len()];
-    let 加边 = |邻接: &mut Vec<Vec<usize>>, 源键: NodeKey, 类型: QiType| {
-        if let (Some(&u), Some(目标)) = (键到号.get(&源键), out_edge_target(类型, 符号))
-        {
-            if let Some(&v) = 键到号.get(&目标) {
-                if !邻接[u].contains(&v) {
-                    邻接[u].push(v);
+    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); name.len()];
+    let add_edge = |adj: &mut Vec<Vec<usize>>, src_key: NodeKey, ty: QiType| {
+        if let (Some(&u), Some(target)) = (key_to_id.get(&src_key), out_edge_target(ty, symbol)) {
+            if let Some(&v) = key_to_id.get(&target) {
+                if !adj[u].contains(&v) {
+                    adj[u].push(v);
                 }
             }
         }
     };
 
     // 2) 结构体字段边（弱字段不构成强引用，跳过以允许合法弱父指针）
-    for (i, s) in 符号.结构体.iter().enumerate() {
-        for (fi, &ft) in s.字段类型.iter().enumerate() {
-            if s.字段弱.get(fi).copied().unwrap_or(false) {
+    for (i, s) in symbol.struct_def.iter().enumerate() {
+        for (fi, &ft) in s.field_types.iter().enumerate() {
+            if s.field_weak.get(fi).copied().unwrap_or(false) {
                 continue;
             }
-            加边(&mut 邻接, NodeKey::结构体(i as u32), ft);
+            add_edge(&mut adj, NodeKey::Struct(i as u32), ft);
         }
     }
     // 3) 装箱枚举载荷边（含 选项/结果/用户泛型枚举的具体实例）
-    for (j, e) in 符号.枚举.iter().enumerate() {
-        if !e.装箱 {
+    for (j, e) in symbol.enum_def.iter().enumerate() {
+        if !e.boxed {
             continue;
         }
-        for 变体 in &e.变体 {
-            for &pt in &变体.载荷 {
-                加边(&mut 邻接, NodeKey::枚举(j as u32), pt);
+        for variant in &e.variant {
+            for &pt in &variant.payload {
+                add_edge(&mut adj, NodeKey::Enum(j as u32), pt);
             }
         }
     }
 
-    RefGraph { 邻接, 名字 }
+    RefGraph { adj, name }
 }
 
 /// Tarjan 求强连通分量。返回每个 SCC 的节点下标列表。
-fn compute_sccs(图: &RefGraph) -> Vec<Vec<usize>> {
-    let n = 图.邻接.len();
-    let mut 序号 = vec![usize::MAX; n];
-    let mut 低链 = vec![0usize; n];
-    let mut 在栈 = vec![false; n];
-    let mut 栈: Vec<usize> = Vec::new();
-    let mut 计数 = 0usize;
-    let mut 结果: Vec<Vec<usize>> = Vec::new();
+fn compute_sccs(graph: &RefGraph) -> Vec<Vec<usize>> {
+    let n = graph.adj.len();
+    let mut seq_idx = vec![usize::MAX; n];
+    let mut lowlink = vec![0usize; n];
+    let mut on_stack = vec![false; n];
+    let mut stack: Vec<usize> = Vec::new();
+    let mut count = 0usize;
+    let mut result: Vec<Vec<usize>> = Vec::new();
 
     // 迭代式 Tarjan（避免深图递归爆栈）。帧 = (节点, 下一个待访问邻居下标)。
-    for 起点 in 0..n {
-        if 序号[起点] != usize::MAX {
+    for start_node in 0..n {
+        if seq_idx[start_node] != usize::MAX {
             continue;
         }
-        let mut 帧栈: Vec<(usize, usize)> = vec![(起点, 0)];
-        while let Some(&(v, ei)) = 帧栈.last() {
+        let mut frame_stack: Vec<(usize, usize)> = vec![(start_node, 0)];
+        while let Some(&(v, ei)) = frame_stack.last() {
             if ei == 0 {
-                序号[v] = 计数;
-                低链[v] = 计数;
-                计数 += 1;
-                栈.push(v);
-                在栈[v] = true;
+                seq_idx[v] = count;
+                lowlink[v] = count;
+                count += 1;
+                stack.push(v);
+                on_stack[v] = true;
             }
-            if ei < 图.邻接[v].len() {
-                let w = 图.邻接[v][ei];
-                帧栈.last_mut().unwrap().1 += 1;
-                if 序号[w] == usize::MAX {
-                    帧栈.push((w, 0));
-                } else if 在栈[w] {
-                    低链[v] = 低链[v].min(序号[w]);
+            if ei < graph.adj[v].len() {
+                let w = graph.adj[v][ei];
+                frame_stack.last_mut().unwrap().1 += 1;
+                if seq_idx[w] == usize::MAX {
+                    frame_stack.push((w, 0));
+                } else if on_stack[w] {
+                    lowlink[v] = lowlink[v].min(seq_idx[w]);
                 }
             } else {
                 // v 处理完：若是 SCC 根，弹出整簇
-                if 低链[v] == 序号[v] {
-                    let mut 簇 = Vec::new();
+                if lowlink[v] == seq_idx[v] {
+                    let mut cluster = Vec::new();
                     loop {
-                        let x = 栈.pop().unwrap();
-                        在栈[x] = false;
-                        簇.push(x);
+                        let x = stack.pop().unwrap();
+                        on_stack[x] = false;
+                        cluster.push(x);
                         if x == v {
                             break;
                         }
                     }
-                    结果.push(簇);
+                    result.push(cluster);
                 }
-                帧栈.pop();
-                if let Some(&(父, _)) = 帧栈.last() {
-                    低链[父] = 低链[父].min(低链[v]);
+                frame_stack.pop();
+                if let Some(&(parent, _)) = frame_stack.last() {
+                    lowlink[parent] = lowlink[parent].min(lowlink[v]);
                 }
             }
         }
     }
-    结果
+    result
 }
 
 /// 一个 SCC 是否真的成环：多节点必成环；单节点仅当带自环才算。
-fn is_cycle_scc(图: &RefGraph, 簇: &[usize]) -> bool {
-    if 簇.len() > 1 {
+fn is_cycle_scc(graph: &RefGraph, cluster: &[usize]) -> bool {
+    if cluster.len() > 1 {
         return true;
     }
-    let v = 簇[0];
-    图.邻接[v].contains(&v)
+    let v = cluster[0];
+    graph.adj[v].contains(&v)
 }
 
 /// 在一个成环 SCC 内找一条规范化的简单环路径（从字典序最小的节点名起）。
 /// 返回节点下标序列 `[起, …, 终]`，环即 起→…→终→起。
-fn find_cycle_path(图: &RefGraph, 簇: &[usize]) -> Vec<usize> {
-    let 簇集: HashSet<usize> = 簇.iter().copied().collect();
+fn find_cycle_path(graph: &RefGraph, cluster: &[usize]) -> Vec<usize> {
+    let clusters: HashSet<usize> = cluster.iter().copied().collect();
     // 起点：SCC 内类型名字典序最小者（路径规范化，同一环只报一种链）
-    let 起 = *簇
+    let start_pos = *cluster
         .iter()
-        .min_by(|&&a, &&b| 图.名字[a].cmp(&图.名字[b]))
+        .min_by(|&&a, &&b| graph.name[a].cmp(&graph.name[b]))
         .unwrap();
 
     // 自环
-    if 图.邻接[起].contains(&起) {
-        return vec![起];
+    if graph.adj[start_pos].contains(&start_pos) {
+        return vec![start_pos];
     }
 
     // BFS 求 起 → 起 的最短环：记前驱，找一条 起→…→u 且 u→起 的最短路径。
-    let mut 前驱: HashMap<usize, usize> = HashMap::new();
-    let mut 队: VecDeque<usize> = VecDeque::new();
-    let mut 已访: HashSet<usize> = HashSet::new();
-    队.push_back(起);
-    已访.insert(起);
-    let mut 闭合于: Option<usize> = None;
-    'bfs: while let Some(v) = 队.pop_front() {
-        for &w in &图.邻接[v] {
-            if !簇集.contains(&w) {
+    let mut pred: HashMap<usize, usize> = HashMap::new();
+    let mut queue: VecDeque<usize> = VecDeque::new();
+    let mut visited: HashSet<usize> = HashSet::new();
+    queue.push_back(start_pos);
+    visited.insert(start_pos);
+    let mut closed_at: Option<usize> = None;
+    'bfs: while let Some(v) = queue.pop_front() {
+        for &w in &graph.adj[v] {
+            if !clusters.contains(&w) {
                 continue;
             }
-            if w == 起 {
+            if w == start_pos {
                 // v → 起 闭合成环
-                闭合于 = Some(v);
+                closed_at = Some(v);
                 break 'bfs;
             }
-            if 已访.insert(w) {
-                前驱.insert(w, v);
-                队.push_back(w);
+            if visited.insert(w) {
+                pred.insert(w, v);
+                queue.push_back(w);
             }
         }
     }
 
-    let mut 路径 = vec![起];
-    if let Some(mut u) = 闭合于 {
-        let mut 反: Vec<usize> = Vec::new();
-        while u != 起 {
-            反.push(u);
-            u = *前驱.get(&u).unwrap();
+    let mut path = vec![start_pos];
+    if let Some(mut u) = closed_at {
+        let mut rev: Vec<usize> = Vec::new();
+        while u != start_pos {
+            rev.push(u);
+            u = *pred.get(&u).unwrap();
         }
-        反.reverse();
-        路径.extend(反);
+        rev.reverse();
+        path.extend(rev);
     }
-    路径
+    path
 }
 
 /// 把一条环路径渲染成 `账户 → 交易 → 账户` 形式（结尾回到起点，直观呈现闭环）。
-fn render_cycle_chain(图: &RefGraph, 路径: &[usize]) -> String {
-    let mut 链: Vec<&str> = 路径.iter().map(|&i| 图.名字[i].as_str()).collect();
-    链.push(图.名字[路径[0]].as_str()); // 回到起点
-    链.join(" → ")
+fn render_cycle_chain(graph: &RefGraph, path: &[usize]) -> String {
+    let mut chain: Vec<&str> = path.iter().map(|&i| graph.name[i].as_str()).collect();
+    chain.push(graph.name[path[0]].as_str()); // 回到起点
+    chain.join(" → ")
 }
 
 /// 收集版（供 `qi doctor` 用）：跑同一套 图→SCC→成环判定，但**只返回**渲染好的
 /// 环链列表（如 `["账户 → 交易 → 账户"]`），既不打 stderr 也不受 QI_LINT 开关影响。
 /// 无环时返回空 Vec。与 `检测循环引用` 共用底层 `构建图/求scc/是环/环路径/渲染环`，
 /// 保证 doctor 报告与编译期警告口径一致。
-pub(in crate::codegen::inkwell_gen) fn collect_ref_cycles(符号: &SymbolTable) -> Vec<String> {
-    let 图 = build_ref_graph(符号);
-    let sccs = compute_sccs(&图);
+pub(in crate::codegen::inkwell_gen) fn collect_ref_cycles(symbol: &SymbolTable) -> Vec<String> {
+    let graph = build_ref_graph(symbol);
+    let sccs = compute_sccs(&graph);
 
-    let mut 环链: Vec<String> = Vec::new();
-    for 簇 in &sccs {
-        if is_cycle_scc(&图, 簇) {
-            let 路径 = find_cycle_path(&图, 簇);
-            环链.push(render_cycle_chain(&图, &路径));
+    let mut cycle_chain: Vec<String> = Vec::new();
+    for cluster in &sccs {
+        if is_cycle_scc(&graph, cluster) {
+            let path = find_cycle_path(&graph, cluster);
+            cycle_chain.push(render_cycle_chain(&graph, &path));
         }
     }
-    环链.sort();
-    环链.dedup();
-    环链
+    cycle_chain.sort();
+    cycle_chain.dedup();
+    cycle_chain
 }
 
 /// 主入口：检测循环引用。按 QI_LINT 模式打警告 / 报错 / 静默。
 /// 在 mod.rs 里类型全部登记后、codegen 主体前调用一次。
 pub(in crate::codegen::inkwell_gen) fn detect_ref_cycles(
-    符号: &SymbolTable
+    symbol: &SymbolTable,
 ) -> Result<(), String> {
     let lint_mode = match read_lint_mode() {
-        LintMode::关闭 => return Ok(()),
+        LintMode::Off => return Ok(()),
         m => m,
     };
 
-    let 图 = build_ref_graph(符号);
-    let sccs = compute_sccs(&图);
+    let graph = build_ref_graph(symbol);
+    let sccs = compute_sccs(&graph);
 
-    let mut 环链: Vec<String> = Vec::new();
-    for 簇 in &sccs {
-        if is_cycle_scc(&图, 簇) {
-            let 路径 = find_cycle_path(&图, 簇);
-            环链.push(render_cycle_chain(&图, &路径));
+    let mut cycle_chain: Vec<String> = Vec::new();
+    for cluster in &sccs {
+        if is_cycle_scc(&graph, cluster) {
+            let path = find_cycle_path(&graph, cluster);
+            cycle_chain.push(render_cycle_chain(&graph, &path));
         }
     }
-    if 环链.is_empty() {
+    if cycle_chain.is_empty() {
         return Ok(());
     }
 
     // 去重（不同 SCC 渲染出相同链的极端情形）+ 稳定排序
-    环链.sort();
-    环链.dedup();
+    cycle_chain.sort();
+    cycle_chain.dedup();
 
-    let 前缀 = match lint_mode {
-        LintMode::严格 => "[环检测] 错误",
+    let prefix = match lint_mode {
+        LintMode::Strict => "[环检测] 错误",
         _ => "[环检测] 警告",
     };
-    let mut 报告 = String::new();
-    for 链 in &环链 {
-        报告.push_str(&format!(
+    let mut report = String::new();
+    for chain in &cycle_chain {
+        report.push_str(&format!(
             "{}: 检测到可能的循环引用（引用环 → 内存泄漏）: {}\n",
-            前缀, 链
+            prefix, chain
         ));
     }
-    报告.push_str(
+    report.push_str(
         "  提示: Qi 使用纯引用计数（ARC）回收，无环收集器，引用环上的对象计数永不归零会永久泄漏。\n         考虑把环上回指字段改为弱引用（例如 `弱 父节点: 类型名`），或用整数 id 间接引用打破环。",
     );
 
     match lint_mode {
-        LintMode::严格 => Err(报告),
+        LintMode::Strict => Err(report),
         _ => {
             // 经构建缓存的录制器打出：命中缓存时这条警告会原样重放
-            crate::build_cache::emit_warning(&报告);
+            crate::build_cache::emit_warning(&report);
             Ok(())
         }
     }

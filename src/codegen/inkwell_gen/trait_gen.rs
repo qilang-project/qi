@@ -17,8 +17,8 @@ impl<'ctx> CodegenBackend<'ctx> {
     pub(super) fn register_traits(&mut self, program: &Program) -> Result<(), String> {
         // 先收声明（同一模块内 实现 可以写在 特性 前面）
         for stmt in &program.statements {
-            if let AstNode::特性声明(td) = stmt {
-                if self.符号.特性.contains_key(&td.name) {
+            if let AstNode::TraitDecl(td) = stmt {
+                if self.symbol.trait_def.contains_key(&td.name) {
                     return Err(format!("特性 {} 重复声明", td.name));
                 }
                 // 方法重名校验
@@ -27,10 +27,10 @@ impl<'ctx> CodegenBackend<'ctx> {
                         return Err(format!("特性 {} 里方法 {} 重复声明", td.name, m.name));
                     }
                 }
-                self.符号.特性.insert(
+                self.symbol.trait_def.insert(
                     td.name.clone(),
                     TraitInfo {
-                        方法: td.methods.clone(),
+                        method: td.methods.clone(),
                     },
                 );
             }
@@ -42,39 +42,44 @@ impl<'ctx> CodegenBackend<'ctx> {
     /// 所有模块的 登记特性 跑完后再跑（特性可能声明在别的模块）。
     pub(super) fn register_trait_impls(&mut self, program: &Program) -> Result<(), String> {
         for stmt in &program.statements {
-            let AstNode::实现块(imp) = stmt else {
+            let AstNode::ImplBlock(imp) = stmt else {
                 continue;
             };
-            let Some(特性名) = &imp.trait_name else {
+            let Some(trait_name) = &imp.trait_name else {
                 continue; // 固有实现 `实现 类型 { ... }`：与特性无关
             };
-            let info = self.符号.特性.get(特性名).cloned().ok_or_else(|| {
-                format!(
-                    "实现块 `实现 {} 对于 {}` 引用了未声明的特性「{}」",
-                    特性名, imp.target_type, 特性名
-                )
-            })?;
-            let idx = self.符号.struct_index(&imp.target_type).ok_or_else(|| {
+            let info = self
+                .symbol
+                .trait_def
+                .get(trait_name)
+                .cloned()
+                .ok_or_else(|| {
+                    format!(
+                        "实现块 `实现 {} 对于 {}` 引用了未声明的特性「{}」",
+                        trait_name, imp.target_type, trait_name
+                    )
+                })?;
+            let idx = self.symbol.struct_index(&imp.target_type).ok_or_else(|| {
                 format!(
                     "实现块 `实现 {} 对于 {}` 的目标类型解析失败：{}",
-                    特性名,
+                    trait_name,
                     imp.target_type,
-                    self.符号.struct_resolve_error(&imp.target_type)
+                    self.symbol.struct_resolve_error(&imp.target_type)
                 )
             })?;
             // 完整性：无默认体的特性方法，实现块必须提供
-            for tm in &info.方法 {
+            for tm in &info.method {
                 if tm.default_body.is_some() {
                     continue;
                 }
                 if !imp.methods.iter().any(|m| m.method_name == tm.name) {
                     return Err(format!(
                         "类型「{}」实现特性「{}」缺少方法 {}（该方法没有默认实现，必须在实现块里提供）",
-                        imp.target_type, 特性名, tm.name
+                        imp.target_type, trait_name, tm.name
                     ));
                 }
             }
-            self.符号.特性实现.insert((特性名.clone(), idx));
+            self.symbol.trait_impls.insert((trait_name.clone(), idx));
         }
         Ok(())
     }

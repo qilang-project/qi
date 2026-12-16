@@ -17,149 +17,149 @@ impl Span {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TokenKind {
     // Chinese Keywords (multi-character)
-    如果,   // if
-    否则,   // else
-    循环,   // loop
-    当,     // while
-    对于,   // for
-    函数,   // function
-    返回,   // return
-    变量,   // variable
-    常量,   // constant
-    字符串, // string
-    布尔,   // boolean
-    类型,   // type
-    结构体, // struct
-    枚举,   // enum
-    数组,   // array
-    方法,   // method
-    自己,   // self
+    If,       // if
+    Else,     // else
+    Loop,     // loop
+    While,    // while
+    For,      // for
+    Function, // function
+    Return,   // return
+    Variable, // variable
+    Constant, // constant
+    String,   // string
+    Bool,     // boolean
+    Type,     // type
+    Struct,   // struct
+    Enum,     // enum
+    Array,    // array
+    Method,   // method
+    SelfKw,   // self
 
     // Single-character tokens
-    赋值,   // =
-    加,     // +
-    减,     // -
-    乘,     // *
-    除,     // /
-    取余,   // %
-    取地址, // &
-    感叹号, // ! (logical not)
+    Assign,    // =
+    Add,       // +
+    Sub,       // -
+    Mul,       // *
+    Div,       // /
+    Mod,       // %
+    Ampersand, // &
+    Bang,      // ! (logical not)
 
     // Compound assignment operators
-    加等,   // +=
-    减等,   // -=
-    乘等,   // *=
-    除等,   // /=
-    取余等, // %=
+    AddAssign, // +=
+    SubAssign, // -=
+    MulAssign, // *=
+    DivAssign, // /=
+    ModAssign, // %=
 
-    等于,     // ==
-    不等于,   // !=
-    大于,     // >
-    小于,     // <
-    大于等于, // >=
-    小于等于, // <=
-    分号,     // ;
-    逗号,     // ,
-    左括号,   // (
-    右括号,   // )
-    左大括号, // {
-    右大括号, // }
-    左方括号, // [
-    右方括号, // ]
-    冒号,     // :
-    双冒号,   // ::
-    箭头,     // ->
-    点,       // .
+    Eq,          // ==
+    Ne,          // !=
+    Gt,          // >
+    Lt,          // <
+    Ge,          // >=
+    Le,          // <=
+    Semicolon,   // ;
+    Comma,       // ,
+    LParen,      // (
+    RParen,      // )
+    LBrace,      // {
+    RBrace,      // }
+    LBracket,    // [
+    RBracket,    // ]
+    Colon,       // :
+    DoubleColon, // ::
+    Arrow,       // ->
+    Dot,         // .
 
     // Chinese punctuation tokens
-    中文左括号,   // （
-    中文右括号,   // ）
-    中文左大括号, // 【
-    中文右大括号, // 】
-    中文逗号,     // ，
-    中文分号,     // ；
+    CnLParen,    // （
+    CnRParen,    // ）
+    CnLBrace,    // 【
+    CnRBrace,    // 】
+    CnComma,     // ，
+    CnSemicolon, // ；
 
     // Additional keywords for grammar
-    导入,   // import
-    导出,   // export
-    作为,   // as
-    在,     // in
-    字符,   // char
-    空,     // null/void
-    参数,   // parameter
-    与,     // and
-    或,     // or
-    位或,   // | (位或 / 闭包竖线；|| 为逻辑或)
-    位异或, // ^ (位异或)
-    包,     // package
-    模块,   // module
-    公开,   // public
-    私有,   // private
+    Import,  // import
+    Export,  // export
+    As,      // as
+    In,      // in
+    Char,    // char
+    Void,    // null/void
+    Param,   // parameter
+    And,     // and
+    Or,      // or
+    BitOr,   // | (位或 / 闭包竖线；|| 为逻辑或)
+    BitXor,  // ^ (位异或)
+    Package, // package
+    Module,  // module
+    Public,  // public
+    Private, // private
 
     // Concurrency keywords - 并发关键字
-    启动, // go/spawn
-    协程, // coroutine/goroutine
-    通道, // channel
-    选择, // select
-    情况, // case (for select statements)
-    并发, // concurrent/parallel
-    未来, // future (async type)
+    Spawn,      // go/spawn
+    Coroutine,  // coroutine/goroutine
+    Channel,    // channel
+    Select,     // select
+    Case,       // case (for select statements)
+    Concurrent, // concurrent/parallel
+    Future,     // future (async type)
 
     // Synchronization keywords - 同步关键字
-    等待组,   // waitgroup
-    互斥锁,   // mutex
-    读写锁,   // rwmutex
-    条件变量, // condvar
-    仅一次,   // once
+    WaitGroup, // waitgroup
+    Mutex,     // mutex
+    RwLock,    // rwmutex
+    CondVar,   // condvar
+    Once,      // once
 
     // Timeout and error handling keywords - 超时和错误处理关键字
-    尝试, // try
-    捕获, // catch
-    抛出, // throw
-    最终, // finally
-    重试, // retry
-    超时, // timeout
+    Try,     // try
+    Catch,   // catch
+    Throw,   // throw
+    Finally, // finally
+    Retry,   // retry
+    Timeout, // timeout
 
     // Additional keywords for new features
-    闭包,   // closure/lambda
-    弱,     // weak (弱捕获：闭包 [弱 x] — 打破 ARC 引用环)
-    匹配,   // match
-    内联,   // inline
-    联合体, // union
-    异步,   // async (function prefix: 异步 函数 X(...))
-    异步块, // async block expression: 异步块 { ... } — 跟 异步 函数 区分以避 LALR 冲突
+    Closure,    // closure/lambda
+    Weak,       // weak (弱捕获：闭包 [弱 x] — 打破 ARC 引用环)
+    Match,      // match
+    Inline,     // inline
+    Union,      // union
+    Async,      // async (function prefix: 异步 函数 X(...))
+    AsyncBlock, // async block expression: 异步块 { ... } — 跟 异步 函数 区分以避 LALR 冲突
 
     // Boolean literal constants
-    真, // true
-    假, // false
+    True,  // true
+    False, // false
 
     // Identifiers and literals
-    标识符,           // Variable/function names (stored in text field)
-    字符串字面量,     // String literals (stored in text field)
-    格式字符串字面量, // Format string literals f"..." with interpolation
-    整数字面量(i64),  // Integer literals
-    浮点数字面量,     // Float literals (stored in text field)
-    布尔字面量(bool), // Boolean literals
-    字符字面量(char), // Character literals
+    Identifier,          // Variable/function names (stored in text field)
+    StringLiteral,       // String literals (stored in text field)
+    FormatStringLiteral, // Format string literals f"..." with interpolation
+    IntLiteral(i64),     // Integer literals
+    FloatLiteral,        // Float literals (stored in text field)
+    BoolLiteral(bool),   // Boolean literals
+    CharLiteral(char),   // Character literals
 
     // Additional keywords
-    非,           // not
-    跳出,         // break
-    继续,         // continue
-    输入,         // input
-    长度,         // length
-    打印,         // print
-    自定义类型,   // custom type declaration keyword
-    解引用,       // dereference
-    取地址关键字, // address-of keyword
-    新建,         // new (struct instantiation)
+    Not,        // not
+    Break,      // break
+    Continue,   // continue
+    Input,      // input
+    Length,     // length
+    Print,      // print
+    CustomType, // custom type declaration keyword
+    Deref,      // dereference
+    AddrOfKw,   // address-of keyword
+    New,        // new (struct instantiation)
 
     // Type keywords
-    类型关键词(crate::parser::ast::BasicType),
+    TypeKw(crate::parser::ast::BasicType),
 
     // Special
-    文件结束,
-    错误, // Lexical error (stored in text field)
+    Eof,
+    Error, // Lexical error (stored in text field)
 }
 
 /// Token with source location information
@@ -188,10 +188,10 @@ impl Token {
 impl std::fmt::Display for TokenKind {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            TokenKind::整数字面量(n) => write!(f, "{}", n),
-            TokenKind::布尔字面量(b) => write!(f, "{}", b),
-            TokenKind::字符字面量(c) => write!(f, "'{}'", c),
-            TokenKind::类型关键词(bt) => write!(f, "{:?}", bt),
+            TokenKind::IntLiteral(n) => write!(f, "{}", n),
+            TokenKind::BoolLiteral(b) => write!(f, "{}", b),
+            TokenKind::CharLiteral(c) => write!(f, "'{}'", c),
+            TokenKind::TypeKw(bt) => write!(f, "{:?}", bt),
             _ => write!(f, "{:?}", self),
         }
     }

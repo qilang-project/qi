@@ -48,7 +48,7 @@ impl MethodSystem {
 
         let method_info = MethodInfo {
             name: method_name,
-            receiver_type: TypeNode::自定义类型(type_name.clone()),
+            receiver_type: TypeNode::CustomType(type_name.clone()),
             receiver_name: method.receiver_name.clone(),
             is_receiver_mutable: method.is_receiver_mutable,
             parameters: method.parameters.clone(),

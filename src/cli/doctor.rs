@@ -12,10 +12,10 @@ use std::path::PathBuf;
 
 /// 单条 CPU 热点行（从 profiler 报告解析）。
 struct HotspotRow {
-    名: String,
-    调用次数: String,
-    总耗时ms: f64,
-    占比: f64,
+    nm: String,
+    call_count: String,
+    total_ms: f64,
+    ratio: f64,
 }
 
 /// 「明显热点」的绝对耗时门槛（毫秒）：整体运行时间低于此值的程序，
@@ -23,16 +23,16 @@ struct HotspotRow {
 const HOTSPOT_THRESHOLD_MS: f64 = 50.0;
 
 /// 程序是否跑得够久、值得报 CPU 热点（以最大 total_ms —— 通常是 入口帧 —— 为整体耗时）。
-fn has_hotspot(热点: &[HotspotRow]) -> bool {
-    热点.iter().map(|h| h.总耗时ms).fold(0.0f64, f64::max) >= HOTSPOT_THRESHOLD_MS
+fn has_hotspot(hotspots: &[HotspotRow]) -> bool {
+    hotspots.iter().map(|h| h.total_ms).fold(0.0f64, f64::max) >= HOTSPOT_THRESHOLD_MS
 }
 
 /// 内存活跃计数（从 `[qi-rc]` 行解析）。
 #[derive(Clone, Copy)]
 struct MemCounts {
-    对象: i64,
-    字符串: i64,
-    闭包: i64,
+    obj: i64,
+    str_val: i64,
+    closure: i64,
 }
 
 impl Cli {
@@ -41,98 +41,103 @@ impl Cli {
         &self,
         file: PathBuf,
         args: Vec<String>,
-        mut 测cpu: bool,
-        mut 查漏: bool,
-        超时: Option<u64>,
+        mut cpu_prof: bool,
+        mut leak_check: bool,
+        timeout: Option<u64>,
         json: bool,
         config: crate::config::CompilerConfig,
     ) -> Result<(), CliError> {
         // 默认（两个动态开关都没给）：做全面体检（CPU + 查漏都开）。
-        if !测cpu && !查漏 {
-            测cpu = true;
-            查漏 = true;
+        if !cpu_prof && !leak_check {
+            cpu_prof = true;
+            leak_check = true;
         }
 
         // ━━ 静态段：解析模块集 → 环检测收集版 + 工程概况 ━━
         let compiler = crate::QiCompiler::with_config(config.clone());
         let programs = compiler.collect_programs(&file)?;
-        let 静态 = crate::codegen::inkwell_gen::static_analyze(&programs)
+        let is_static = crate::codegen::inkwell_gen::static_analyze(&programs)
             .map_err(|e| CliError::Compilation(crate::CompilerError::Codegen(e)))?;
 
         // ━━ 动态段：编译（按需插桩）+ 运行，捕获 profiler / RC 报告 ━━
-        let mut 热点: Vec<HotspotRow> = Vec::new();
-        let mut 内存: Option<MemCounts> = None;
-        let mut 动态错误: Option<String> = None;
+        let mut hotspots: Vec<HotspotRow> = Vec::new();
+        let mut mem: Option<MemCounts> = None;
+        let mut dyn_err: Option<String> = None;
 
-        if 测cpu || 查漏 {
+        if cpu_prof || leak_check {
             // 插桩门控 QI_PROF 在 后端::new() 读取 —— 编译前置好进程环境变量。
             // （与 test_files 设 QI_TEST_* 同一手法；doctor 单线程编排，安全。）
-            let 旧prof = std::env::var("QI_PROF").ok();
-            if 测cpu {
+            let old_prof = std::env::var("QI_PROF").ok();
+            if cpu_prof {
                 std::env::set_var("QI_PROF", "1");
             } else {
                 std::env::remove_var("QI_PROF");
             }
             // 静态段已单独报过环 —— 编译期 QI_LINT 警告在此静默，免得报告里重出一遍。
-            let 旧lint = std::env::var("QI_LINT").ok();
+            let old_lint = std::env::var("QI_LINT").ok();
             std::env::set_var("QI_LINT", "0");
 
             let dyn_compiler = crate::QiCompiler::with_config(config.clone());
-            let 编译 = dyn_compiler.compile(file.clone());
+            let compiled = dyn_compiler.compile(file.clone());
 
             // 复原环境，避免污染同进程后续（doctor 通常即退出，但保持干净）。
-            match 旧prof {
+            match old_prof {
                 Some(v) => std::env::set_var("QI_PROF", v),
                 None => std::env::remove_var("QI_PROF"),
             }
-            match 旧lint {
+            match old_lint {
                 Some(v) => std::env::set_var("QI_LINT", v),
                 None => std::env::remove_var("QI_LINT"),
             }
 
-            match 编译 {
-                Ok(编译结果) => {
+            match compiled {
+                Ok(compile_res) => {
                     // 子进程环境：CPU → QI_PROF=1；查漏 → QI_RC_REPORT=1。
-                    let mut 子环境: Vec<(&str, &str)> = Vec::new();
-                    if 测cpu {
-                        子环境.push(("QI_PROF", "1"));
+                    let mut sub_env: Vec<(&str, &str)> = Vec::new();
+                    if cpu_prof {
+                        sub_env.push(("QI_PROF", "1"));
                     }
-                    if 查漏 {
-                        子环境.push(("QI_RC_REPORT", "1"));
+                    if leak_check {
+                        sub_env.push(("QI_RC_REPORT", "1"));
                     }
 
-                    let 跑 = run_and_capture(&编译结果.executable_path, &args, &子环境, 超时);
+                    let run_fn =
+                        run_and_capture(&compile_res.executable_path, &args, &sub_env, timeout);
 
                     // 清理编译中间产物 + 可执行文件
-                    for obj in &编译结果.object_paths {
+                    for obj in &compile_res.object_paths {
                         let _ = std::fs::remove_file(obj);
                     }
-                    for ir in &编译结果.ir_paths {
+                    for ir in &compile_res.ir_paths {
                         let _ = std::fs::remove_file(ir);
                     }
-                    let _ = std::fs::remove_file(&编译结果.executable_path);
+                    let _ = std::fs::remove_file(&compile_res.executable_path);
 
-                    match 跑 {
-                        Ok(诊断输出) => {
-                            if 测cpu {
-                                热点 = parse_prof_report(&诊断输出);
+                    match run_fn {
+                        Ok(diag_out) => {
+                            if cpu_prof {
+                                hotspots = parse_prof_report(&diag_out);
                             }
-                            if 查漏 {
-                                内存 = parse_rc_report(&诊断输出);
+                            if leak_check {
+                                mem = parse_rc_report(&diag_out);
                             }
                         }
-                        Err(e) => 动态错误 = Some(e),
+                        Err(e) => dyn_err = Some(e),
                     }
                 }
-                Err(e) => 动态错误 = Some(format!("编译失败: {}", e)),
+                Err(e) => dyn_err = Some(format!("编译失败: {}", e)),
             }
         }
 
         // ━━ 呈现 ━━
         if json {
-            print_json_report(&file, &静态, &热点, 内存, 测cpu, 查漏, &动态错误);
+            print_json_report(
+                &file, &is_static, &hotspots, mem, cpu_prof, leak_check, &dyn_err,
+            );
         } else {
-            print_text_report(&file, &静态, &热点, 内存, 测cpu, 查漏, 超时, &动态错误);
+            print_text_report(
+                &file, &is_static, &hotspots, mem, cpu_prof, leak_check, timeout, &dyn_err,
+            );
         }
         Ok(())
     }
@@ -145,7 +150,7 @@ fn run_and_capture(
     exe: &std::path::Path,
     args: &[String],
     env: &[(&str, &str)],
-    超时: Option<u64>,
+    timeout: Option<u64>,
 ) -> Result<String, String> {
     use std::io::Read;
     use std::process::{Command, Stdio};
@@ -176,13 +181,13 @@ fn run_and_capture(
         s
     });
 
-    if let Some(秒) = 超时 {
-        let 截止 = std::time::Instant::now() + std::time::Duration::from_secs(秒);
+    if let Some(secs) = timeout {
+        let cutoff = std::time::Instant::now() + std::time::Duration::from_secs(secs);
         loop {
             match child.try_wait() {
                 Ok(Some(_)) => break,
                 Ok(None) => {
-                    if std::time::Instant::now() >= 截止 {
+                    if std::time::Instant::now() >= cutoff {
                         // 发 SIGTERM：profiler 看门狗收到后打报告 + exit(130)。
                         kill_child_process(&mut child);
                         break;
@@ -195,10 +200,10 @@ fn run_and_capture(
     }
 
     let _ = child.wait();
-    let mut 合并 = out_handle.join().unwrap_or_default();
-    合并.push('\n');
-    合并.push_str(&err_handle.join().unwrap_or_default());
-    Ok(合并)
+    let mut merged = out_handle.join().unwrap_or_default();
+    merged.push('\n');
+    merged.push_str(&err_handle.join().unwrap_or_default());
+    Ok(merged)
 }
 
 #[cfg(unix)]
@@ -217,15 +222,15 @@ fn kill_child_process(child: &mut std::process::Child) {
 }
 
 /// 从合并输出里抠 profiler 报告表，解析成热点行（已按总耗时降序，profiler 侧已排好）。
-fn parse_prof_report(输出: &str) -> Vec<HotspotRow> {
-    let mut 行: Vec<HotspotRow> = Vec::new();
-    let mut 在表内 = false;
-    for line in 输出.lines() {
+fn parse_prof_report(output: &str) -> Vec<HotspotRow> {
+    let mut rows: Vec<HotspotRow> = Vec::new();
+    let mut in_table = false;
+    for line in output.lines() {
         if line.contains("=== Qi Profiler") {
-            在表内 = true;
+            in_table = true;
             continue;
         }
-        if !在表内 {
+        if !in_table {
             continue;
         }
         if line.starts_with("=== (") {
@@ -241,37 +246,37 @@ fn parse_prof_report(输出: &str) -> Vec<HotspotRow> {
             continue;
         }
         let n = toks.len();
-        let 占比字 = toks[n - 1].trim_end_matches('%');
-        let 占比: f64 = 占比字.parse().unwrap_or(0.0);
-        let 总耗时ms: f64 = toks[n - 3].parse().unwrap_or(0.0);
-        let 调用次数 = toks[n - 4].to_string();
-        let 名 = toks[..n - 4].join(" ");
-        行.push(HotspotRow {
-            名,
-            调用次数,
-            总耗时ms,
-            占比,
+        let ratio_str = toks[n - 1].trim_end_matches('%');
+        let ratio: f64 = ratio_str.parse().unwrap_or(0.0);
+        let total_ms: f64 = toks[n - 3].parse().unwrap_or(0.0);
+        let call_count = toks[n - 4].to_string();
+        let nm = toks[..n - 4].join(" ");
+        rows.push(HotspotRow {
+            nm,
+            call_count,
+            total_ms,
+            ratio,
         });
     }
-    行
+    rows
 }
 
 /// 从合并输出里找 `[qi-rc] 活跃对象=.. 活跃字符串=.. 活跃闭包=..`。
-fn parse_rc_report(输出: &str) -> Option<MemCounts> {
-    for line in 输出.lines() {
+fn parse_rc_report(output: &str) -> Option<MemCounts> {
+    for line in output.lines() {
         if !line.contains("[qi-rc]") {
             continue;
         }
-        let 取 = |键: &str| -> i64 {
+        let taken = |key: &str| -> i64 {
             line.split_whitespace()
-                .find_map(|t| t.strip_prefix(键))
+                .find_map(|t| t.strip_prefix(key))
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(0)
         };
         return Some(MemCounts {
-            对象: 取("活跃对象="),
-            字符串: 取("活跃字符串="),
-            闭包: 取("活跃闭包="),
+            obj: taken("活跃对象="),
+            str_val: taken("活跃字符串="),
+            closure: taken("活跃闭包="),
         });
     }
     None
@@ -284,13 +289,13 @@ const SEPARATOR: &str = "━━━━━━━━━━━━━━━━━━�
 #[allow(clippy::too_many_arguments)]
 fn print_text_report(
     file: &std::path::Path,
-    静态: &crate::codegen::inkwell_gen::StaticDiag,
-    热点: &[HotspotRow],
-    内存: Option<MemCounts>,
-    测cpu: bool,
-    查漏: bool,
-    超时: Option<u64>,
-    动态错误: &Option<String>,
+    is_static: &crate::codegen::inkwell_gen::StaticDiag,
+    hotspots: &[HotspotRow],
+    mem: Option<MemCounts>,
+    cpu_prof: bool,
+    leak_check: bool,
+    timeout: Option<u64>,
+    dyn_err: &Option<String>,
 ) {
     println!("{}", SEPARATOR);
     println!("  Qi Doctor · 工程诊断报告");
@@ -301,55 +306,59 @@ fn print_text_report(
     println!("\n━━ 静态拓扑 ━━");
     println!(
         "  工程概况: 结构体 {} · 枚举 {} · 函数 {} · 外部函数 {} · 导出函数 {}",
-        静态.结构体数, 静态.枚举数, 静态.函数数, 静态.外部函数数, 静态.导出函数数
+        is_static.struct_count,
+        is_static.enum_count,
+        is_static.fn_count,
+        is_static.extern_fn_count,
+        is_static.export_fn_count
     );
-    if 静态.环列表.is_empty() {
+    if is_static.cycles.is_empty() {
         println!("  内存拓扑: ✓ 无循环引用");
     } else {
         println!(
             "  内存拓扑: ⚠ 发现 {} 个潜在引用环（纯 ARC 无环收集器 → 永久泄漏风险）",
-            静态.环列表.len()
+            is_static.cycles.len()
         );
-        for (i, 环) in 静态.环列表.iter().enumerate() {
-            println!("    {}. {}", i + 1, 环);
+        for (i, cycle) in is_static.cycles.iter().enumerate() {
+            println!("    {}. {}", i + 1, cycle);
         }
         println!("    提示: 把环上一条边改用 `弱` 引用或整数 id 间接引用以打破环。");
     }
-    if 静态.闭包环列表.is_empty() {
+    if is_static.closure_cycles.is_empty() {
         println!("  闭包环: ✓ 无闭包自引用环");
     } else {
         println!(
             "  闭包环: ⚠ 发现 {} 个闭包自引用环（字段持有闭包 + 闭包强捕获持有者 → 永久泄漏）",
-            静态.闭包环列表.len()
+            is_static.closure_cycles.len()
         );
-        for (i, 环) in 静态.闭包环列表.iter().enumerate() {
-            println!("    {}. {}", i + 1, 环);
+        for (i, cycle) in is_static.closure_cycles.iter().enumerate() {
+            println!("    {}. {}", i + 1, cycle);
         }
         println!("    提示: 把闭包写成 `闭包 [弱 持有者] (…) {{ … }}` 弱捕获以打破环。");
     }
 
     // ── CPU 热点 ──
-    if 测cpu {
+    if cpu_prof {
         println!("\n━━ CPU 热点 ━━");
-        if let Some(e) = 动态错误 {
+        if let Some(e) = dyn_err {
             println!("  ✗ 未能采集: {}", e);
-        } else if 热点.is_empty() {
+        } else if hotspots.is_empty() {
             println!("  ✓ 无明显热点（程序过快或未产生可归因的函数调用）");
-        } else if !has_hotspot(热点) {
-            let 整体 = 热点.iter().map(|h| h.总耗时ms).fold(0.0f64, f64::max);
+        } else if !has_hotspot(hotspots) {
+            let whole = hotspots.iter().map(|h| h.total_ms).fold(0.0f64, f64::max);
             println!(
                 "  ✓ 无明显热点（整体耗时 {:.1}ms < {:.0}ms 门槛，占比皆为微秒级噪声）",
-                整体, HOTSPOT_THRESHOLD_MS
+                whole, HOTSPOT_THRESHOLD_MS
             );
         } else {
             println!(
                 "  {:<24} {:>10} {:>12} {:>8}",
                 "函数", "调用次数", "总耗时(ms)", "占比%"
             );
-            for h in 热点.iter().take(8) {
+            for h in hotspots.iter().take(8) {
                 println!(
                     "  {:<24} {:>10} {:>12.3} {:>7.1}%",
-                    h.名, h.调用次数, h.总耗时ms, h.占比
+                    h.nm, h.call_count, h.total_ms, h.ratio
                 );
             }
             println!("  (wall-inclusive：占比以最大值为 100% 基准，父含子)");
@@ -357,27 +366,27 @@ fn print_text_report(
     }
 
     // ── 内存 ──
-    if 查漏 {
+    if leak_check {
         println!("\n━━ 内存 ━━");
-        match 内存 {
+        match mem {
             None => {
-                if let Some(e) = 动态错误 {
+                if let Some(e) = dyn_err {
                     println!("  ✗ 未能采集: {}", e);
                 } else {
                     println!("  ? 未捕获到 RC 报告（程序可能未退出或无 RC 分配）");
                 }
             }
             Some(m) => {
-                let 泄漏 = m.对象 > 0 || m.字符串 > 0 || m.闭包 > 0;
-                if 泄漏 {
+                let leaked = m.obj > 0 || m.str_val > 0 || m.closure > 0;
+                if leaked {
                     println!(
                         "  ⚠ 退出时活跃: 对象 {} · 字符串 {} · 闭包 {}（>0 提示可能泄漏）",
-                        m.对象, m.字符串, m.闭包
+                        m.obj, m.str_val, m.closure
                     );
-                    if !静态.环列表.is_empty() && m.对象 > 0 {
+                    if !is_static.cycles.is_empty() && m.obj > 0 {
                         println!(
                             "    联动: 活跃对象未归零，很可能来自上面的 {} 个引用环 —— 优先排查环上类型。",
-                            静态.环列表.len()
+                            is_static.cycles.len()
                         );
                     }
                 } else {
@@ -389,86 +398,89 @@ fn print_text_report(
 
     // ── 诊断结论 ──
     println!("\n━━ 诊断结论 ━━");
-    println!("  {}", build_verdict(静态, 热点, 内存, 测cpu, 查漏));
-    if let Some(秒) = 超时 {
-        println!("  (动态段用了 {} 秒超时采样)", 秒);
+    println!(
+        "  {}",
+        build_verdict(is_static, hotspots, mem, cpu_prof, leak_check)
+    );
+    if let Some(secs) = timeout {
+        println!("  (动态段用了 {} 秒超时采样)", secs);
     }
     println!("{}", SEPARATOR);
 }
 
 /// 结论用的「顶级热点」：跳过 入口/main（wall-inclusive 恒 100% 的包装帧），
 /// 取占比最高的真实用户函数；若只有入口帧则退回它本身。
-fn top_hotspot(热点: &[HotspotRow]) -> Option<&HotspotRow> {
-    热点
+fn top_hotspot(hotspots: &[HotspotRow]) -> Option<&HotspotRow> {
+    hotspots
         .iter()
-        .find(|h| h.名 != "入口" && h.名 != "main")
-        .or_else(|| 热点.first())
+        .find(|h| h.nm != "入口" && h.nm != "main")
+        .or_else(|| hotspots.first())
 }
 
 /// 一句话总评。
 fn build_verdict(
-    静态: &crate::codegen::inkwell_gen::StaticDiag,
-    热点: &[HotspotRow],
-    内存: Option<MemCounts>,
-    测cpu: bool,
-    查漏: bool,
+    is_static: &crate::codegen::inkwell_gen::StaticDiag,
+    hotspots: &[HotspotRow],
+    mem: Option<MemCounts>,
+    cpu_prof: bool,
+    leak_check: bool,
 ) -> String {
-    let mut 片段: Vec<String> = Vec::new();
+    let mut piece: Vec<String> = Vec::new();
 
-    if 静态.环列表.is_empty() && 静态.闭包环列表.is_empty() {
-        片段.push("内存拓扑健康（无引用环）".to_string());
+    if is_static.cycles.is_empty() && is_static.closure_cycles.is_empty() {
+        piece.push("内存拓扑健康（无引用环）".to_string());
     } else {
-        let 总 = 静态.环列表.len() + 静态.闭包环列表.len();
-        片段.push(format!("发现 {} 个引用环需打破", 总));
+        let sum_val = is_static.cycles.len() + is_static.closure_cycles.len();
+        piece.push(format!("发现 {} 个引用环需打破", sum_val));
     }
 
-    if 测cpu {
+    if cpu_prof {
         // 结论里的「热点」跳过 入口/main 包装 —— 它 wall-inclusive 恒 100%（含所有子调用），
         // 真正有意义的热点是它下面占比最高的那个用户函数。程序太快则无热点可言。
-        if !热点.is_empty() && !has_hotspot(热点) {
-            片段.push("无明显热点".to_string());
-        } else if let Some(top) = top_hotspot(热点) {
-            片段.push(format!("热点集中在 {}（{:.1}%）", top.名, top.占比));
+        if !hotspots.is_empty() && !has_hotspot(hotspots) {
+            piece.push("无明显热点".to_string());
+        } else if let Some(top) = top_hotspot(hotspots) {
+            piece.push(format!("热点集中在 {}（{:.1}%）", top.nm, top.ratio));
         }
     }
 
-    if 查漏 {
-        if let Some(m) = 内存 {
-            if m.对象 > 0 || m.字符串 > 0 || m.闭包 > 0 {
-                片段.push(format!("退出仍有 {} 个活跃对象", m.对象));
+    if leak_check {
+        if let Some(m) = mem {
+            if m.obj > 0 || m.str_val > 0 || m.closure > 0 {
+                piece.push(format!("退出仍有 {} 个活跃对象", m.obj));
             } else {
-                片段.push("退出无泄漏".to_string());
+                piece.push("退出无泄漏".to_string());
             }
         }
     }
 
-    let 有问题 = !静态.环列表.is_empty()
-        || !静态.闭包环列表.is_empty()
-        || 内存
-            .map(|m| m.对象 > 0 || m.字符串 > 0 || m.闭包 > 0)
+    let has_issue = !is_static.cycles.is_empty()
+        || !is_static.closure_cycles.is_empty()
+        || mem
+            .map(|m| m.obj > 0 || m.str_val > 0 || m.closure > 0)
             .unwrap_or(false);
-    let 前缀 = if 有问题 {
+    let prefix = if has_issue {
         "需要关注："
     } else {
         "✓ 整体健康："
     };
 
-    if 片段.is_empty() {
-        format!("{}未采集到诊断信号。", 前缀)
+    if piece.is_empty() {
+        format!("{}未采集到诊断信号。", prefix)
     } else {
-        let mut 建议 = String::new();
-        if !静态.闭包环列表.is_empty() {
-            建议 = "；建议用 `弱` 捕获打破闭包环".to_string();
-        } else if !静态.环列表.is_empty() {
-            建议 = "；建议优先用 id 间接引用打破环".to_string();
-        } else if 测cpu && has_hotspot(热点) {
-            if let Some(top) = top_hotspot(热点) {
-                if top.占比 > 60.0 {
-                    建议 = format!("；建议优化 {} 降低热点占比", top.名);
+        let mut suggestion = String::new();
+        if !is_static.closure_cycles.is_empty() {
+            suggestion = "；建议用 `弱` 捕获打破闭包环".to_string();
+        } else if !is_static.cycles.is_empty() {
+            suggestion = "；建议优先用 id 间接引用打破环".to_string();
+        } else if cpu_prof && has_hotspot(hotspots) {
+            if let Some(top) = top_hotspot(hotspots) {
+                if top.ratio > 60.0 {
+                    suggestion = format!("；建议优化 {} 降低热点占比", top.nm);
                 }
             }
         }
-        format!("{}{}{}。", 前缀, 片段.join("，"), 建议)
+        format!("{}{}{}。", prefix, piece.join("，"), suggestion)
     }
 }
 
@@ -477,12 +489,12 @@ fn build_verdict(
 #[allow(clippy::too_many_arguments)]
 fn print_json_report(
     file: &std::path::Path,
-    静态: &crate::codegen::inkwell_gen::StaticDiag,
-    热点: &[HotspotRow],
-    内存: Option<MemCounts>,
-    测cpu: bool,
-    查漏: bool,
-    动态错误: &Option<String>,
+    is_static: &crate::codegen::inkwell_gen::StaticDiag,
+    hotspots: &[HotspotRow],
+    mem: Option<MemCounts>,
+    cpu_prof: bool,
+    leak_check: bool,
+    dyn_err: &Option<String>,
 ) {
     // 手写 JSON（避免引入 serde 到本命令；字段值均为已知形状，做最小转义）。
     let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
@@ -495,37 +507,43 @@ fn print_json_report(
 
     // 静态
     out.push_str("  \"static\": {\n");
-    out.push_str(&format!("    \"structs\": {},\n", 静态.结构体数));
-    out.push_str(&format!("    \"enums\": {},\n", 静态.枚举数));
-    out.push_str(&format!("    \"functions\": {},\n", 静态.函数数));
-    out.push_str(&format!("    \"externs\": {},\n", 静态.外部函数数));
-    out.push_str(&format!("    \"exports\": {},\n", 静态.导出函数数));
-    let 环 = 静态
-        .环列表
+    out.push_str(&format!("    \"structs\": {},\n", is_static.struct_count));
+    out.push_str(&format!("    \"enums\": {},\n", is_static.enum_count));
+    out.push_str(&format!("    \"functions\": {},\n", is_static.fn_count));
+    out.push_str(&format!(
+        "    \"externs\": {},\n",
+        is_static.extern_fn_count
+    ));
+    out.push_str(&format!(
+        "    \"exports\": {},\n",
+        is_static.export_fn_count
+    ));
+    let cycle = is_static
+        .cycles
         .iter()
         .map(|c| format!("\"{}\"", esc(c)))
         .collect::<Vec<_>>()
         .join(", ");
-    out.push_str(&format!("    \"cycles\": [{}],\n", 环));
-    let 闭包环 = 静态
-        .闭包环列表
+    out.push_str(&format!("    \"cycles\": [{}],\n", cycle));
+    let closure_cycle = is_static
+        .closure_cycles
         .iter()
         .map(|c| format!("\"{}\"", esc(c)))
         .collect::<Vec<_>>()
         .join(", ");
-    out.push_str(&format!("    \"closure_cycles\": [{}]\n", 闭包环));
+    out.push_str(&format!("    \"closure_cycles\": [{}]\n", closure_cycle));
     out.push_str("  },\n");
 
     // CPU
-    if 测cpu {
+    if cpu_prof {
         let rows =
-            热点
+            hotspots
                 .iter()
                 .take(8)
                 .map(|h| {
                     format!(
                     "{{\"name\": \"{}\", \"calls\": \"{}\", \"total_ms\": {:.3}, \"pct\": {:.1}}}",
-                    esc(&h.名), esc(&h.调用次数), h.总耗时ms, h.占比
+                    esc(&h.nm), esc(&h.call_count), h.total_ms, h.ratio
                 )
                 })
                 .collect::<Vec<_>>()
@@ -534,24 +552,26 @@ fn print_json_report(
     }
 
     // 内存
-    if 查漏 {
-        match 内存 {
+    if leak_check {
+        match mem {
             Some(m) => out.push_str(&format!(
                 "  \"memory\": {{\"objects\": {}, \"strings\": {}, \"closures\": {}}},\n",
-                m.对象, m.字符串, m.闭包
+                m.obj, m.str_val, m.closure
             )),
             None => out.push_str("  \"memory\": null,\n"),
         }
     }
 
-    match 动态错误 {
+    match dyn_err {
         Some(e) => out.push_str(&format!("  \"dynamic_error\": \"{}\",\n", esc(e))),
         None => out.push_str("  \"dynamic_error\": null,\n"),
     }
 
     out.push_str(&format!(
         "  \"summary\": \"{}\"\n",
-        esc(&build_verdict(静态, 热点, 内存, 测cpu, 查漏))
+        esc(&build_verdict(
+            is_static, hotspots, mem, cpu_prof, leak_check
+        ))
     ));
     out.push('}');
     println!("{}", out);

@@ -36,12 +36,12 @@ use inkwell::{AtomicOrdering, AtomicRMWBinOp, IntPredicate};
 pub(super) fn is_rc_type(t: QiType) -> bool {
     matches!(
         t,
-        QiType::字符串
-            | QiType::结构体(_)
-            | QiType::数组(_)
-            | QiType::字典(_)
-            | QiType::函数值(_)
-            | QiType::装箱枚举(_)
+        QiType::String
+            | QiType::Struct(_)
+            | QiType::Array(_)
+            | QiType::Dict(_)
+            | QiType::FnValue(_)
+            | QiType::BoxedEnum(_)
     )
 }
 
@@ -75,7 +75,7 @@ pub(super) fn is_borrowed_read_obj_ffi(runtime_name: &str) -> bool {
 impl<'ctx> CodegenBackend<'ctx> {
     /// ARC 是否开启（QI_ARC=1）。
     pub(super) fn arc_enabled(&self) -> bool {
-        self.弧
+        self.arc_val
     }
 
     /// 拿 retain/free 声明（声明运行时 已注册，这里兜底幂等）。
@@ -336,7 +336,7 @@ impl<'ctx> CodegenBackend<'ctx> {
 
     /// 对指针值发字符串 retain（ARC 关 / 非指针值 → 不动作）。
     pub(super) fn arc_retain_str(&mut self, v: BasicValueEnum<'ctx>) {
-        if self.弧 && v.is_pointer_value() {
+        if self.arc_val && v.is_pointer_value() {
             let f = self.arc_str_retain_helper();
             let _ = self
                 .builder
@@ -346,7 +346,7 @@ impl<'ctx> CodegenBackend<'ctx> {
 
     /// 对指针值发字符串 release（ARC 关 / 非指针值 → 不动作）。
     pub(super) fn arc_release_str(&mut self, v: BasicValueEnum<'ctx>) {
-        if self.弧 && v.is_pointer_value() {
+        if self.arc_val && v.is_pointer_value() {
             let f = self.arc_str_free_helper();
             let _ = self
                 .builder
@@ -356,8 +356,8 @@ impl<'ctx> CodegenBackend<'ctx> {
 
     /// 值 v（由表达式 值node 生成，目标槽类型 字符串）即将存入槽位：
     /// BORROWED → retain（+1 归槽）；OWNED → 直接转移，不动作。
-    pub(super) fn arc_store_str_slot(&mut self, v: BasicValueEnum<'ctx>, 值node: &AstNode) {
-        if self.弧 && !self.expr_owns_str(值node) {
+    pub(super) fn arc_store_str_slot(&mut self, v: BasicValueEnum<'ctx>, val_node: &AstNode) {
+        if self.arc_val && !self.expr_owns_str(val_node) {
             self.arc_retain_str(v);
         }
     }
@@ -368,7 +368,7 @@ impl<'ctx> CodegenBackend<'ctx> {
         &mut self,
         slot: PointerValue<'ctx>,
     ) -> Result<(), String> {
-        if !self.弧 {
+        if !self.arc_val {
             return Ok(());
         }
         let ptrt = self.ctx.ptr_type(inkwell::AddressSpace::default());
@@ -388,7 +388,7 @@ impl<'ctx> CodegenBackend<'ctx> {
         t: QiType,
         node: &AstNode,
     ) {
-        if self.弧 && t == QiType::字符串 && self.expr_owns_str(node) {
+        if self.arc_val && t == QiType::String && self.expr_owns_str(node) {
             self.arc_release_str(v);
         }
     }
@@ -399,24 +399,24 @@ impl<'ctx> CodegenBackend<'ctx> {
     /// 函数值（闭包 fat obj）→ qi_closure_retain（跨 magic 互认；全不符静默/警告
     /// 后泄漏）。其余类型不动作。
     pub(super) fn arc_retain_any(&mut self, v: BasicValueEnum<'ctx>, t: QiType) {
-        if !self.弧 || !v.is_pointer_value() {
+        if !self.arc_val || !v.is_pointer_value() {
             return;
         }
         match t {
-            QiType::字符串 => self.arc_retain_str(v),
-            QiType::结构体(_) | QiType::数组(_) | QiType::装箱枚举(_) => {
+            QiType::String => self.arc_retain_str(v),
+            QiType::Struct(_) | QiType::Array(_) | QiType::BoxedEnum(_) => {
                 let f = self.arc_runtime_fn("qi_obj_retain");
                 let _ = self
                     .builder
                     .build_call(f, &[v.into_pointer_value().into()], "");
             }
-            QiType::字典(_) => {
+            QiType::Dict(_) => {
                 let f = self.arc_runtime_fn("qi_dict_retain");
                 let _ = self
                     .builder
                     .build_call(f, &[v.into_pointer_value().into()], "");
             }
-            QiType::函数值(_) => {
+            QiType::FnValue(_) => {
                 let f = self.arc_runtime_fn("qi_closure_retain");
                 let _ = self
                     .builder
@@ -431,36 +431,36 @@ impl<'ctx> CodegenBackend<'ctx> {
     /// 数组(e) → qi.release.arr.{v|p|s<i>}；函数值 → qi_closure_release
     /// （归零时调 env dtor 级联释放捕获，再 free 本体）。其余类型不动作。
     pub(super) fn arc_release_any(&mut self, v: BasicValueEnum<'ctx>, t: QiType) {
-        if !self.弧 || !v.is_pointer_value() {
+        if !self.arc_val || !v.is_pointer_value() {
             return;
         }
         match t {
-            QiType::字符串 => self.arc_release_str(v),
-            QiType::结构体(idx) => {
+            QiType::String => self.arc_release_str(v),
+            QiType::Struct(idx) => {
                 let f = self.arc_runtime_fn(&struct_release_name(idx));
                 let _ = self
                     .builder
                     .build_call(f, &[v.into_pointer_value().into()], "");
             }
-            QiType::数组(e) => {
+            QiType::Array(e) => {
                 let f = self.arc_runtime_fn(&array_release_name(e));
                 let _ = self
                     .builder
                     .build_call(f, &[v.into_pointer_value().into()], "");
             }
-            QiType::字典(_) => {
+            QiType::Dict(_) => {
                 let f = self.arc_runtime_fn("qi_dict_release");
                 let _ = self
                     .builder
                     .build_call(f, &[v.into_pointer_value().into()], "");
             }
-            QiType::装箱枚举(idx) => {
+            QiType::BoxedEnum(idx) => {
                 let f = self.arc_runtime_fn(&super::enum_gen::enum_release_name(idx));
                 let _ = self
                     .builder
                     .build_call(f, &[v.into_pointer_value().into()], "");
             }
-            QiType::函数值(_) => {
+            QiType::FnValue(_) => {
                 let f = self.arc_runtime_fn("qi_closure_release");
                 let _ = self
                     .builder
@@ -475,10 +475,10 @@ impl<'ctx> CodegenBackend<'ctx> {
     pub(super) fn arc_store_rc_slot(
         &mut self,
         v: BasicValueEnum<'ctx>,
-        值node: &AstNode,
+        val_node: &AstNode,
         t: QiType,
     ) {
-        if self.弧 && is_rc_type(t) && !self.expr_owns_rc(值node, t) {
+        if self.arc_val && is_rc_type(t) && !self.expr_owns_rc(val_node, t) {
             self.arc_retain_any(v, t);
         }
     }
@@ -490,7 +490,7 @@ impl<'ctx> CodegenBackend<'ctx> {
         slot: PointerValue<'ctx>,
         t: QiType,
     ) -> Result<(), String> {
-        if !self.弧 || !is_rc_type(t) {
+        if !self.arc_val || !is_rc_type(t) {
             return Ok(());
         }
         let ptrt = self.ctx.ptr_type(inkwell::AddressSpace::default());
@@ -510,7 +510,7 @@ impl<'ctx> CodegenBackend<'ctx> {
         t: QiType,
         node: &AstNode,
     ) {
-        if self.弧 && is_rc_type(t) && self.expr_owns_rc(node, t) {
+        if self.arc_val && is_rc_type(t) && self.expr_owns_rc(node, t) {
             self.arc_release_any(v, t);
         }
     }
@@ -524,7 +524,7 @@ impl<'ctx> CodegenBackend<'ctx> {
         name: &str,
     ) -> Result<PointerValue<'ctx>, String> {
         let ptrt = self.ctx.ptr_type(inkwell::AddressSpace::default());
-        let 当前 = self.builder.get_insert_block();
+        let curr = self.builder.get_insert_block();
         let entry = func
             .get_first_basic_block()
             .ok_or_else(|| "函数缺 entry 块".to_string())?;
@@ -539,7 +539,7 @@ impl<'ctx> CodegenBackend<'ctx> {
         self.builder
             .build_store(p, ptrt.const_null())
             .map_err(|e| e.to_string())?;
-        if let Some(bb) = 当前 {
+        if let Some(bb) = curr {
             self.builder.position_at_end(bb);
         }
         Ok(p)
@@ -550,15 +550,15 @@ impl<'ctx> CodegenBackend<'ctx> {
     /// 序言已对 RC 参数 retain 一次，净额平衡（参数对调用方仍是借用）。
     /// 所有 RC 槽都保证 entry 块 alloca + null/立即初始化，release(null) 安全。
     pub(super) fn arc_release_locals(&mut self) -> Result<(), String> {
-        if !self.弧 {
+        if !self.arc_val {
             return Ok(());
         }
         // 弱捕获局部（unowned）不 release —— 填槽/落地时都未 retain。
         // 弧隐藏引用计数槽：内层块遮蔽变量出块后被移出 变量表，但槽仍是 entry 块
         // alloca + null 初始化 —— 出口一并释放（未执行到声明时读 null，安全）。
-        let 槽们 = self.rc_local_slots();
+        let slots = self.rc_local_slots();
         let ptrt = self.ctx.ptr_type(inkwell::AddressSpace::default());
-        for (p, t) in 槽们 {
+        for (p, t) in slots {
             let v = self
                 .builder
                 .build_load(ptrt, p, "arc.exit")
@@ -576,20 +576,20 @@ impl<'ctx> CodegenBackend<'ctx> {
     /// 种子走，同一个文件连编两次 release 序列就不同，产物不可复现。这里按名字
     /// 排序；隐藏槽本来就是 Vec，按登记顺序。各槽独立 release，顺序不影响语义。
     pub(super) fn rc_local_slots(&self) -> Vec<(PointerValue<'ctx>, QiType)> {
-        let mut 具名: Vec<(&String, PointerValue<'ctx>, QiType)> = self
-            .变量表
+        let mut named: Vec<(&String, PointerValue<'ctx>, QiType)> = self
+            .var_table
             .iter()
-            .filter(|(名, (_, t))| is_rc_type(*t) && !self.弱局部.contains(*名))
-            .map(|(名, (p, t))| (名, *p, *t))
+            .filter(|(nm, (_, t))| is_rc_type(*t) && !self.weak_locals.contains(*nm))
+            .map(|(nm, (p, t))| (nm, *p, *t))
             .collect();
-        具名.sort_by(|a, b| a.0.cmp(b.0));
-        具名
+        named.sort_by(|a, b| a.0.cmp(b.0));
+        named
             .into_iter()
             .map(|(_, p, t)| (p, t))
             .chain(
-                self.弧隐藏引用计数槽
+                self.arc_hidden_rc_slots
                     .iter()
-                    .filter(|(名, _, t)| is_rc_type(*t) && !self.弱局部.contains(名))
+                    .filter(|(nm, _, t)| is_rc_type(*t) && !self.weak_locals.contains(nm))
                     .map(|(_, p, t)| (*p, *t)),
             )
             .collect()
@@ -601,73 +601,70 @@ impl<'ctx> CodegenBackend<'ctx> {
     /// 铁律：说 true 必须结构上 100% 确定；一切拿不准 → false（BORROWED，宁泄漏）。
     /// 分发逻辑逐条镜像 生成表达式 / 生成函数调用 的解析顺序。
     pub(super) fn expr_owns_str(&self, node: &AstNode) -> bool {
-        if !self.弧 {
+        if !self.arc_val {
             return false;
         }
         match node {
             // 拼接产物：qi_runtime_string_concat 刚 alloc 的新串
-            AstNode::字符串连接表达式(_) => true,
-            AstNode::二元操作表达式(b) => {
-                b.operator == BinaryOperator::加
-                    && (infer_expr_type(&b.left, &self.符号) == QiType::字符串
-                        || infer_expr_type(&b.right, &self.符号) == QiType::字符串)
+            AstNode::StringConcatExpr(_) => true,
+            AstNode::BinaryExpr(b) => {
+                b.operator == BinaryOperator::Add
+                    && (infer_expr_type(&b.left, &self.symbol) == QiType::String
+                        || infer_expr_type(&b.right, &self.symbol) == QiType::String)
             }
 
             // 格式字符串：含插值 → qi_string_format_parts 的新串（OWNED，见 format_string.rs）；
             // 纯文本 → 字面量（immortal，BORROWED）
-            AstNode::格式字符串表达式(fs) => fs
+            AstNode::FormatStringExpr(fs) => fs
                 .parts
                 .iter()
-                .any(|p| matches!(p, crate::parser::ast::FormatStringPart::表达式 { .. })),
+                .any(|p| matches!(p, crate::parser::ast::FormatStringPart::Expr { .. })),
 
             // 填充模板：内建分发排在用户函数之前（见 生成函数调用），有洞 → 与格式字符串
             // 同走 qi_string_format_parts，结果是新串（OWNED）；无洞 → 字面量（BORROWED）。
             // 以前落到 调用拥有字符串 → false，`打印行(填充模板(…))` 每次漏一条串。
-            AstNode::函数调用表达式(call)
-                if call.callee == "填充模板" && call.arguments.len() > 1 =>
-            {
+            AstNode::CallExpr(call) if call.callee == "填充模板" && call.arguments.len() > 1 => {
                 true
             }
-            AstNode::函数调用表达式(call) => self.call_owns_str(&call.callee),
-            AstNode::间接调用表达式(_) => true,
-            AstNode::尝试传播表达式(_) | AstNode::空合并表达式(_) => true,
+            AstNode::CallExpr(call) => self.call_owns_str(&call.callee),
+            AstNode::IndirectCallExpr(_) => true,
+            AstNode::TryPropagateExpr(_) | AstNode::NullCoalesceExpr(_) => true,
 
-            AstNode::方法调用表达式(mc) => {
+            AstNode::MethodCallExpr(mc) => {
                 // 0) 未来:: 静态方法 → 返回 future 指针，非字符串
-                if matches!(mc.object.as_ref(), AstNode::标识符表达式(id) if id.name == "未来")
-                {
+                if matches!(mc.object.as_ref(), AstNode::IdentExpr(id) if id.name == "未来") {
                     return false;
                 }
                 // `甲.弹出()`：槽里那份引用随值移交（槽已清空）→ OWNED
-                if let Some(元素) = infer_expr_type(&mc.object, &self.符号).array_elem() {
+                if let Some(elem) = infer_expr_type(&mc.object, &self.symbol).array_elem() {
                     if mc.method_name == "弹出" {
-                        return 元素.scalar() == QiType::字符串;
+                        return elem.scalar() == QiType::String;
                     }
                 }
                 // `d.获取(k, 默认)`：返回 OWNED(+1) 字符串
-                if let Some((_, ve)) = infer_expr_type(&mc.object, &self.符号).dict_key_val() {
+                if let Some((_, ve)) = infer_expr_type(&mc.object, &self.symbol).dict_key_val() {
                     if mc.method_name == "获取" {
-                        return ve.scalar() == QiType::字符串;
+                        return ve.scalar() == QiType::String;
                     }
                 }
                 // 1) 结构体方法（返回约定 +1）；函数值字段以方法语法调用（fat call）同约定
-                let recv = infer_expr_type(&mc.object, &self.符号);
+                let recv = infer_expr_type(&mc.object, &self.symbol);
                 if let Some(idx) = recv.struct_index() {
                     if let Some(sig) =
-                        self.符号
+                        self.symbol
                             .lookup_method(idx, &mc.method_name, mc.arguments.len())
                     {
-                        return sig.返回 == QiType::字符串;
+                        return sig.ret == QiType::String;
                     }
-                    if let Some((_, QiType::函数值(fi))) = self
-                        .符号
+                    if let Some((_, QiType::FnValue(fi))) = self
+                        .symbol
                         .struct_info(idx)
                         .and_then(|s| s.lookup_field(&mc.method_name))
                     {
                         return self
-                            .符号
+                            .symbol
                             .fn_value_sig(fi)
-                            .map(|s| s.返回 == QiType::字符串)
+                            .map(|s| s.ret == QiType::String)
                             .unwrap_or(false);
                     }
                     return false;
@@ -680,25 +677,25 @@ impl<'ctx> CodegenBackend<'ctx> {
                     return false;
                 }
                 // 2) 标准库分发（镜像 尝试标准库调用：接收者是非变量的裸标识符）
-                if let AstNode::标识符表达式(id) = mc.object.as_ref() {
-                    if !self.变量表.contains_key(&id.name) {
+                if let AstNode::IdentExpr(id) = mc.object.as_ref() {
+                    if !self.var_table.contains_key(&id.name) {
                         let m = mc.method_name.trim_start_matches(':');
                         let module_name = self
-                            .导入别名
+                            .import_alias
                             .get(&id.name)
                             .cloned()
                             .unwrap_or_else(|| id.name.clone());
-                        let mf = self.注册表.get_function(&module_name, m).or_else(|| {
-                            self.注册表
+                        let mf = self.registry_map.get_function(&module_name, m).or_else(|| {
+                            self.registry_map
                                 .get_function(&format!("标准库.{}", module_name), m)
                         });
                         if let Some(mf) = mf {
-                            return registry_type_to_qi(&mf.return_type) == QiType::字符串
+                            return registry_type_to_qi(&mf.return_type) == QiType::String
                                 && !BORROWED_STR_FFIS.contains(&mf.runtime_name.as_str());
                         }
                         // 3) 用户模块限定调用 别名.函数(...)（镜像分发条件）
-                        if !self.全局变量表.contains_key(&id.name)
-                            && self.符号.lookup_fn_ret(&mc.method_name).is_some()
+                        if !self.global_vars.contains_key(&id.name)
+                            && self.symbol.lookup_fn_ret(&mc.method_name).is_some()
                         {
                             return self.call_owns_str(&mc.method_name);
                         }
@@ -709,17 +706,17 @@ impl<'ctx> CodegenBackend<'ctx> {
 
             // 临时基的字段访问（`新名片(i).姓名`）：生成字段访问 会 retain 字段
             // 再释放基本体 → 这份字段串是 OWNED（判定与插桩条件同源，见 字段基是临时）
-            AstNode::字段访问表达式(fa) => self.field_base_is_temp(&fa.object),
+            AstNode::FieldAccessExpr(fa) => self.field_base_is_temp(&fa.object),
 
             // 等待：Round E3 起 qi_future_await_ptr 是 take/新分配语义 → OWNED
             // （Pointer payload +1 移交；String payload 每次 rc_cstr 新分配）。
             // 数值 future 的 await 结果非指针，插桩点先验类型，不受影响。
-            AstNode::等待表达式(_) => true,
+            AstNode::AwaitExpr(_) => true,
             // 通道接收：发送即转移 —— 发端 retain/转移的那 +1 随值移交接收方
-            AstNode::通道接收表达式(_) => true,
+            AstNode::ChannelRecvExpr(_) => true,
             // 匹配表达式：各分支 RC 返回值统一在分支内 retain/转移，PHI 结果恒 OWNED(+1)
-            AstNode::匹配表达式(_) => true,
-            AstNode::元组字面量表达式(_) | AstNode::数组切片表达式(_) => true,
+            AstNode::MatchExpr(_) => true,
+            AstNode::TupleLiteralExpr(_) | AstNode::SliceExpr(_) => true,
             // 其余（字面量 / 标识符 / 字段 / 数组元素 / 赋值值 …）→ BORROWED
             _ => false,
         }
@@ -730,31 +727,31 @@ impl<'ctx> CodegenBackend<'ctx> {
     fn call_owns_str(&self, callee: &str) -> bool {
         // 外部 C 函数：char* 返回在调用点拷贝成 Qi 拥有的堆串（rc=1）→ OWNED。
         // 其余外部返回（整数/浮点/布尔/指针）非字符串，与此判定无关。
-        if self.符号.外部函数.contains(callee) {
+        if self.symbol.extern_fn.contains(callee) {
             return self
-                .符号
-                .函数
+                .symbol
+                .func
                 .get(callee)
-                .map(|s| s.返回 == QiType::字符串)
+                .map(|s| s.ret == QiType::String)
                 .unwrap_or(false);
         }
         // 1) 间接调用：callee 是函数值局部/全局 → 合成闭包 / trampoline 均遵守
         //    返回约定 +1
-        if let Some((_, t)) = self.变量表.get(callee) {
+        if let Some((_, t)) = self.var_table.get(callee) {
             if let Some(idx) = t.fn_value_index() {
                 return self
-                    .符号
+                    .symbol
                     .fn_value_sig(idx)
-                    .map(|s| s.返回 == QiType::字符串)
+                    .map(|s| s.ret == QiType::String)
                     .unwrap_or(false);
             }
             // 是变量但不是函数值：生成函数调用 会继续按名字分发，镜像继续。
-        } else if let Some((_, t)) = self.全局变量表.get(callee) {
+        } else if let Some((_, t)) = self.global_vars.get(callee) {
             if let Some(idx) = t.fn_value_index() {
                 return self
-                    .符号
+                    .symbol
                     .fn_value_sig(idx)
-                    .map(|s| s.返回 == QiType::字符串)
+                    .map(|s| s.ret == QiType::String)
                     .unwrap_or(false);
             }
         }
@@ -775,7 +772,7 @@ impl<'ctx> CodegenBackend<'ctx> {
         }
         // 2.5) 泛型函数模板：实例是普通用户函数，遵守返回约定 +1（插桩点先验
         //      实际类型是 字符串 才动作，非字符串实例不受影响）
-        if self.符号.generic_fn_templates.contains_key(callee) {
+        if self.symbol.generic_fn_templates.contains_key(callee) {
             return true;
         }
         // 3) 内建类型转换：int/float→string 是 rc=1 新串；其余非字符串
@@ -796,12 +793,12 @@ impl<'ctx> CodegenBackend<'ctx> {
         // 4) 同步/定时器内建都返回整数句柄，非字符串 —— 若命中同名用户函数下面
         //    误判也无妨：插桩点都先验实际类型是 字符串 才动作。
         // 5) 用户函数（返回约定 +1）—— 只看返回类型，重载各版本返回类型一致，取任一即可
-        if let Some(s) = self.符号.resolve_fn(callee) {
-            return s.返回 == QiType::字符串;
+        if let Some(s) = self.symbol.resolve_fn(callee) {
+            return s.ret == QiType::String;
         }
         // 6) 无模块限定标准库（镜像 尝试无限定标准库）
         if let Some(mf) = self.lookup_any_module_fn(callee.trim_start_matches(':')) {
-            return registry_type_to_qi(&mf.return_type) == QiType::字符串
+            return registry_type_to_qi(&mf.return_type) == QiType::String
                 && !BORROWED_STR_FFIS.contains(&mf.runtime_name.as_str());
         }
         false
@@ -814,12 +811,12 @@ impl<'ctx> CodegenBackend<'ctx> {
     #[allow(non_snake_case)]
     pub(super) fn expr_owns_rc(&self, node: &AstNode, t: QiType) -> bool {
         match t {
-            QiType::字符串 => self.expr_owns_str(node),
-            QiType::结构体(_)
-            | QiType::数组(_)
-            | QiType::字典(_)
-            | QiType::函数值(_)
-            | QiType::装箱枚举(_) => self.expr_owns_obj(node),
+            QiType::String => self.expr_owns_str(node),
+            QiType::Struct(_)
+            | QiType::Array(_)
+            | QiType::Dict(_)
+            | QiType::FnValue(_)
+            | QiType::BoxedEnum(_) => self.expr_owns_obj(node),
             _ => false,
         }
     }
@@ -835,22 +832,21 @@ impl<'ctx> CodegenBackend<'ctx> {
     /// 生成字段访问 的插桩条件**逐字一致**：只改判定不改 codegen = 双放，
     /// 只改 codegen 不改判定 = 那份 retain 没人放（漏）。
     pub(super) fn field_base_is_temp(&self, object: &AstNode) -> bool {
-        if !self.弧 {
+        if !self.arc_val {
             return false;
         }
-        let bt = infer_expr_type(object, &self.符号);
-        matches!(bt, QiType::结构体(_)) && self.expr_owns_rc(object, bt)
+        let bt = infer_expr_type(object, &self.symbol);
+        matches!(bt, QiType::Struct(_)) && self.expr_owns_rc(object, bt)
     }
 
     /// 该表达式是否为「装箱枚举构造」（`形状.圆(x)` 方法式 / `形状.点` 字段式）。
     /// 装箱枚举构造 = qi_obj_alloc rc=1 新对象 → OWNED。
-    pub(super) fn enum_construct_is_boxed(&self, object: &AstNode, 变体: &str) -> bool {
-        if let AstNode::标识符表达式(id) = object {
-            if !self.变量表.contains_key(&id.name) && !self.全局变量表.contains_key(&id.name)
-            {
-                if let Some(idx) = self.符号.enum_index(&id.name) {
-                    if let Some(info) = self.符号.enum_info(idx) {
-                        return info.装箱 && info.lookup_variant(变体).is_some();
+    pub(super) fn enum_construct_is_boxed(&self, object: &AstNode, variant: &str) -> bool {
+        if let AstNode::IdentExpr(id) = object {
+            if !self.var_table.contains_key(&id.name) && !self.global_vars.contains_key(&id.name) {
+                if let Some(idx) = self.symbol.enum_index(&id.name) {
+                    if let Some(info) = self.symbol.enum_info(idx) {
+                        return info.boxed && info.lookup_variant(variant).is_some();
                     }
                 }
             }
@@ -867,7 +863,7 @@ impl<'ctx> CodegenBackend<'ctx> {
     ///   - `等待`（Round E3 take 语义：future 持有的 +1 移交）
     ///   - runtime FFI 永远不按 +1 交出对象 → false
     fn expr_owns_obj(&self, node: &AstNode) -> bool {
-        if !self.弧 {
+        if !self.arc_val {
             return false;
         }
         // 内建构造子（有/无/成/败）→ qi_obj_alloc rc=1 新装箱枚举 → OWNED
@@ -879,53 +875,53 @@ impl<'ctx> CodegenBackend<'ctx> {
             return true;
         }
         match node {
-            AstNode::结构体实例化表达式(_) => true,
-            AstNode::数组字面量表达式(_) => true,
+            AstNode::StructInitExpr(_) => true,
+            AstNode::ArrayLiteralExpr(_) => true,
             // `数组<T>(n)` / `数组<T>()`：qi_obj_alloc rc=1 新本体 → OWNED
-            AstNode::数组创建表达式(_) => true,
+            AstNode::ArrayNewExpr(_) => true,
             // `新建 字典<K, V> { ... }`：qi_dict_new rc=1 新本体 → OWNED
-            AstNode::字典创建表达式(_) => true,
+            AstNode::DictNewExpr(_) => true,
             // 闭包字面量：qi_closure_create rc=1 交出
-            AstNode::闭包表达式(_) => true,
+            AstNode::ClosureExpr(_) => true,
             // `等待 fut`：take 语义，future 内那份 +1 移交（见 表达式拥有字符串 同款注释）
-            AstNode::等待表达式(_) => true,
+            AstNode::AwaitExpr(_) => true,
             // 通道接收：发送即转移，+1 随值移交接收方
-            AstNode::通道接收表达式(_) => true,
+            AstNode::ChannelRecvExpr(_) => true,
             // 匹配表达式：各分支 RC 返回值统一为 OWNED(+1)
-            AstNode::匹配表达式(_) => true,
-            AstNode::元组字面量表达式(_) | AstNode::数组切片表达式(_) => true,
+            AstNode::MatchExpr(_) => true,
+            AstNode::TupleLiteralExpr(_) | AstNode::SliceExpr(_) => true,
             // 顶层函数名当值：镜像 生成表达式 的标识符分发 —— 变量/全局优先
             // （load → BORROWED），都不是且确是已登记函数 → 每次新建 fat obj（OWNED）
-            AstNode::标识符表达式(id) => {
-                !self.变量表.contains_key(&id.name)
-                    && !self.全局变量表.contains_key(&id.name)
-                    && self.符号.fn_as_value(&id.name).is_some()
+            AstNode::IdentExpr(id) => {
+                !self.var_table.contains_key(&id.name)
+                    && !self.global_vars.contains_key(&id.name)
+                    && self.symbol.fn_as_value(&id.name).is_some()
             }
 
-            AstNode::函数调用表达式(call) => self.call_owns_obj(&call.callee),
-            AstNode::间接调用表达式(_) => true,
-            AstNode::尝试传播表达式(_) | AstNode::空合并表达式(_) => true,
+            AstNode::CallExpr(call) => self.call_owns_obj(&call.callee),
+            AstNode::IndirectCallExpr(_) => true,
+            AstNode::TryPropagateExpr(_) | AstNode::NullCoalesceExpr(_) => true,
 
             // 装箱枚举字段式构造 `形状.点`（无载荷变体仍是装箱指针）→ OWNED；
             // 临时基的字段访问（`新盒(i).内层`）同理 —— 字段已 retain、基已放
-            AstNode::字段访问表达式(fa) => {
+            AstNode::FieldAccessExpr(fa) => {
                 self.enum_construct_is_boxed(&fa.object, &fa.field)
                     || self.field_base_is_temp(&fa.object)
             }
 
-            AstNode::方法调用表达式(mc) => {
+            AstNode::MethodCallExpr(mc) => {
                 // 装箱枚举方法式构造 `形状.圆(x)` → OWNED
                 if self.enum_construct_is_boxed(&mc.object, &mc.method_name) {
                     return true;
                 }
                 // `甲.弹出()`：槽里那份引用随值移交（槽已清空）→ OWNED
-                if let Some(元素) = infer_expr_type(&mc.object, &self.符号).array_elem() {
+                if let Some(elem) = infer_expr_type(&mc.object, &self.symbol).array_elem() {
                     if mc.method_name == "弹出" {
-                        return is_obj_type(元素.scalar());
+                        return is_obj_type(elem.scalar());
                     }
                 }
                 // `d.键()` / `d.值()` 返回新分配 OWNED 数组；`d.获取(k, 默认)` 返回 OWNED 值
-                if let Some((_, ve)) = infer_expr_type(&mc.object, &self.符号).dict_key_val() {
+                if let Some((_, ve)) = infer_expr_type(&mc.object, &self.symbol).dict_key_val() {
                     return match mc.method_name.as_str() {
                         "键" | "值" => true,
                         "获取" => is_obj_type(ve.scalar()),
@@ -933,28 +929,27 @@ impl<'ctx> CodegenBackend<'ctx> {
                     };
                 }
                 // 未来:: 静态方法 → future 指针，非对象
-                if matches!(mc.object.as_ref(), AstNode::标识符表达式(id) if id.name == "未来")
-                {
+                if matches!(mc.object.as_ref(), AstNode::IdentExpr(id) if id.name == "未来") {
                     return false;
                 }
                 // 结构体方法（返回约定 +1）；函数值字段以方法语法调用（fat call）同约定
-                let recv = infer_expr_type(&mc.object, &self.符号);
+                let recv = infer_expr_type(&mc.object, &self.symbol);
                 if let Some(idx) = recv.struct_index() {
                     if let Some(sig) =
-                        self.符号
+                        self.symbol
                             .lookup_method(idx, &mc.method_name, mc.arguments.len())
                     {
-                        return is_obj_type(sig.返回);
+                        return is_obj_type(sig.ret);
                     }
-                    if let Some((_, QiType::函数值(fi))) = self
-                        .符号
+                    if let Some((_, QiType::FnValue(fi))) = self
+                        .symbol
                         .struct_info(idx)
                         .and_then(|s| s.lookup_field(&mc.method_name))
                     {
                         return self
-                            .符号
+                            .symbol
                             .fn_value_sig(fi)
-                            .map(|s| is_obj_type(s.返回))
+                            .map(|s| is_obj_type(s.ret))
                             .unwrap_or(false);
                     }
                     return false;
@@ -964,24 +959,27 @@ impl<'ctx> CodegenBackend<'ctx> {
                 // qi_obj_alloc rc=1 新数组交出 → OWNED。
                 // 用户模块限定调用 别名.函数(...)（镜像 生成表达式 的分发顺序：
                 // 注册表两种 key 形式都命中不了才轮到用户函数）
-                if let AstNode::标识符表达式(id) = mc.object.as_ref() {
-                    if !self.变量表.contains_key(&id.name)
-                        && !self.全局变量表.contains_key(&id.name)
+                if let AstNode::IdentExpr(id) = mc.object.as_ref() {
+                    if !self.var_table.contains_key(&id.name)
+                        && !self.global_vars.contains_key(&id.name)
                     {
                         let m = mc.method_name.trim_start_matches(':');
                         let module_name = self
-                            .导入别名
+                            .import_alias
                             .get(&id.name)
                             .cloned()
                             .unwrap_or_else(|| id.name.clone());
-                        let mf = self.注册表.get_function(&module_name, m).or_else(|| {
-                            self.注册表
+                        let mf = self.registry_map.get_function(&module_name, m).or_else(|| {
+                            self.registry_map
                                 .get_function(&format!("标准库.{}", module_name), m)
                         });
                         if let Some(mf) = mf {
-                            return matches!(registry_type_to_qi(&mf.return_type), QiType::数组(_));
+                            return matches!(
+                                registry_type_to_qi(&mf.return_type),
+                                QiType::Array(_)
+                            );
                         }
-                        if self.符号.lookup_fn_ret(&mc.method_name).is_some() {
+                        if self.symbol.lookup_fn_ret(&mc.method_name).is_some() {
                             return self.call_owns_obj(&mc.method_name);
                         }
                     }
@@ -997,29 +995,29 @@ impl<'ctx> CodegenBackend<'ctx> {
     /// 按名字的调用是否返回 OWNED 对象（结构体/数组）。镜像 调用拥有字符串。
     fn call_owns_obj(&self, callee: &str) -> bool {
         // 外部 C 函数：小结构体按值返回在调用点 store 进新 qi_obj 堆结构体（rc=1）→ OWNED。
-        if self.符号.外部函数.contains(callee) {
+        if self.symbol.extern_fn.contains(callee) {
             return self
-                .符号
-                .函数
+                .symbol
+                .func
                 .get(callee)
-                .map(|s| is_obj_type(s.返回))
+                .map(|s| is_obj_type(s.ret))
                 .unwrap_or(false);
         }
         // 1) 间接调用：函数值变量 → fat call 遵守返回约定 +1
-        if let Some((_, t)) = self.变量表.get(callee) {
+        if let Some((_, t)) = self.var_table.get(callee) {
             if let Some(idx) = t.fn_value_index() {
                 return self
-                    .符号
+                    .symbol
                     .fn_value_sig(idx)
-                    .map(|s| is_obj_type(s.返回))
+                    .map(|s| is_obj_type(s.ret))
                     .unwrap_or(false);
             }
-        } else if let Some((_, t)) = self.全局变量表.get(callee) {
+        } else if let Some((_, t)) = self.global_vars.get(callee) {
             if let Some(idx) = t.fn_value_index() {
                 return self
-                    .符号
+                    .symbol
                     .fn_value_sig(idx)
-                    .map(|s| is_obj_type(s.返回))
+                    .map(|s| is_obj_type(s.ret))
                     .unwrap_or(false);
             }
         }
@@ -1035,17 +1033,17 @@ impl<'ctx> CodegenBackend<'ctx> {
         }
         // 2.5) 泛型函数模板：实例是普通用户函数，遵守返回约定 +1（插桩点先验
         //      实际类型是 RC 才动作）
-        if self.符号.generic_fn_templates.contains_key(callee) {
+        if self.symbol.generic_fn_templates.contains_key(callee) {
             return true;
         }
         // 3) 用户函数（返回约定 +1）—— 只看返回类型，重载各版本返回类型一致，取任一即可
-        if let Some(s) = self.符号.resolve_fn(callee) {
-            return is_obj_type(s.返回);
+        if let Some(s) = self.symbol.resolve_fn(callee) {
+            return is_obj_type(s.ret);
         }
         // 4) 标准库 FFI：一般不交对象所有权；例外：返回 浮点数组 的 FFI
         //    （向量.*）按约定 rc=1 新数组交出 → OWNED（镜像 调用拥有字符串 6）
         if let Some(mf) = self.lookup_any_module_fn(callee.trim_start_matches(':')) {
-            return matches!(registry_type_to_qi(&mf.return_type), QiType::数组(_));
+            return matches!(registry_type_to_qi(&mf.return_type), QiType::Array(_));
         }
         false
     }
@@ -1057,7 +1055,7 @@ impl<'ctx> CodegenBackend<'ctx> {
     /// 在 建结构体llvm类型 之后、任何函数体生成之前调用一次；
     /// 末尾再跑一次（幂等）为迟到的泛型结构体实例补定义。
     pub(super) fn arc_emit_release_fns(&mut self) -> Result<(), String> {
-        if !self.弧 {
+        if !self.arc_val {
             return Ok(());
         }
         // 合成函数无 DISubprogram：进来前先摘掉可能残留的调试位置。
@@ -1069,7 +1067,7 @@ impl<'ctx> CodegenBackend<'ctx> {
         let sig = voidt.fn_type(&[ptrt.into()], false);
 
         // 先声明全部（结构体 n 个 + 数组 2+n 个），定义体内可互相引用
-        let n = self.符号.结构体.len();
+        let n = self.symbol.struct_def.len();
         for i in 0..n {
             let name = struct_release_name(i as u32);
             if self.module.get_function(&name).is_none() {
@@ -1083,7 +1081,7 @@ impl<'ctx> CodegenBackend<'ctx> {
         }
         // E2：每个结构体类型一个类型化数组释放函数 qi.release.arr.s<i>
         for i in 0..n {
-            let name = array_release_name(ElemType::结构体(i as u32));
+            let name = array_release_name(ElemType::Struct(i as u32));
             if self.module.get_function(&name).is_none() {
                 self.module.add_function(&name, sig, None);
             }
@@ -1092,11 +1090,11 @@ impl<'ctx> CodegenBackend<'ctx> {
         for i in 0..n {
             self.arc_define_struct_release(i as u32)?;
         }
-        self.arc_define_array_release(ArrayElemRelease::无)?; //   标量元素：只释放本体
-        self.arc_define_array_release(ArrayElemRelease::动态)?; // 指针元素：逐槽 qi_rc_release_any
+        self.arc_define_array_release(ArrayElemRelease::None)?; //   标量元素：只释放本体
+        self.arc_define_array_release(ArrayElemRelease::Dynamic)?; // 指针元素：逐槽 qi_rc_release_any
         for i in 0..n {
             // 结构体元素：逐槽 qi.release.s<i> 类型化级联
-            self.arc_define_array_release(ArrayElemRelease::结构体(i as u32))?;
+            self.arc_define_array_release(ArrayElemRelease::Struct(i as u32))?;
         }
         Ok(())
     }
@@ -1159,11 +1157,11 @@ impl<'ctx> CodegenBackend<'ctx> {
 
         // free：释放 RC 字段 → 释放本体
         self.builder.position_at_end(free_bb);
-        let st = self.结构体llvm[idx as usize];
-        let 字段类型 = self.符号.结构体[idx as usize].字段类型.clone();
-        let 字段弱 = self.符号.结构体[idx as usize].字段弱.clone();
-        for (fi, ft) in 字段类型.iter().enumerate() {
-            if !is_rc_type(*ft) || 字段弱.get(fi).copied().unwrap_or(false) {
+        let st = self.struct_llvm[idx as usize];
+        let field_types = self.symbol.struct_def[idx as usize].field_types.clone();
+        let field_weak = self.symbol.struct_def[idx as usize].field_weak.clone();
+        for (fi, ft) in field_types.iter().enumerate() {
+            if !is_rc_type(*ft) || field_weak.get(fi).copied().unwrap_or(false) {
                 continue;
             }
             let fptr = self
@@ -1197,11 +1195,11 @@ impl<'ctx> CodegenBackend<'ctx> {
     ///   指针元素时按长度头逐槽释放（动态 → qi_rc_release_any：串→完整、
     ///   对象→浅、闭包→完整、其它→静默；结构体元素 → qi.release.s<i> 级联）；
     ///   qi_obj_free(p)。
-    fn arc_define_array_release(&mut self, 模式: ArrayElemRelease) -> Result<(), String> {
-        let name = match 模式 {
-            ArrayElemRelease::无 => "qi.release.arr.v".to_string(),
-            ArrayElemRelease::动态 => "qi.release.arr.p".to_string(),
-            ArrayElemRelease::结构体(i) => array_release_name(ElemType::结构体(i)),
+    fn arc_define_array_release(&mut self, mode: ArrayElemRelease) -> Result<(), String> {
+        let name = match mode {
+            ArrayElemRelease::None => "qi.release.arr.v".to_string(),
+            ArrayElemRelease::Dynamic => "qi.release.arr.p".to_string(),
+            ArrayElemRelease::Struct(i) => array_release_name(ElemType::Struct(i)),
         };
         let func = self
             .module
@@ -1255,7 +1253,7 @@ impl<'ctx> CodegenBackend<'ctx> {
             .map_err(|e| e.to_string())?;
 
         self.builder.position_at_end(free_bb);
-        if !matches!(模式, ArrayElemRelease::无) {
+        if !matches!(mode, ArrayElemRelease::None) {
             // len = p[0]; for i in 0..len { 元素release(p[i+1]) }
             let head = self.slot_ptr(p, i64t.into(), 0)?;
             let len = self
@@ -1301,12 +1299,12 @@ impl<'ctx> CodegenBackend<'ctx> {
                 .builder
                 .build_load(ptrt, slot, "ev")
                 .map_err(|e| e.to_string())?;
-            let 元素release = match 模式 {
-                ArrayElemRelease::结构体(si) => self.arc_runtime_fn(&struct_release_name(si)),
+            let elem_release = match mode {
+                ArrayElemRelease::Struct(si) => self.arc_runtime_fn(&struct_release_name(si)),
                 _ => self.arc_runtime_fn("qi_rc_release_any"),
             };
             self.builder
-                .build_call(元素release, &[ev.into_pointer_value().into()], "")
+                .build_call(elem_release, &[ev.into_pointer_value().into()], "")
                 .map_err(|e| e.to_string())?;
             let inext = self
                 .builder
@@ -1350,10 +1348,10 @@ pub(super) fn struct_release_name(idx: u32) -> String {
 pub(super) fn array_release_name(e: ElemType) -> String {
     match e {
         // 嵌套数组 / 字典 / 函数值元素走动态释放（qi_rc_release_any 认得数组、字典与闭包对象）
-        ElemType::指针 | ElemType::Nested(_) | ElemType::Dict(_) | ElemType::函数值(_) => {
+        ElemType::Pointer | ElemType::Nested(_) | ElemType::Dict(_) | ElemType::FnValue(_) => {
             "qi.release.arr.p".to_string()
         }
-        ElemType::结构体(i) => format!("qi.release.arr.s{}", i),
+        ElemType::Struct(i) => format!("qi.release.arr.s{}", i),
         _ => "qi.release.arr.v".to_string(),
     }
 }
@@ -1362,11 +1360,11 @@ pub(super) fn array_release_name(e: ElemType) -> String {
 #[derive(Clone, Copy)]
 enum ArrayElemRelease {
     /// 标量元素：不逐槽，只回收本体。
-    无,
+    None,
     /// 指针元素（类型不明）：逐槽 qi_rc_release_any 动态派发。
-    动态,
+    Dynamic,
     /// 结构体元素（类型已知）：逐槽 qi.release.s<idx> 类型化级联。
-    结构体(u32),
+    Struct(u32),
 }
 
 /// 返回类型是否对象（结构体/数组/闭包/装箱枚举）—— 返回约定 +1 的判定用。
@@ -1374,10 +1372,10 @@ enum ArrayElemRelease {
 fn is_obj_type(t: QiType) -> bool {
     matches!(
         t,
-        QiType::结构体(_)
-            | QiType::数组(_)
-            | QiType::字典(_)
-            | QiType::函数值(_)
-            | QiType::装箱枚举(_)
+        QiType::Struct(_)
+            | QiType::Array(_)
+            | QiType::Dict(_)
+            | QiType::FnValue(_)
+            | QiType::BoxedEnum(_)
     )
 }

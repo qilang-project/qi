@@ -19,16 +19,16 @@ impl<'ctx> CodegenBackend<'ctx> {
     ) -> Result<(BasicValueEnum<'ctx>, QiType), String> {
         // 先求值首元素，以实际降级结果定元素类型（兼容闭包字面量 `[闭包(...){...}]`、
         // 泛型调用等 `推断表达式类型` 尚未登记签名的表达式）。
-        let mut 首值: Option<(BasicValueEnum<'ctx>, QiType)> = None;
-        let 元素 = if let Some(first) = arr.elements.first() {
+        let mut first_val_ir: Option<(BasicValueEnum<'ctx>, QiType)> = None;
+        let elem = if let Some(first) = arr.elements.first() {
             let (v0, vt0) = self
                 .emit_expr(first)?
                 .ok_or_else(|| "数组元素无值".to_string())?;
             let e = ElemType::from_scalar(vt0);
-            首值 = Some((v0, vt0));
+            first_val_ir = Some((v0, vt0));
             e
         } else {
-            ElemType::整数
+            ElemType::Int
         };
 
         let n = arr.elements.len() as u64;
@@ -36,15 +36,15 @@ impl<'ctx> CodegenBackend<'ctx> {
         // (n+1) 槽：0 号存长度，其余存元素，每槽 8 字节
         let size = i64t.const_int((n + 1) * 8, false);
         // QI_ARC=1：数组本体走 RC 对象分配器（见 结构体.rs 同款注释）
-        let alloc名 = if self.arc_enabled() {
+        let alloc_name = if self.arc_enabled() {
             "qi_obj_alloc"
         } else {
             "qi_runtime_alloc"
         };
         let alloc = self
             .module
-            .get_function(alloc名)
-            .ok_or_else(|| format!("运行时函数未声明: {}", alloc名))?;
+            .get_function(alloc_name)
+            .ok_or_else(|| format!("运行时函数未声明: {}", alloc_name))?;
         let base = self
             .builder
             .build_call(alloc, &[size.into()], "arrmem")
@@ -62,30 +62,30 @@ impl<'ctx> CodegenBackend<'ctx> {
             .map_err(|e| e.to_string())?;
         self.tag_array_len_tbaa(st);
 
-        let 元素llvm = self.elem_llvm_type(元素);
+        let elem_llvm = self.elem_llvm_type(elem);
         for (i, e) in arr.elements.iter().enumerate() {
             let (mut v, vt) = if i == 0 {
-                首值.take().unwrap()
+                first_val_ir.take().unwrap()
             } else {
                 self.emit_expr(e)?
                     .ok_or_else(|| "数组元素无值".to_string())?
             };
             // 隐式协调：整数→浮点提升、布尔(i1)→整数(i64) 加宽（[1, x>0] 混填）
-            v = self.coerce_to_type(v, vt, 元素.scalar())?;
+            v = self.coerce_to_type(v, vt, elem.scalar())?;
             // ARC：RC 值（字符串/结构体/数组/闭包）存进元素槽 —— BORROWED retain /
             // OWNED 转移。本体归零时 qi.release.arr.p 逐槽动态释放。
             if self.arc_enabled() && v.is_pointer_value() {
                 self.arc_store_rc_slot(v, e, vt);
             }
             // 元素偏移 +1（跳过长度头）
-            let slot = self.slot_ptr(base, 元素llvm, (i as u64) + 1)?;
+            let slot = self.slot_ptr(base, elem_llvm, (i as u64) + 1)?;
             let est = self
                 .builder
                 .build_store(slot, v)
                 .map_err(|e| e.to_string())?;
             self.tag_array_elem_tbaa(est);
         }
-        Ok((base.into(), QiType::数组(元素)))
+        Ok((base.into(), QiType::Array(elem)))
     }
 
     /// `数组<T>(n)` → 按运行期长度分配，长度头写 n，元素槽清零。
@@ -100,11 +100,11 @@ impl<'ctx> CodegenBackend<'ctx> {
         &mut self,
         cre: &crate::parser::ast::ArrayCreateExpression,
     ) -> Result<(BasicValueEnum<'ctx>, QiType), String> {
-        let 元素 = match &cre.element_type {
-            crate::parser::ast::TypeNode::数组类型(at) => {
-                ElemType::from_scalar(self.符号.resolve_type(&at.element_type))
+        let elem = match &cre.element_type {
+            crate::parser::ast::TypeNode::ArrayType(at) => {
+                ElemType::from_scalar(self.symbol.resolve_type(&at.element_type))
             }
-            _ => ElemType::整数,
+            _ => ElemType::Int,
         };
         let i64t = self.ctx.i64_type();
         let (nv, _) = self
@@ -114,38 +114,38 @@ impl<'ctx> CodegenBackend<'ctx> {
 
         // 负数长度按 0 处理：分配 (n+1)*8 时 n 为负会算出一个巨大的 usize，
         // 直接把分配器打爆。夹一下比崩了好排查。
-        let 零 = i64t.const_zero();
-        let 是负 = self
+        let zero = i64t.const_zero();
+        let is_neg = self
             .builder
-            .build_int_compare(inkwell::IntPredicate::SLT, n, 零, "neglen")
+            .build_int_compare(inkwell::IntPredicate::SLT, n, zero, "neglen")
             .map_err(|e| e.to_string())?;
         let n = self
             .builder
-            .build_select(是负, 零, n, "len0")
+            .build_select(is_neg, zero, n, "len0")
             .map_err(|e| e.to_string())?
             .into_int_value();
 
-        let 槽数 = self
+        let slot_count = self
             .builder
             .build_int_add(n, i64t.const_int(1, false), "slots")
             .map_err(|e| e.to_string())?;
-        let 字节数 = self
+        let byte_count = self
             .builder
-            .build_int_mul(槽数, i64t.const_int(8, false), "bytes")
+            .build_int_mul(slot_count, i64t.const_int(8, false), "bytes")
             .map_err(|e| e.to_string())?;
 
-        let alloc名 = if self.arc_enabled() {
+        let alloc_name = if self.arc_enabled() {
             "qi_obj_alloc"
         } else {
             "qi_runtime_alloc"
         };
         let alloc = self
             .module
-            .get_function(alloc名)
-            .ok_or_else(|| format!("运行时函数未声明: {}", alloc名))?;
+            .get_function(alloc_name)
+            .ok_or_else(|| format!("运行时函数未声明: {}", alloc_name))?;
         let base = self
             .builder
-            .build_call(alloc, &[字节数.into()], "arrmem")
+            .build_call(alloc, &[byte_count.into()], "arrmem")
             .map_err(|e| e.to_string())?
             .try_as_basic_value()
             .basic()
@@ -162,17 +162,17 @@ impl<'ctx> CodegenBackend<'ctx> {
         // 元素区清零：ARC 开启时 qi_obj_alloc 已经走 alloc_zeroed（OS 零页延迟映射），
         // 再 memset 会把大数组白清零两遍并迫使全部物理页提前缺页。仅非 ARC 路径补清零。
         if !self.arc_enabled() {
-            let 元素字节 = self
+            let elem_bytes = self
                 .builder
                 .build_int_mul(n, i64t.const_int(8, false), "elembytes")
                 .map_err(|e| e.to_string())?;
-            let 首元素 = self.slot_ptr(base, i64t.into(), 1)?;
+            let first_elem = self.slot_ptr(base, i64t.into(), 1)?;
             self.builder
-                .build_memset(首元素, 8, self.ctx.i8_type().const_zero(), 元素字节)
+                .build_memset(first_elem, 8, self.ctx.i8_type().const_zero(), elem_bytes)
                 .map_err(|e| e.to_string())?;
         }
 
-        Ok((base.into(), QiType::数组(元素)))
+        Ok((base.into(), QiType::Array(elem)))
     }
 
     /// `arr[idx]` → 越界检查 + GEP(idx+1) + load，返回元素值。
@@ -188,7 +188,7 @@ impl<'ctx> CodegenBackend<'ctx> {
             return self.emit_dict_get(av.into_pointer_value(), ke, ve, &acc.index);
         }
         reject_non_indexable(at)?;
-        let 元素 = at.array_elem().unwrap_or(ElemType::整数);
+        let elem = at.array_elem().unwrap_or(ElemType::Int);
         let base = as_array_pointer(av)?;
         let (iv, _) = self
             .emit_expr(&acc.index)?
@@ -197,20 +197,20 @@ impl<'ctx> CodegenBackend<'ctx> {
 
         // 元素偏移 = idx + 1（跳过长度头）
         let one = self.ctx.i64_type().const_int(1, false);
-        let 偏移 = self
+        let offset = self
             .builder
             .build_int_add(index, one, "idx1")
             .map_err(|e| e.to_string())?;
-        let 元素llvm = self.elem_llvm_type(元素);
-        let slot = self.slot_ptr_dyn(base, 元素llvm, 偏移)?;
+        let elem_llvm = self.elem_llvm_type(elem);
+        let slot = self.slot_ptr_dyn(base, elem_llvm, offset)?;
         let v = self
             .builder
-            .build_load(元素llvm, slot, "arrget")
+            .build_load(elem_llvm, slot, "arrget")
             .map_err(|e| e.to_string())?;
         if let Some(inst) = v.as_instruction_value() {
             self.tag_array_elem_tbaa(inst);
         }
-        Ok((v, 元素.scalar()))
+        Ok((v, elem.scalar()))
     }
 
     /// Emit array slicing `arr[start..end]` / `arr[..end]` / `arr[start..]` / `arr[..]` / `arr[start 到 end]`.
@@ -230,7 +230,7 @@ impl<'ctx> CodegenBackend<'ctx> {
         let Some(elem) = at.array_elem() else {
             return Err(format!(
                 "切片语法 `[起..止]` 仅支持数组，实际类型为 {}",
-                self.符号.type_name(at)
+                self.symbol.type_name(at)
             ));
         };
         let src_base = as_array_pointer(av)?;
@@ -442,7 +442,7 @@ impl<'ctx> CodegenBackend<'ctx> {
             return self.emit_dict_set(av.into_pointer_value(), ke, ve, &acc.index, value);
         }
         reject_non_indexable(at)?;
-        let 元素 = at.array_elem().unwrap_or(ElemType::整数);
+        let elem = at.array_elem().unwrap_or(ElemType::Int);
         let base = as_array_pointer(av)?;
         let (iv, _) = self
             .emit_expr(&acc.index)?
@@ -451,31 +451,31 @@ impl<'ctx> CodegenBackend<'ctx> {
 
         // 元素偏移 = idx + 1（跳过长度头，与读取一致）
         let one = self.ctx.i64_type().const_int(1, false);
-        let 偏移 = self
+        let offset = self
             .builder
             .build_int_add(index, one, "idx1")
             .map_err(|e| e.to_string())?;
-        let 元素llvm = self.elem_llvm_type(元素);
-        let slot = self.slot_ptr_dyn(base, 元素llvm, 偏移)?;
+        let elem_llvm = self.elem_llvm_type(elem);
+        let slot = self.slot_ptr_dyn(base, elem_llvm, offset)?;
 
         let (mut v, vt) = self
             .emit_expr(value)?
             .ok_or_else(|| "下标赋值右值无值".to_string())?;
-        let 元素qi = 元素.scalar();
+        let elem_qi = elem.scalar();
         // 隐式协调：整数→浮点提升、布尔(i1)→整数(i64) 加宽
-        v = self.coerce_to_type(v, vt, 元素qi)?;
+        v = self.coerce_to_type(v, vt, elem_qi)?;
         // ARC：RC 元素槽覆写 —— 先 retain 新值（BORROWED 时；自赋值安全的
         // 关键顺序），再释放槽内旧值，最后 store。
         if self.arc_enabled() && v.is_pointer_value() {
-            self.arc_store_rc_slot(v, value, 元素qi);
-            self.arc_release_old_rc_slot(slot, 元素qi)?;
+            self.arc_store_rc_slot(v, value, elem_qi);
+            self.arc_release_old_rc_slot(slot, elem_qi)?;
         }
         let st = self
             .builder
             .build_store(slot, v)
             .map_err(|e| e.to_string())?;
         self.tag_array_elem_tbaa(st);
-        Ok((v, 元素qi))
+        Ok((v, elem_qi))
     }
 
     /// `arr.长度` → 读长度头（i64）。
@@ -492,20 +492,20 @@ impl<'ctx> CodegenBackend<'ctx> {
         if let Some(inst) = v.as_instruction_value() {
             self.tag_array_len_tbaa(inst);
         }
-        Ok((v, QiType::整数))
+        Ok((v, QiType::Int))
     }
 
     /// 元素的 LLVM 类型。
     pub(super) fn elem_llvm_type(&self, e: ElemType) -> inkwell::types::BasicTypeEnum<'ctx> {
         match e {
-            ElemType::浮点数 => self.ctx.f64_type().into(),
-            ElemType::布尔 => self.ctx.bool_type().into(),
-            ElemType::指针
-            | ElemType::结构体(_)
+            ElemType::Float => self.ctx.f64_type().into(),
+            ElemType::Bool => self.ctx.bool_type().into(),
+            ElemType::Pointer
+            | ElemType::Struct(_)
             | ElemType::Nested(_)
             | ElemType::Dict(_)
-            | ElemType::函数值(_) => self.ctx.ptr_type(inkwell::AddressSpace::default()).into(),
-            ElemType::整数 => self.ctx.i64_type().into(),
+            | ElemType::FnValue(_) => self.ctx.ptr_type(inkwell::AddressSpace::default()).into(),
+            ElemType::Int => self.ctx.i64_type().into(),
         }
     }
 
@@ -551,10 +551,10 @@ impl<'ctx> CodegenBackend<'ctx> {
 /// 读出 4294967297 这类垃圾（还会越过字符串末尾）。
 fn reject_non_indexable(t: QiType) -> Result<(), String> {
     let kind = match t {
-        QiType::字符串 => "字符串",
-        QiType::浮点数 => "浮点数",
-        QiType::布尔 => "布尔",
-        QiType::结构体(_) => "结构体",
+        QiType::String => "字符串",
+        QiType::Float => "浮点数",
+        QiType::Bool => "布尔",
+        QiType::Struct(_) => "结构体",
         _ => return Ok(()),
     };
     let hint = if kind == "字符串" {

@@ -18,28 +18,28 @@ use crate::parser::ast::{
 };
 
 fn id(name: &str) -> AstNode {
-    AstNode::标识符表达式(IdentifierExpression {
+    AstNode::IdentExpr(IdentifierExpression {
         name: name.to_string(),
         span: Default::default(),
     })
 }
 
 fn str_lit(s: &str) -> AstNode {
-    AstNode::字面量表达式(LiteralExpression {
-        value: LiteralValue::字符串(s.to_string()),
+    AstNode::LiteralExpr(LiteralExpression {
+        value: LiteralValue::String(s.to_string()),
         span: Default::default(),
     })
 }
 
 fn int_lit(n: i64) -> AstNode {
-    AstNode::字面量表达式(LiteralExpression {
-        value: LiteralValue::整数(n),
+    AstNode::LiteralExpr(LiteralExpression {
+        value: LiteralValue::Int(n),
         span: Default::default(),
     })
 }
 
 fn mcall(obj: AstNode, method: &str, args: Vec<AstNode>) -> AstNode {
-    AstNode::方法调用表达式(MethodCallExpression {
+    AstNode::MethodCallExpr(MethodCallExpression {
         object: Box::new(obj),
         method_name: method.to_string(),
         arguments: args,
@@ -48,7 +48,7 @@ fn mcall(obj: AstNode, method: &str, args: Vec<AstNode>) -> AstNode {
 }
 
 fn fcall(callee: &str, args: Vec<AstNode>) -> AstNode {
-    AstNode::函数调用表达式(FunctionCallExpression {
+    AstNode::CallExpr(FunctionCallExpression {
         module_qualifier: None,
         callee: callee.to_string(),
         type_arguments: vec![],
@@ -58,14 +58,14 @@ fn fcall(callee: &str, args: Vec<AstNode>) -> AstNode {
 }
 
 fn stmt(expr: AstNode) -> AstNode {
-    AstNode::表达式语句(ExpressionStatement {
+    AstNode::ExprStmt(ExpressionStatement {
         expression: Box::new(expr),
         span: Default::default(),
     })
 }
 
 fn field_acc(obj: AstNode, field: &str) -> AstNode {
-    AstNode::字段访问表达式(FieldAccessExpression {
+    AstNode::FieldAccessExpr(FieldAccessExpression {
         object: Box::new(obj),
         field: field.to_string(),
         span: Default::default(),
@@ -73,7 +73,7 @@ fn field_acc(obj: AstNode, field: &str) -> AstNode {
 }
 
 fn binop(left: AstNode, op: BinaryOperator, right: AstNode) -> AstNode {
-    AstNode::二元操作表达式(BinaryExpression {
+    AstNode::BinaryExpr(BinaryExpression {
         left: Box::new(left),
         operator: op,
         right: Box::new(right),
@@ -82,7 +82,7 @@ fn binop(left: AstNode, op: BinaryOperator, right: AstNode) -> AstNode {
 }
 
 fn var_decl(name: &str, ty: TypeNode, init: AstNode, is_mutable: bool) -> AstNode {
-    AstNode::变量声明(VariableDeclaration {
+    AstNode::VarDecl(VariableDeclaration {
         name: name.to_string(),
         type_annotation: Some(ty),
         initializer: Some(Box::new(init)),
@@ -103,7 +103,7 @@ fn param(name: &str, ty: TypeNode) -> Parameter {
 }
 
 fn assign_stmt(name: &str, value: AstNode) -> AstNode {
-    stmt(AstNode::赋值表达式(AssignmentExpression {
+    stmt(AstNode::AssignExpr(AssignmentExpression {
         target: Box::new(id(name)),
         value: Box::new(value),
         span: Default::default(),
@@ -114,19 +114,19 @@ impl<'ctx> CodegenBackend<'ctx> {
     /// 元素类型 → TypeNode（用于合成数组编解码函数签名）。
     fn elem_to_type_node(&self, e: ElemType) -> Result<(String, TypeNode), String> {
         match e {
-            ElemType::整数 => Ok(("i".to_string(), TypeNode::基础类型(BasicType::整数))),
-            ElemType::浮点数 => Ok(("f".to_string(), TypeNode::基础类型(BasicType::浮点数))),
-            ElemType::布尔 => Ok(("b".to_string(), TypeNode::基础类型(BasicType::布尔))),
-            ElemType::指针 => Ok(("s".to_string(), TypeNode::基础类型(BasicType::字符串))),
-            ElemType::结构体(idx) => {
-                let 名字 = self
-                    .符号
-                    .结构体
+            ElemType::Int => Ok(("i".to_string(), TypeNode::BasicType(BasicType::Int))),
+            ElemType::Float => Ok(("f".to_string(), TypeNode::BasicType(BasicType::Float))),
+            ElemType::Bool => Ok(("b".to_string(), TypeNode::BasicType(BasicType::Bool))),
+            ElemType::Pointer => Ok(("s".to_string(), TypeNode::BasicType(BasicType::String))),
+            ElemType::Struct(idx) => {
+                let name = self
+                    .symbol
+                    .struct_def
                     .get(idx as usize)
                     .ok_or_else(|| "JSON编解码：结构体未登记".to_string())?
-                    .名字
+                    .name
                     .clone();
-                Ok((format!("st{}", idx), TypeNode::自定义类型(名字)))
+                Ok((format!("st{}", idx), TypeNode::CustomType(name)))
             }
             _ => Err(format!("JSON编解码：暂不支持数组元素类型 {:?}", e)),
         }
@@ -134,139 +134,143 @@ impl<'ctx> CodegenBackend<'ctx> {
 
     /// 合成 `__JSON构对象$s<idx>(__v: T): 整数`（返回新 JSON 对象句柄，调用方负责 `JSON.删除`）。
     fn register_json_build_obj(&mut self, idx: u32) -> Result<String, String> {
-        let 函数名 = format!("__JSON构对象$s{}", idx);
-        if self.已合成询问.contains(&函数名) {
-            return Ok(函数名);
+        let fn_name = format!("__JSON构对象$s{}", idx);
+        if self.synthesized_asks.contains(&fn_name) {
+            return Ok(fn_name);
         }
-        let 信息 = self
-            .符号
-            .结构体
+        let info = self
+            .symbol
+            .struct_def
             .get(idx as usize)
             .ok_or_else(|| "JSON编码：结构体未登记".to_string())?
             .clone();
-        self.已合成询问.insert(函数名.clone());
+        self.synthesized_asks.insert(fn_name.clone());
 
         let res = (|| -> Result<(), String> {
             let mut body: Vec<AstNode> = Vec::new();
             body.push(var_decl(
                 "__j",
-                TypeNode::基础类型(BasicType::整数),
+                TypeNode::BasicType(BasicType::Int),
                 mcall(id("JSON"), "创建对象", vec![]),
                 false,
             ));
 
-            for (fi, (名, ty)) in 信息.字段名.iter().zip(信息.字段类型.iter()).enumerate()
+            for (fi, (nm, ty)) in info
+                .field_name
+                .iter()
+                .zip(info.field_types.iter())
+                .enumerate()
             {
-                let fval = field_acc(id("__v"), 名);
+                let fval = field_acc(id("__v"), nm);
                 match *ty {
-                    QiType::整数 => {
+                    QiType::Int => {
                         body.push(stmt(mcall(
                             id("JSON"),
                             "设置整数",
-                            vec![id("__j"), str_lit(名), fval],
+                            vec![id("__j"), str_lit(nm), fval],
                         )));
                     }
-                    QiType::浮点数 => {
+                    QiType::Float => {
                         body.push(stmt(mcall(
                             id("JSON"),
                             "设置浮点数",
-                            vec![id("__j"), str_lit(名), fval],
+                            vec![id("__j"), str_lit(nm), fval],
                         )));
                     }
-                    QiType::字符串 => {
+                    QiType::String => {
                         body.push(stmt(mcall(
                             id("JSON"),
                             "设置字符串",
-                            vec![id("__j"), str_lit(名), fval],
+                            vec![id("__j"), str_lit(nm), fval],
                         )));
                     }
-                    QiType::布尔 => {
+                    QiType::Bool => {
                         body.push(stmt(mcall(
                             id("JSON"),
                             "设置布尔",
-                            vec![id("__j"), str_lit(名), fval],
+                            vec![id("__j"), str_lit(nm), fval],
                         )));
                     }
-                    QiType::结构体(子idx) => {
-                        let 子函数 = self.register_json_build_obj(子idx)?;
-                        let 临时 = format!("__sub_{}", fi);
+                    QiType::Struct(child_idx) => {
+                        let sub_fn = self.register_json_build_obj(child_idx)?;
+                        let tmp = format!("__sub_{}", fi);
                         body.push(var_decl(
-                            &临时,
-                            TypeNode::基础类型(BasicType::整数),
-                            fcall(&子函数, vec![fval]),
+                            &tmp,
+                            TypeNode::BasicType(BasicType::Int),
+                            fcall(&sub_fn, vec![fval]),
                             false,
                         ));
                         body.push(stmt(mcall(
                             id("JSON"),
                             "设置对象",
-                            vec![id("__j"), str_lit(名), id(&临时)],
+                            vec![id("__j"), str_lit(nm), id(&tmp)],
                         )));
-                        body.push(stmt(mcall(id("JSON"), "删除", vec![id(&临时)])));
+                        body.push(stmt(mcall(id("JSON"), "删除", vec![id(&tmp)])));
                     }
-                    QiType::数组(元素) => {
-                        let 数组函数 = self.register_json_build_arr(元素)?;
-                        let 临时 = format!("__arr_{}", fi);
+                    QiType::Array(elem) => {
+                        let arr_fn = self.register_json_build_arr(elem)?;
+                        let tmp = format!("__arr_{}", fi);
                         body.push(var_decl(
-                            &临时,
-                            TypeNode::基础类型(BasicType::整数),
-                            fcall(&数组函数, vec![fval]),
+                            &tmp,
+                            TypeNode::BasicType(BasicType::Int),
+                            fcall(&arr_fn, vec![fval]),
                             false,
                         ));
                         body.push(stmt(mcall(
                             id("JSON"),
                             "设置数组",
-                            vec![id("__j"), str_lit(名), id(&临时)],
+                            vec![id("__j"), str_lit(nm), id(&tmp)],
                         )));
-                        body.push(stmt(mcall(id("JSON"), "删除", vec![id(&临时)])));
+                        body.push(stmt(mcall(id("JSON"), "删除", vec![id(&tmp)])));
                     }
-                    QiType::枚举(eidx) => {
+                    QiType::Enum(eidx) => {
                         let ei = self
-                            .符号
-                            .枚举
+                            .symbol
+                            .enum_def
                             .get(eidx as usize)
-                            .ok_or_else(|| format!("JSON编码：字段「{}」枚举未登记", 名))?
+                            .ok_or_else(|| format!("JSON编码：字段「{}」枚举未登记", nm))?
                             .clone();
                         let mut arms: Vec<MatchArm> = Vec::new();
-                        for v in &ei.变体 {
+                        for v in &ei.variant {
                             arms.push(MatchArm {
-                                pattern: MatchPattern::变量绑定(v.名字.clone()),
+                                pattern: MatchPattern::Binding(v.name.clone()),
                                 guard: None,
                                 body: vec![stmt(mcall(
                                     id("JSON"),
                                     "设置字符串",
-                                    vec![id("__j"), str_lit(名), str_lit(&v.名字)],
+                                    vec![id("__j"), str_lit(nm), str_lit(&v.name)],
                                 ))],
                                 span: Default::default(),
                             });
                         }
-                        body.push(AstNode::匹配表达式(MatchExpression {
+                        body.push(AstNode::MatchExpr(MatchExpression {
                             value: Box::new(fval),
                             arms,
                             span: Default::default(),
                         }));
                     }
-                    QiType::装箱枚举(eidx) => {
-                        if let Some(内) = self.option_inner_type(eidx) {
-                            let setter = match 内 {
-                                QiType::字符串 => "设置字符串",
-                                QiType::整数 => "设置整数",
-                                QiType::浮点数 => "设置浮点数",
-                                QiType::布尔 => "设置布尔",
+                    QiType::BoxedEnum(eidx) => {
+                        if let Some(inner) = self.option_inner_type(eidx) {
+                            let setter = match inner {
+                                QiType::String => "设置字符串",
+                                QiType::Int => "设置整数",
+                                QiType::Float => "设置浮点数",
+                                QiType::Bool => "设置布尔",
                                 _ => {
                                     return Err(format!(
                                     "JSON编码：选项字段「{}」内类型仅支持 字符串/整数/浮点数/布尔",
-                                    名
+                                    nm
                                 ))
                                 }
                             };
-                            body.push(AstNode::匹配表达式(MatchExpression {
+                            body.push(AstNode::MatchExpr(MatchExpression {
                                 value: Box::new(fval),
                                 arms: vec![
                                     MatchArm {
-                                        pattern: MatchPattern::枚举变体模式 {
+                                        pattern: MatchPattern::EnumVariantPattern {
                                             enum_name: None,
                                             variant_name: "有".to_string(),
-                                            bindings: vec![MatchPattern::变量绑定(
+                                            bindings: vec![MatchPattern::Binding(
                                                 "__ov".to_string(),
                                             )],
                                         },
@@ -274,12 +278,12 @@ impl<'ctx> CodegenBackend<'ctx> {
                                         body: vec![stmt(mcall(
                                             id("JSON"),
                                             setter,
-                                            vec![id("__j"), str_lit(名), id("__ov")],
+                                            vec![id("__j"), str_lit(nm), id("__ov")],
                                         ))],
                                         span: Default::default(),
                                     },
                                     MatchArm {
-                                        pattern: MatchPattern::通配符,
+                                        pattern: MatchPattern::Wildcard,
                                         guard: None,
                                         body: vec![],
                                         span: Default::default(),
@@ -290,106 +294,106 @@ impl<'ctx> CodegenBackend<'ctx> {
                         } else {
                             return Err(format!(
                                 "JSON编码：字段「{}」暂不支持非 选项<T> 的带载荷枚举",
-                                名
+                                nm
                             ));
                         }
                     }
                     _ => {
                         return Err(format!(
                             "JSON编码：结构体「{}」字段「{}」类型 {:?} 暂不支持",
-                            信息.名字, 名, ty
+                            info.name, nm, ty
                         ));
                     }
                 }
             }
 
-            body.push(AstNode::返回语句(ReturnStatement {
+            body.push(AstNode::ReturnStmt(ReturnStatement {
                 value: Some(Box::new(id("__j"))),
                 span: Default::default(),
             }));
 
             let f = FunctionDeclaration {
-                name: 函数名.clone(),
+                name: fn_name.clone(),
                 type_params: vec![],
-                parameters: vec![param("__v", TypeNode::自定义类型(信息.名字.clone()))],
-                return_type: Some(TypeNode::基础类型(BasicType::整数)),
+                parameters: vec![param("__v", TypeNode::CustomType(info.name.clone()))],
+                return_type: Some(TypeNode::BasicType(BasicType::Int)),
                 body,
-                visibility: Visibility::私有,
+                visibility: Visibility::Private,
                 is_inline: false,
                 is_async: false,
                 annotations: vec![],
                 span: Default::default(),
             };
-            let 归属包 = 信息.包.clone().or_else(|| self.当前包.clone());
-            let 旧包 = self.当前包.clone();
-            let 旧符号包 = self.符号.当前包.clone();
-            self.当前包 = 归属包.clone();
-            self.符号.当前包 = 归属包.clone();
+            let owner_pkg = info.pkg.clone().or_else(|| self.current_pkg.clone());
+            let old_pkg = self.current_pkg.clone();
+            let old_sym_pkg = self.symbol.current_pkg.clone();
+            self.current_pkg = owner_pkg.clone();
+            self.symbol.current_pkg = owner_pkg.clone();
             let decl_res = self.declare_fn_proto(&f);
-            self.当前包 = 旧包;
-            self.符号.当前包 = 旧符号包;
+            self.current_pkg = old_pkg;
+            self.symbol.current_pkg = old_sym_pkg;
             decl_res?;
-            self.待合成询问.push((f, 归属包));
+            self.pending_asks.push((f, owner_pkg));
             Ok(())
         })();
 
         if let Err(e) = res {
-            self.已合成询问.remove(&函数名);
+            self.synthesized_asks.remove(&fn_name);
             return Err(e);
         }
-        Ok(函数名)
+        Ok(fn_name)
     }
 
     /// 合成 `__JSON构数组$<tag>(__xs: 数组<E>): 整数`（返回新 JSON 数组句柄）。
     fn register_json_build_arr(&mut self, elem: ElemType) -> Result<String, String> {
         let (tag, elem_ty) = self.elem_to_type_node(elem)?;
-        let 函数名 = format!("__JSON构数组${}", tag);
-        if self.已合成询问.contains(&函数名) {
-            return Ok(函数名);
+        let fn_name = format!("__JSON构数组${}", tag);
+        if self.synthesized_asks.contains(&fn_name) {
+            return Ok(fn_name);
         }
-        self.已合成询问.insert(函数名.clone());
+        self.synthesized_asks.insert(fn_name.clone());
 
         let res = (|| -> Result<(), String> {
             let mut loop_body: Vec<AstNode> = Vec::new();
-            let item_expr = AstNode::数组访问表达式(ArrayAccessExpression {
+            let item_expr = AstNode::IndexExpr(ArrayAccessExpression {
                 array: Box::new(id("__xs")),
                 index: Box::new(id("__i")),
                 span: Default::default(),
             });
             match elem {
-                ElemType::整数 => {
+                ElemType::Int => {
                     loop_body.push(stmt(mcall(
                         id("JSON"),
                         "数组添加整数",
                         vec![id("__a"), item_expr],
                     )));
                 }
-                ElemType::浮点数 => {
+                ElemType::Float => {
                     loop_body.push(stmt(mcall(
                         id("JSON"),
                         "数组添加浮点数",
                         vec![id("__a"), item_expr],
                     )));
                 }
-                ElemType::布尔 => {
+                ElemType::Bool => {
                     loop_body.push(stmt(mcall(
                         id("JSON"),
                         "数组添加布尔",
                         vec![id("__a"), item_expr],
                     )));
                 }
-                ElemType::指针 => {
+                ElemType::Pointer => {
                     loop_body.push(stmt(mcall(
                         id("JSON"),
                         "数组添加字符串",
                         vec![id("__a"), item_expr],
                     )));
                 }
-                ElemType::结构体(sub_idx) => {
+                ElemType::Struct(sub_idx) => {
                     let sub_fn = self.register_json_build_obj(sub_idx)?;
                     loop_body.push(var_decl(
                         "__sub",
-                        TypeNode::基础类型(BasicType::整数),
+                        TypeNode::BasicType(BasicType::Int),
                         fcall(&sub_fn, vec![item_expr]),
                         false,
                     ));
@@ -404,78 +408,78 @@ impl<'ctx> CodegenBackend<'ctx> {
             }
             loop_body.push(assign_stmt(
                 "__i",
-                binop(id("__i"), BinaryOperator::加, int_lit(1)),
+                binop(id("__i"), BinaryOperator::Add, int_lit(1)),
             ));
 
             let body = vec![
                 var_decl(
                     "__a",
-                    TypeNode::基础类型(BasicType::整数),
+                    TypeNode::BasicType(BasicType::Int),
                     mcall(id("JSON"), "创建数组", vec![]),
                     false,
                 ),
                 var_decl(
                     "__n",
-                    TypeNode::基础类型(BasicType::整数),
+                    TypeNode::BasicType(BasicType::Int),
                     field_acc(id("__xs"), "长度"),
                     false,
                 ),
-                var_decl("__i", TypeNode::基础类型(BasicType::整数), int_lit(0), true),
-                AstNode::当语句(WhileStatement {
-                    condition: Box::new(binop(id("__i"), BinaryOperator::小于, id("__n"))),
+                var_decl("__i", TypeNode::BasicType(BasicType::Int), int_lit(0), true),
+                AstNode::WhileStmt(WhileStatement {
+                    condition: Box::new(binop(id("__i"), BinaryOperator::Lt, id("__n"))),
                     body: loop_body,
                     span: Default::default(),
                 }),
-                AstNode::返回语句(ReturnStatement {
+                AstNode::ReturnStmt(ReturnStatement {
                     value: Some(Box::new(id("__a"))),
                     span: Default::default(),
                 }),
             ];
 
             let f = FunctionDeclaration {
-                name: 函数名.clone(),
+                name: fn_name.clone(),
                 type_params: vec![],
                 parameters: vec![param(
                     "__xs",
-                    TypeNode::数组类型(ArrayType {
+                    TypeNode::ArrayType(ArrayType {
                         element_type: Box::new(elem_ty),
                         size: None,
                     }),
                 )],
-                return_type: Some(TypeNode::基础类型(BasicType::整数)),
+                return_type: Some(TypeNode::BasicType(BasicType::Int)),
                 body,
-                visibility: Visibility::私有,
+                visibility: Visibility::Private,
                 is_inline: false,
                 is_async: false,
                 annotations: vec![],
                 span: Default::default(),
             };
-            let 归属包 = match elem {
-                ElemType::结构体(sub_idx) => self
-                    .符号
-                    .结构体
+            let owner_pkg = match elem {
+                ElemType::Struct(sub_idx) => self
+                    .symbol
+                    .struct_def
                     .get(sub_idx as usize)
-                    .and_then(|s| s.包.clone())
-                    .or_else(|| self.当前包.clone()),
-                _ => self.当前包.clone(),
+                    .and_then(|s| s.pkg.clone())
+                    .or_else(|| self.current_pkg.clone()),
+                _ => self.current_pkg.clone(),
             };
-            let 旧包 = self.当前包.clone();
-            let 旧符号包 = self.符号.当前包.clone();
-            self.当前包 = 归属包.clone();
-            self.符号.当前包 = 归属包.clone();
+            let old_pkg = self.current_pkg.clone();
+            let old_sym_pkg = self.symbol.current_pkg.clone();
+            self.current_pkg = owner_pkg.clone();
+            self.symbol.current_pkg = owner_pkg.clone();
             let decl_res = self.declare_fn_proto(&f);
-            self.当前包 = 旧包;
-            self.符号.当前包 = 旧符号包;
+            self.current_pkg = old_pkg;
+            self.symbol.current_pkg = old_sym_pkg;
             decl_res?;
-            self.待合成询问.push((f, 归属包));
+            self.pending_asks.push((f, owner_pkg));
             Ok(())
         })();
 
         if let Err(e) = res {
-            self.已合成询问.remove(&函数名);
+            self.synthesized_asks.remove(&fn_name);
             return Err(e);
         }
-        Ok(函数名)
+        Ok(fn_name)
     }
 
     /// `JSON编码(值) -> 字符串`：编译期按值的静态类型合成序列化辅助函数，自动释放 JSON 句柄。
@@ -486,313 +490,313 @@ impl<'ctx> CodegenBackend<'ctx> {
         if call.arguments.len() != 1 {
             return Err("JSON编码(值) 需要正好 1 个实参".to_string());
         }
-        let ty = infer_expr_type(&call.arguments[0], &self.符号);
+        let ty = infer_expr_type(&call.arguments[0], &self.symbol);
         match ty {
-            QiType::结构体(idx) => {
-                let 函数名 = format!("__JSON编码$s{}", idx);
-                let 改写 = FunctionCallExpression {
+            QiType::Struct(idx) => {
+                let fn_name = format!("__JSON编码$s{}", idx);
+                let rewritten = FunctionCallExpression {
                     module_qualifier: None,
-                    callee: 函数名.clone(),
+                    callee: fn_name.clone(),
                     type_arguments: vec![],
                     arguments: call.arguments.clone(),
                     span: call.span.clone(),
                 };
-                if self.已合成询问.contains(&函数名) {
-                    return Ok(改写);
+                if self.synthesized_asks.contains(&fn_name) {
+                    return Ok(rewritten);
                 }
-                let 构函数 = self.register_json_build_obj(idx)?;
-                let 信息 = self.符号.结构体[idx as usize].clone();
+                let ctor_fn = self.register_json_build_obj(idx)?;
+                let info = self.symbol.struct_def[idx as usize].clone();
                 let body = vec![
                     var_decl(
                         "__h",
-                        TypeNode::基础类型(BasicType::整数),
-                        fcall(&构函数, vec![id("__v")]),
+                        TypeNode::BasicType(BasicType::Int),
+                        fcall(&ctor_fn, vec![id("__v")]),
                         false,
                     ),
                     var_decl(
                         "__s",
-                        TypeNode::基础类型(BasicType::字符串),
+                        TypeNode::BasicType(BasicType::String),
                         mcall(id("JSON"), "转字符串", vec![id("__h")]),
                         false,
                     ),
                     stmt(mcall(id("JSON"), "删除", vec![id("__h")])),
-                    AstNode::返回语句(ReturnStatement {
+                    AstNode::ReturnStmt(ReturnStatement {
                         value: Some(Box::new(id("__s"))),
                         span: Default::default(),
                     }),
                 ];
                 let f = FunctionDeclaration {
-                    name: 函数名.clone(),
+                    name: fn_name.clone(),
                     type_params: vec![],
-                    parameters: vec![param("__v", TypeNode::自定义类型(信息.名字.clone()))],
-                    return_type: Some(TypeNode::基础类型(BasicType::字符串)),
+                    parameters: vec![param("__v", TypeNode::CustomType(info.name.clone()))],
+                    return_type: Some(TypeNode::BasicType(BasicType::String)),
                     body,
-                    visibility: Visibility::私有,
+                    visibility: Visibility::Private,
                     is_inline: false,
                     is_async: false,
                     annotations: vec![],
                     span: Default::default(),
                 };
-                let 归属包 = 信息.包.clone().or_else(|| self.当前包.clone());
-                let 旧包 = self.当前包.clone();
-                let 旧符号包 = self.符号.当前包.clone();
-                self.当前包 = 归属包.clone();
-                self.符号.当前包 = 归属包.clone();
+                let owner_pkg = info.pkg.clone().or_else(|| self.current_pkg.clone());
+                let old_pkg = self.current_pkg.clone();
+                let old_sym_pkg = self.symbol.current_pkg.clone();
+                self.current_pkg = owner_pkg.clone();
+                self.symbol.current_pkg = owner_pkg.clone();
                 let decl_res = self.declare_fn_proto(&f);
-                self.当前包 = 旧包;
-                self.符号.当前包 = 旧符号包;
+                self.current_pkg = old_pkg;
+                self.symbol.current_pkg = old_sym_pkg;
                 decl_res?;
-                self.待合成询问.push((f, 归属包));
-                self.已合成询问.insert(函数名);
-                Ok(改写)
+                self.pending_asks.push((f, owner_pkg));
+                self.synthesized_asks.insert(fn_name);
+                Ok(rewritten)
             }
-            QiType::数组(elem) => {
+            QiType::Array(elem) => {
                 let (tag, elem_ty) = self.elem_to_type_node(elem)?;
-                let 函数名 = format!("__JSON编码$arr_{}", tag);
-                let 改写 = FunctionCallExpression {
+                let fn_name = format!("__JSON编码$arr_{}", tag);
+                let rewritten = FunctionCallExpression {
                     module_qualifier: None,
-                    callee: 函数名.clone(),
+                    callee: fn_name.clone(),
                     type_arguments: vec![],
                     arguments: call.arguments.clone(),
                     span: call.span.clone(),
                 };
-                if self.已合成询问.contains(&函数名) {
-                    return Ok(改写);
+                if self.synthesized_asks.contains(&fn_name) {
+                    return Ok(rewritten);
                 }
-                let 构函数 = self.register_json_build_arr(elem)?;
+                let ctor_fn = self.register_json_build_arr(elem)?;
                 let body = vec![
                     var_decl(
                         "__h",
-                        TypeNode::基础类型(BasicType::整数),
-                        fcall(&构函数, vec![id("__xs")]),
+                        TypeNode::BasicType(BasicType::Int),
+                        fcall(&ctor_fn, vec![id("__xs")]),
                         false,
                     ),
                     var_decl(
                         "__s",
-                        TypeNode::基础类型(BasicType::字符串),
+                        TypeNode::BasicType(BasicType::String),
                         mcall(id("JSON"), "转字符串", vec![id("__h")]),
                         false,
                     ),
                     stmt(mcall(id("JSON"), "删除", vec![id("__h")])),
-                    AstNode::返回语句(ReturnStatement {
+                    AstNode::ReturnStmt(ReturnStatement {
                         value: Some(Box::new(id("__s"))),
                         span: Default::default(),
                     }),
                 ];
                 let f = FunctionDeclaration {
-                    name: 函数名.clone(),
+                    name: fn_name.clone(),
                     type_params: vec![],
                     parameters: vec![param(
                         "__xs",
-                        TypeNode::数组类型(ArrayType {
+                        TypeNode::ArrayType(ArrayType {
                             element_type: Box::new(elem_ty),
                             size: None,
                         }),
                     )],
-                    return_type: Some(TypeNode::基础类型(BasicType::字符串)),
+                    return_type: Some(TypeNode::BasicType(BasicType::String)),
                     body,
-                    visibility: Visibility::私有,
+                    visibility: Visibility::Private,
                     is_inline: false,
                     is_async: false,
                     annotations: vec![],
                     span: Default::default(),
                 };
-                let 归属包 = match elem {
-                    ElemType::结构体(sub_idx) => self
-                        .符号
-                        .结构体
+                let owner_pkg = match elem {
+                    ElemType::Struct(sub_idx) => self
+                        .symbol
+                        .struct_def
                         .get(sub_idx as usize)
-                        .and_then(|s| s.包.clone())
-                        .or_else(|| self.当前包.clone()),
-                    _ => self.当前包.clone(),
+                        .and_then(|s| s.pkg.clone())
+                        .or_else(|| self.current_pkg.clone()),
+                    _ => self.current_pkg.clone(),
                 };
-                let 旧包 = self.当前包.clone();
-                let 旧符号包 = self.符号.当前包.clone();
-                self.当前包 = 归属包.clone();
-                self.符号.当前包 = 归属包.clone();
+                let old_pkg = self.current_pkg.clone();
+                let old_sym_pkg = self.symbol.current_pkg.clone();
+                self.current_pkg = owner_pkg.clone();
+                self.symbol.current_pkg = owner_pkg.clone();
                 let decl_res = self.declare_fn_proto(&f);
-                self.当前包 = 旧包;
-                self.符号.当前包 = 旧符号包;
+                self.current_pkg = old_pkg;
+                self.symbol.current_pkg = old_sym_pkg;
                 decl_res?;
-                self.待合成询问.push((f, 归属包));
-                self.已合成询问.insert(函数名);
-                Ok(改写)
+                self.pending_asks.push((f, owner_pkg));
+                self.synthesized_asks.insert(fn_name);
+                Ok(rewritten)
             }
-            QiType::整数 => Ok(FunctionCallExpression {
+            QiType::Int => Ok(FunctionCallExpression {
                 module_qualifier: None,
                 callee: "整数转字符串".to_string(),
                 type_arguments: vec![],
                 arguments: call.arguments.clone(),
                 span: call.span.clone(),
             }),
-            QiType::浮点数 => Ok(FunctionCallExpression {
+            QiType::Float => Ok(FunctionCallExpression {
                 module_qualifier: None,
                 callee: "浮点数转字符串".to_string(),
                 type_arguments: vec![],
                 arguments: call.arguments.clone(),
                 span: call.span.clone(),
             }),
-            QiType::布尔 => {
-                let 函数名 = "__JSON编码$布尔".to_string();
-                let 改写 = FunctionCallExpression {
+            QiType::Bool => {
+                let fn_name = "__JSON编码$布尔".to_string();
+                let rewritten = FunctionCallExpression {
                     module_qualifier: None,
-                    callee: 函数名.clone(),
+                    callee: fn_name.clone(),
                     type_arguments: vec![],
                     arguments: call.arguments.clone(),
                     span: call.span.clone(),
                 };
-                if !self.已合成询问.contains(&函数名) {
+                if !self.synthesized_asks.contains(&fn_name) {
                     let body = vec![
-                        AstNode::如果语句(IfStatement {
+                        AstNode::IfStmt(IfStatement {
                             condition: Box::new(id("__b")),
-                            then_branch: vec![AstNode::返回语句(ReturnStatement {
+                            then_branch: vec![AstNode::ReturnStmt(ReturnStatement {
                                 value: Some(Box::new(str_lit("true"))),
                                 span: Default::default(),
                             })],
                             else_branch: None,
                             span: Default::default(),
                         }),
-                        AstNode::返回语句(ReturnStatement {
+                        AstNode::ReturnStmt(ReturnStatement {
                             value: Some(Box::new(str_lit("false"))),
                             span: Default::default(),
                         }),
                     ];
                     let f = FunctionDeclaration {
-                        name: 函数名.clone(),
+                        name: fn_name.clone(),
                         type_params: vec![],
-                        parameters: vec![param("__b", TypeNode::基础类型(BasicType::布尔))],
-                        return_type: Some(TypeNode::基础类型(BasicType::字符串)),
+                        parameters: vec![param("__b", TypeNode::BasicType(BasicType::Bool))],
+                        return_type: Some(TypeNode::BasicType(BasicType::String)),
                         body,
-                        visibility: Visibility::私有,
+                        visibility: Visibility::Private,
                         is_inline: false,
                         is_async: false,
                         annotations: vec![],
                         span: Default::default(),
                     };
                     self.declare_fn_proto(&f)?;
-                    self.待合成询问.push((f, self.当前包.clone()));
-                    self.已合成询问.insert(函数名);
+                    self.pending_asks.push((f, self.current_pkg.clone()));
+                    self.synthesized_asks.insert(fn_name);
                 }
-                Ok(改写)
+                Ok(rewritten)
             }
-            QiType::字符串 => {
-                let 函数名 = "__JSON编码$字符串".to_string();
-                let 改写 = FunctionCallExpression {
+            QiType::String => {
+                let fn_name = "__JSON编码$字符串".to_string();
+                let rewritten = FunctionCallExpression {
                     module_qualifier: None,
-                    callee: 函数名.clone(),
+                    callee: fn_name.clone(),
                     type_arguments: vec![],
                     arguments: call.arguments.clone(),
                     span: call.span.clone(),
                 };
-                if !self.已合成询问.contains(&函数名) {
+                if !self.synthesized_asks.contains(&fn_name) {
                     let body = vec![
                         var_decl(
                             "__a",
-                            TypeNode::基础类型(BasicType::整数),
+                            TypeNode::BasicType(BasicType::Int),
                             mcall(id("JSON"), "创建数组", vec![]),
                             false,
                         ),
                         stmt(mcall(id("JSON"), "数组添加字符串", vec![id("__a"), id("__s")])),
                         var_decl(
                             "__raw",
-                            TypeNode::基础类型(BasicType::字符串),
+                            TypeNode::BasicType(BasicType::String),
                             mcall(id("JSON"), "转字符串", vec![id("__a")]),
                             false,
                         ),
                         stmt(mcall(id("JSON"), "删除", vec![id("__a")])),
                         var_decl(
                             "__n",
-                            TypeNode::基础类型(BasicType::整数),
+                            TypeNode::BasicType(BasicType::Int),
                             mcall(id("字符串"), "字节长度", vec![id("__raw")]),
                             false,
                         ),
-                        AstNode::返回语句(ReturnStatement {
+                        AstNode::ReturnStmt(ReturnStatement {
                             value: Some(Box::new(mcall(
                                 id("字符串"),
                                 "子串",
                                 vec![
                                     id("__raw"),
                                     int_lit(1),
-                                    binop(id("__n"), BinaryOperator::减, int_lit(2)),
+                                    binop(id("__n"), BinaryOperator::Sub, int_lit(2)),
                                 ],
                             ))),
                             span: Default::default(),
                         }),
                     ];
                     let f = FunctionDeclaration {
-                        name: 函数名.clone(),
+                        name: fn_name.clone(),
                         type_params: vec![],
-                        parameters: vec![param("__s", TypeNode::基础类型(BasicType::字符串))],
-                        return_type: Some(TypeNode::基础类型(BasicType::字符串)),
+                        parameters: vec![param("__s", TypeNode::BasicType(BasicType::String))],
+                        return_type: Some(TypeNode::BasicType(BasicType::String)),
                         body,
-                        visibility: Visibility::私有,
+                        visibility: Visibility::Private,
                         is_inline: false,
                         is_async: false,
                         annotations: vec![],
                         span: Default::default(),
                     };
                     self.declare_fn_proto(&f)?;
-                    self.待合成询问.push((f, self.当前包.clone()));
-                    self.已合成询问.insert(函数名);
+                    self.pending_asks.push((f, self.current_pkg.clone()));
+                    self.synthesized_asks.insert(fn_name);
                 }
-                Ok(改写)
+                Ok(rewritten)
             }
-            QiType::枚举(eidx) => {
+            QiType::Enum(eidx) => {
                 let ei = self
-                    .符号
-                    .枚举
+                    .symbol
+                    .enum_def
                     .get(eidx as usize)
                     .ok_or_else(|| "JSON编码：枚举未登记".to_string())?
                     .clone();
-                let 函数名 = format!("__JSON编码$e{}", eidx);
-                let 改写 = FunctionCallExpression {
+                let fn_name = format!("__JSON编码$e{}", eidx);
+                let rewritten = FunctionCallExpression {
                     module_qualifier: None,
-                    callee: 函数名.clone(),
+                    callee: fn_name.clone(),
                     type_arguments: vec![],
                     arguments: call.arguments.clone(),
                     span: call.span.clone(),
                 };
-                if !self.已合成询问.contains(&函数名) {
+                if !self.synthesized_asks.contains(&fn_name) {
                     let mut arms: Vec<MatchArm> = Vec::new();
-                    for v in &ei.变体 {
+                    for v in &ei.variant {
                         arms.push(MatchArm {
-                            pattern: MatchPattern::变量绑定(v.名字.clone()),
+                            pattern: MatchPattern::Binding(v.name.clone()),
                             guard: None,
-                            body: vec![AstNode::返回语句(ReturnStatement {
-                                value: Some(Box::new(str_lit(&format!("\"{}\"", v.名字)))),
+                            body: vec![AstNode::ReturnStmt(ReturnStatement {
+                                value: Some(Box::new(str_lit(&format!("\"{}\"", v.name)))),
                                 span: Default::default(),
                             })],
                             span: Default::default(),
                         });
                     }
                     let body = vec![
-                        AstNode::匹配表达式(MatchExpression {
+                        AstNode::MatchExpr(MatchExpression {
                             value: Box::new(id("__e")),
                             arms,
                             span: Default::default(),
                         }),
-                        AstNode::返回语句(ReturnStatement {
+                        AstNode::ReturnStmt(ReturnStatement {
                             value: Some(Box::new(str_lit("\"\""))),
                             span: Default::default(),
                         }),
                     ];
                     let f = FunctionDeclaration {
-                        name: 函数名.clone(),
+                        name: fn_name.clone(),
                         type_params: vec![],
-                        parameters: vec![param("__e", TypeNode::自定义类型(ei.名字.clone()))],
-                        return_type: Some(TypeNode::基础类型(BasicType::字符串)),
+                        parameters: vec![param("__e", TypeNode::CustomType(ei.name.clone()))],
+                        return_type: Some(TypeNode::BasicType(BasicType::String)),
                         body,
-                        visibility: Visibility::私有,
+                        visibility: Visibility::Private,
                         is_inline: false,
                         is_async: false,
                         annotations: vec![],
                         span: Default::default(),
                     };
                     self.declare_fn_proto(&f)?;
-                    self.待合成询问.push((f, self.当前包.clone()));
-                    self.已合成询问.insert(函数名);
+                    self.pending_asks.push((f, self.current_pkg.clone()));
+                    self.synthesized_asks.insert(fn_name);
                 }
-                Ok(改写)
+                Ok(rewritten)
             }
             other => Err(format!(
                 "JSON编码：暂不支持类型 {:?}（支持 结构体/数组/无载荷枚举/整数/浮点数/布尔/字符串）",
@@ -810,95 +814,93 @@ impl<'ctx> CodegenBackend<'ctx> {
         if call.arguments.len() != 1 {
             return Err("JSON解码::<T>(文本) 需要正好 1 个字符串实参".to_string());
         }
-        let target_ty = self.符号.resolve_type(&call.type_arguments[0]);
+        let target_ty = self.symbol.resolve_type(&call.type_arguments[0]);
         match target_ty {
-            QiType::结构体(idx) => {
-                let 信息 = self
-                    .符号
-                    .结构体
+            QiType::Struct(idx) => {
+                let info = self
+                    .symbol
+                    .struct_def
                     .get(idx as usize)
                     .ok_or_else(|| "JSON解码：结构体未登记".to_string())?
                     .clone();
-                let 函数名 = format!("__JSON解码$s{}", idx);
-                let 改写 = FunctionCallExpression {
+                let fn_name = format!("__JSON解码$s{}", idx);
+                let rewritten = FunctionCallExpression {
                     module_qualifier: None,
-                    callee: 函数名.clone(),
+                    callee: fn_name.clone(),
                     type_arguments: vec![],
                     arguments: call.arguments.clone(),
                     span: call.span.clone(),
                 };
-                if self.已合成询问.contains(&函数名) {
-                    return Ok(改写);
+                if self.synthesized_asks.contains(&fn_name) {
+                    return Ok(rewritten);
                 }
                 let body = vec![
                     var_decl(
                         "__j",
-                        TypeNode::基础类型(BasicType::整数),
+                        TypeNode::BasicType(BasicType::Int),
                         mcall(id("JSON"), "解码", vec![id("__文本")]),
                         false,
                     ),
                     var_decl(
                         "__出",
-                        TypeNode::自定义类型(信息.名字.clone()),
-                        AstNode::结构体实例化表达式(
-                            self.ask_build_struct(idx, id("__j"))?,
-                        ),
+                        TypeNode::CustomType(info.name.clone()),
+                        AstNode::StructInitExpr(self.ask_build_struct(idx, id("__j"))?),
                         false,
                     ),
                     stmt(mcall(id("JSON"), "删除", vec![id("__j")])),
-                    AstNode::返回语句(ReturnStatement {
+                    AstNode::ReturnStmt(ReturnStatement {
                         value: Some(Box::new(id("__出"))),
                         span: Default::default(),
                     }),
                 ];
                 let f = FunctionDeclaration {
-                    name: 函数名.clone(),
+                    name: fn_name.clone(),
                     type_params: vec![],
-                    parameters: vec![param("__文本", TypeNode::基础类型(BasicType::字符串))],
-                    return_type: Some(TypeNode::自定义类型(信息.名字.clone())),
+                    parameters: vec![param("__文本", TypeNode::BasicType(BasicType::String))],
+                    return_type: Some(TypeNode::CustomType(info.name.clone())),
                     body,
-                    visibility: Visibility::私有,
+                    visibility: Visibility::Private,
                     is_inline: false,
                     is_async: false,
                     annotations: vec![],
                     span: Default::default(),
                 };
-                let 归属包 = 信息.包.clone().or_else(|| self.当前包.clone());
-                let 旧包 = self.当前包.clone();
-                let 旧符号包 = self.符号.当前包.clone();
-                self.当前包 = 归属包.clone();
-                self.符号.当前包 = 归属包.clone();
+                let owner_pkg = info.pkg.clone().or_else(|| self.current_pkg.clone());
+                let old_pkg = self.current_pkg.clone();
+                let old_sym_pkg = self.symbol.current_pkg.clone();
+                self.current_pkg = owner_pkg.clone();
+                self.symbol.current_pkg = owner_pkg.clone();
                 let decl_res = self.declare_fn_proto(&f);
-                self.当前包 = 旧包;
-                self.符号.当前包 = 旧符号包;
+                self.current_pkg = old_pkg;
+                self.symbol.current_pkg = old_sym_pkg;
                 decl_res?;
-                self.待合成询问.push((f, 归属包));
-                self.已合成询问.insert(函数名);
-                Ok(改写)
+                self.pending_asks.push((f, owner_pkg));
+                self.synthesized_asks.insert(fn_name);
+                Ok(rewritten)
             }
-            QiType::数组(elem) => {
+            QiType::Array(elem) => {
                 let (tag, elem_ty) = self.elem_to_type_node(elem)?;
-                let 函数名 = format!("__JSON解码$arr_{}", tag);
-                let 改写 = FunctionCallExpression {
+                let fn_name = format!("__JSON解码$arr_{}", tag);
+                let rewritten = FunctionCallExpression {
                     module_qualifier: None,
-                    callee: 函数名.clone(),
+                    callee: fn_name.clone(),
                     type_arguments: vec![],
                     arguments: call.arguments.clone(),
                     span: call.span.clone(),
                 };
-                if self.已合成询问.contains(&函数名) {
-                    return Ok(改写);
+                if self.synthesized_asks.contains(&fn_name) {
+                    return Ok(rewritten);
                 }
-                let arr_ty = TypeNode::数组类型(ArrayType {
+                let arr_ty = TypeNode::ArrayType(ArrayType {
                     element_type: Box::new(elem_ty.clone()),
                     size: None,
                 });
-                let body = if let ElemType::结构体(sub_idx) = elem {
+                let body = if let ElemType::Struct(sub_idx) = elem {
                     let sub_arr_fn = self.register_ask_array(sub_idx)?;
                     vec![
                         var_decl(
                             "__a",
-                            TypeNode::基础类型(BasicType::整数),
+                            TypeNode::BasicType(BasicType::Int),
                             mcall(id("JSON"), "解码", vec![id("__文本")]),
                             false,
                         ),
@@ -909,25 +911,25 @@ impl<'ctx> CodegenBackend<'ctx> {
                             false,
                         ),
                         stmt(mcall(id("JSON"), "删除", vec![id("__a")])),
-                        AstNode::返回语句(ReturnStatement {
+                        AstNode::ReturnStmt(ReturnStatement {
                             value: Some(Box::new(id("__出"))),
                             span: Default::default(),
                         }),
                     ]
                 } else {
                     let item_get = match elem {
-                        ElemType::整数 => {
+                        ElemType::Int => {
                             mcall(id("JSON"), "数组获取整数", vec![id("__a"), id("__i")])
                         }
-                        ElemType::浮点数 => {
+                        ElemType::Float => {
                             mcall(id("JSON"), "数组获取浮点数", vec![id("__a"), id("__i")])
                         }
-                        ElemType::指针 => {
+                        ElemType::Pointer => {
                             mcall(id("JSON"), "数组获取字符串", vec![id("__a"), id("__i")])
                         }
-                        ElemType::布尔 => binop(
+                        ElemType::Bool => binop(
                             mcall(id("JSON"), "数组获取布尔", vec![id("__a"), id("__i")]),
-                            BinaryOperator::不等于,
+                            BinaryOperator::Ne,
                             int_lit(0),
                         ),
                         _ => return Err(format!("JSON解码：暂不支持数组元素类型 {:?}", elem)),
@@ -935,87 +937,85 @@ impl<'ctx> CodegenBackend<'ctx> {
                     vec![
                         var_decl(
                             "__a",
-                            TypeNode::基础类型(BasicType::整数),
+                            TypeNode::BasicType(BasicType::Int),
                             mcall(id("JSON"), "解码", vec![id("__文本")]),
                             false,
                         ),
                         var_decl(
                             "__n",
-                            TypeNode::基础类型(BasicType::整数),
+                            TypeNode::BasicType(BasicType::Int),
                             mcall(id("JSON"), "数组长度", vec![id("__a")]),
                             false,
                         ),
                         var_decl(
                             "__出",
                             arr_ty.clone(),
-                            AstNode::数组创建表达式(ArrayCreateExpression {
+                            AstNode::ArrayNewExpr(ArrayCreateExpression {
                                 element_type: arr_ty.clone(),
                                 length: Box::new(id("__n")),
                                 span: Default::default(),
                             }),
                             false,
                         ),
-                        var_decl("__i", TypeNode::基础类型(BasicType::整数), int_lit(0), true),
-                        AstNode::当语句(WhileStatement {
-                            condition: Box::new(binop(id("__i"), BinaryOperator::小于, id("__n"))),
+                        var_decl("__i", TypeNode::BasicType(BasicType::Int), int_lit(0), true),
+                        AstNode::WhileStmt(WhileStatement {
+                            condition: Box::new(binop(id("__i"), BinaryOperator::Lt, id("__n"))),
                             body: vec![
-                                stmt(AstNode::赋值表达式(AssignmentExpression {
-                                    target: Box::new(AstNode::数组访问表达式(
-                                        ArrayAccessExpression {
-                                            array: Box::new(id("__出")),
-                                            index: Box::new(id("__i")),
-                                            span: Default::default(),
-                                        },
-                                    )),
+                                stmt(AstNode::AssignExpr(AssignmentExpression {
+                                    target: Box::new(AstNode::IndexExpr(ArrayAccessExpression {
+                                        array: Box::new(id("__出")),
+                                        index: Box::new(id("__i")),
+                                        span: Default::default(),
+                                    })),
                                     value: Box::new(item_get),
                                     span: Default::default(),
                                 })),
                                 assign_stmt(
                                     "__i",
-                                    binop(id("__i"), BinaryOperator::加, int_lit(1)),
+                                    binop(id("__i"), BinaryOperator::Add, int_lit(1)),
                                 ),
                             ],
                             span: Default::default(),
                         }),
                         stmt(mcall(id("JSON"), "删除", vec![id("__a")])),
-                        AstNode::返回语句(ReturnStatement {
+                        AstNode::ReturnStmt(ReturnStatement {
                             value: Some(Box::new(id("__出"))),
                             span: Default::default(),
                         }),
                     ]
                 };
                 let f = FunctionDeclaration {
-                    name: 函数名.clone(),
+                    name: fn_name.clone(),
                     type_params: vec![],
-                    parameters: vec![param("__文本", TypeNode::基础类型(BasicType::字符串))],
+                    parameters: vec![param("__文本", TypeNode::BasicType(BasicType::String))],
                     return_type: Some(arr_ty),
                     body,
-                    visibility: Visibility::私有,
+                    visibility: Visibility::Private,
                     is_inline: false,
                     is_async: false,
                     annotations: vec![],
                     span: Default::default(),
                 };
-                let 归属包 = match elem {
-                    ElemType::结构体(sub_idx) => self
-                        .符号
-                        .结构体
+                let owner_pkg = match elem {
+                    ElemType::Struct(sub_idx) => self
+                        .symbol
+                        .struct_def
                         .get(sub_idx as usize)
-                        .and_then(|s| s.包.clone())
-                        .or_else(|| self.当前包.clone()),
-                    _ => self.当前包.clone(),
+                        .and_then(|s| s.pkg.clone())
+                        .or_else(|| self.current_pkg.clone()),
+                    _ => self.current_pkg.clone(),
                 };
-                let 旧包 = self.当前包.clone();
-                let 旧符号包 = self.符号.当前包.clone();
-                self.当前包 = 归属包.clone();
-                self.符号.当前包 = 归属包.clone();
+                let old_pkg = self.current_pkg.clone();
+                let old_sym_pkg = self.symbol.current_pkg.clone();
+                self.current_pkg = owner_pkg.clone();
+                self.symbol.current_pkg = owner_pkg.clone();
                 let decl_res = self.declare_fn_proto(&f);
-                self.当前包 = 旧包;
-                self.符号.当前包 = 旧符号包;
+                self.current_pkg = old_pkg;
+                self.symbol.current_pkg = old_sym_pkg;
                 decl_res?;
-                self.待合成询问.push((f, 归属包));
-                self.已合成询问.insert(函数名);
-                Ok(改写)
+                self.pending_asks.push((f, owner_pkg));
+                self.synthesized_asks.insert(fn_name);
+                Ok(rewritten)
             }
             other => Err(format!(
                 "JSON解码::<T> 的 T 必须是结构体或数组类型（当前为 {:?}）",

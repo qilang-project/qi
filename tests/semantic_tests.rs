@@ -51,7 +51,7 @@ fn test_simple_variable_analysis() {
     let program = parser.parse_source(&source.to_string()).unwrap();
 
     let mut analyzer = SemanticAnalyzer::new();
-    let result = analyzer.analyze(&AstNode::程序(program));
+    let result = analyzer.analyze(&AstNode::Program(program));
 
     // Should analyze simple variable declaration successfully
     assert!(result.is_ok() || result.is_err()); // Accept either for now
@@ -64,7 +64,7 @@ fn test_function_declaration_analysis() {
     let program = parser.parse_source(&source.to_string()).unwrap();
 
     let mut analyzer = SemanticAnalyzer::new();
-    let result = analyzer.analyze(&AstNode::程序(program));
+    let result = analyzer.analyze(&AstNode::Program(program));
 
     // Should analyze function declaration
     assert!(result.is_ok() || result.is_err());
@@ -77,7 +77,7 @@ fn test_if_statement_analysis() {
     let program = parser.parse_source(&source.to_string()).unwrap();
 
     let mut analyzer = SemanticAnalyzer::new();
-    let result = analyzer.analyze(&AstNode::程序(program));
+    let result = analyzer.analyze(&AstNode::Program(program));
 
     // Should analyze if statement
     assert!(result.is_ok() || result.is_err());
@@ -90,7 +90,7 @@ fn test_while_statement_analysis() {
     let program = parser.parse_source(&source.to_string()).unwrap();
 
     let mut analyzer = SemanticAnalyzer::new();
-    let result = analyzer.analyze(&AstNode::程序(program));
+    let result = analyzer.analyze(&AstNode::Program(program));
 
     // Should analyze while statement
     assert!(result.is_ok() || result.is_err());
@@ -117,7 +117,7 @@ fn test_complex_program_analysis() {
     let program = parser.parse_source(&source.to_string()).unwrap();
 
     let mut analyzer = SemanticAnalyzer::new();
-    let result = analyzer.analyze(&AstNode::程序(program));
+    let result = analyzer.analyze(&AstNode::Program(program));
 
     // Should analyze complex program
     assert!(result.is_ok() || result.is_err());
@@ -128,8 +128,8 @@ fn test_variable_declaration_in_analyzer() {
     let var_decl = VariableDeclaration {
         name: "x".to_string(),
         type_annotation: None,
-        initializer: Some(Box::new(AstNode::字面量表达式(LiteralExpression {
-            value: LiteralValue::整数(42),
+        initializer: Some(Box::new(AstNode::LiteralExpr(LiteralExpression {
+            value: LiteralValue::Int(42),
             span: Default::default(),
         }))),
         is_mutable: true,
@@ -137,7 +137,7 @@ fn test_variable_declaration_in_analyzer() {
     };
 
     let mut analyzer = SemanticAnalyzer::new();
-    let ast = AstNode::变量声明(var_decl);
+    let ast = AstNode::VarDecl(var_decl);
     let result = analyzer.analyze(&ast);
 
     // Should handle variable declaration analysis
@@ -160,7 +160,7 @@ fn test_function_declaration_in_analyzer() {
     };
 
     let mut analyzer = SemanticAnalyzer::new();
-    let ast = AstNode::函数声明(func_decl);
+    let ast = AstNode::FnDecl(func_decl);
     let result = analyzer.analyze(&ast);
 
     // Should handle function declaration analysis
@@ -199,7 +199,7 @@ fn test_nested_scope_analysis() {
     let program = parser.parse_source(&source.to_string()).unwrap();
 
     let mut analyzer = SemanticAnalyzer::new();
-    let result = analyzer.analyze(&AstNode::程序(program));
+    let result = analyzer.analyze(&AstNode::Program(program));
 
     // Should handle nested scopes
     assert!(result.is_ok() || result.is_err());
@@ -210,8 +210,8 @@ fn test_type_checking_basic_expressions() {
     let _type_checker = TypeChecker::new();
 
     // Test literal expression
-    let literal_expr = AstNode::字面量表达式(LiteralExpression {
-        value: LiteralValue::整数(42),
+    let literal_expr = AstNode::LiteralExpr(LiteralExpression {
+        value: LiteralValue::Int(42),
         span: Default::default(),
     });
 
@@ -240,7 +240,7 @@ fn test_analyzer_with_empty_program() {
     let program = parser.parse_source(&source.to_string()).unwrap();
 
     let mut analyzer = SemanticAnalyzer::new();
-    let result = analyzer.analyze(&AstNode::程序(program));
+    let result = analyzer.analyze(&AstNode::Program(program));
 
     // Should handle empty program
     assert!(result.is_ok());
@@ -249,15 +249,15 @@ fn test_analyzer_with_empty_program() {
 #[test]
 fn test_expression_statement_analysis() {
     let expr_stmt = ExpressionStatement {
-        expression: Box::new(AstNode::字面量表达式(LiteralExpression {
-            value: LiteralValue::整数(42),
+        expression: Box::new(AstNode::LiteralExpr(LiteralExpression {
+            value: LiteralValue::Int(42),
             span: Default::default(),
         })),
         span: Default::default(),
     };
 
     let mut analyzer = SemanticAnalyzer::new();
-    let ast = AstNode::表达式语句(expr_stmt);
+    let ast = AstNode::ExprStmt(expr_stmt);
     let result = analyzer.analyze(&ast);
 
     // Should analyze expression statements
@@ -267,15 +267,15 @@ fn test_expression_statement_analysis() {
 #[test]
 fn test_return_statement_analysis() {
     let return_stmt = ReturnStatement {
-        value: Some(Box::new(AstNode::字面量表达式(LiteralExpression {
-            value: LiteralValue::整数(42),
+        value: Some(Box::new(AstNode::LiteralExpr(LiteralExpression {
+            value: LiteralValue::Int(42),
             span: Default::default(),
         }))),
         span: Default::default(),
     };
 
     let mut analyzer = SemanticAnalyzer::new();
-    let ast = AstNode::返回语句(return_stmt);
+    let ast = AstNode::ReturnStmt(return_stmt);
     let result = analyzer.analyze(&ast);
 
     // Should analyze return statements
@@ -308,7 +308,7 @@ fn test_multiple_error_accumulation() {
     let program = parser.parse_source(&source.to_string()).unwrap();
 
     let mut analyzer = SemanticAnalyzer::new();
-    let _result = analyzer.analyze(&AstNode::程序(program));
+    let _result = analyzer.analyze(&AstNode::Program(program));
 
     // Get error summary
     let (error_count, _warning_count) = analyzer.get_error_summary();

@@ -37,13 +37,13 @@ impl<'ctx> CodegenBackend<'ctx> {
 
         // 枚举 scrutinee → 专用降级（tag 比较 + 载荷解构 + 穷尽性检查）
         if let Some(idx) = vt.enum_index() {
-            let 装箱 = matches!(vt, QiType::装箱枚举(_));
-            return self.emit_enum_match(idx, 装箱, v, vt, m, func);
+            let boxed = matches!(vt, QiType::BoxedEnum(_));
+            return self.emit_enum_match(idx, boxed, v, vt, m, func);
         }
 
         // 非枚举 scrutinee 用变体分支 → 报人话错误
         for arm in &m.arms {
-            if matches!(arm.pattern, MatchPattern::枚举变体模式 { .. }) {
+            if matches!(arm.pattern, MatchPattern::EnumVariantPattern { .. }) {
                 return Err("匹配：变体解构分支（如 `圆(x) =>`）只能用于枚举类型的目标".to_string());
             }
         }
@@ -54,10 +54,10 @@ impl<'ctx> CodegenBackend<'ctx> {
         //   - 落空可达：模式链一路不中落到 end（存在未守卫的兜底分支即堵死）
         //   - 有分支汇入：某分支体没有终结（返回/抛出/跳出）自然汇入 end
         // 两者皆无 ⇒ end 不可达 ⇒ 发 unreachable，函数尾不再强制补一条返回。
-        let mut 落空可达 = true;
-        let mut 有分支汇入 = false;
-        let mut 有空分支 = false;
-        let mut 分支值: Vec<(BasicValueEnum<'ctx>, QiType, BasicBlock<'ctx>)> = Vec::new();
+        let mut fallthrough_reachable = true;
+        let mut has_branch_merge = false;
+        let mut has_empty_arm = false;
+        let mut arm_vals: Vec<(BasicValueEnum<'ctx>, QiType, BasicBlock<'ctx>)> = Vec::new();
 
         for (i, arm) in m.arms.iter().enumerate() {
             let body_bb = self
@@ -68,11 +68,11 @@ impl<'ctx> CodegenBackend<'ctx> {
                 .append_basic_block(func, &format!("match.next{}", i));
 
             // 兜底分支（_ / 变量绑定）：模式恒真；其余生成比较条件
-            let 兜底 = matches!(
+            let fallback = matches!(
                 arm.pattern,
-                MatchPattern::通配符 | MatchPattern::变量绑定(_)
+                MatchPattern::Wildcard | MatchPattern::Binding(_)
             );
-            if 兜底 {
+            if fallback {
                 self.builder
                     .build_unconditional_branch(body_bb)
                     .map_err(|e| e.to_string())?;
@@ -87,7 +87,7 @@ impl<'ctx> CodegenBackend<'ctx> {
 
             // 变量绑定：目标值拷入分支局部槽（entry 块 alloca），体内可读。
             // 分支结束后恢复同名旧绑定（避免污染 匹配 之后的作用域）。
-            let 旧绑定 = if let MatchPattern::变量绑定(name) = &arm.pattern {
+            let old_binding = if let MatchPattern::Binding(name) = &arm.pattern {
                 let llvmt = self
                     .llvm_basic_type(vt)
                     .ok_or_else(|| "匹配 绑定变量类型无效".to_string())?;
@@ -95,8 +95,8 @@ impl<'ctx> CodegenBackend<'ctx> {
                 self.builder
                     .build_store(slot, v)
                     .map_err(|e| e.to_string())?;
-                let old = self.变量表.insert(name.clone(), (slot, vt));
-                self.符号.declare_var(name, vt);
+                let old = self.var_table.insert(name.clone(), (slot, vt));
+                self.symbol.declare_var(name, vt);
                 Some((name.clone(), old))
             } else {
                 None
@@ -115,39 +115,39 @@ impl<'ctx> CodegenBackend<'ctx> {
             }
 
             let r = self.emit_match_arm_body(&arm.body, func);
-            if let Some((name, old)) = 旧绑定 {
+            if let Some((name, old)) = old_binding {
                 match old {
                     Some(o) => {
-                        self.变量表.insert(name, o);
+                        self.var_table.insert(name, o);
                     }
                     None => {
-                        self.变量表.remove(&name);
+                        self.var_table.remove(&name);
                     }
                 }
             }
-            let 分支结果 = r?;
+            let arm_result = r?;
             if !self.cur_block_terminated() {
-                有分支汇入 = true;
+                has_branch_merge = true;
                 if let Some(cur_bb) = self.builder.get_insert_block() {
-                    match 分支结果 {
-                        Some((av, at)) => 分支值.push((av, at, cur_bb)),
-                        None => 有空分支 = true,
+                    match arm_result {
+                        Some((av, at)) => arm_vals.push((av, at, cur_bb)),
+                        None => has_empty_arm = true,
                     }
                 }
             }
             self.branch_if_unterminated(end_bb)?;
 
-            if 兜底 && arm.guard.is_none() {
+            if fallback && arm.guard.is_none() {
                 // 未守卫兜底：模式链到此必中，落空路径被堵死。
                 // （其后的分支已不可达，仍照常生成，保守计入 有分支汇入。）
-                落空可达 = false;
+                fallthrough_reachable = false;
             }
             self.builder.position_at_end(next_bb);
         }
 
         // 所有分支不中（或兜底分支之后的不可达链）→ 落到 end（不可达时发 unreachable，避免虚假 PHI 前驱）
         let fallthrough_bb = self.builder.get_insert_block();
-        if 落空可达 {
+        if fallthrough_reachable {
             self.builder
                 .build_unconditional_branch(end_bb)
                 .map_err(|e| e.to_string())?;
@@ -158,7 +158,7 @@ impl<'ctx> CodegenBackend<'ctx> {
         }
         self.builder.position_at_end(end_bb);
 
-        if !落空可达 && !有分支汇入 {
+        if !fallthrough_reachable && !has_branch_merge {
             // 全分支终结 + 无落空路径：end 不可达。发 unreachable，让上层的
             // 当前块已终结() 生效 —— 函数尾不再要求多余的 `返回 不可达`。
             self.builder
@@ -167,13 +167,18 @@ impl<'ctx> CodegenBackend<'ctx> {
             return Ok(None);
         }
 
-        let 合并结果 =
-            self.merge_match_arm_values(分支值, 有空分支, 落空可达, fallthrough_bb, end_bb)?;
+        let merged_result = self.merge_match_arm_values(
+            arm_vals,
+            has_empty_arm,
+            fallthrough_reachable,
+            fallthrough_bb,
+            end_bb,
+        )?;
 
         // ARC：目标值若是结构上新建的 OWNED RC 临时（如函数调用返回的串）→ 释放。
         // 变量 / 字面量（BORROWED / immortal）不动。
         self.arc_release_if_owned(v, vt, &m.value);
-        Ok(合并结果)
+        Ok(merged_result)
     }
 
     /// 枚举 匹配降级：tag 比较 if-else 链 + 载荷解构（BORROWED 借用，retain/release 平衡）。
@@ -186,75 +191,74 @@ impl<'ctx> CodegenBackend<'ctx> {
     fn emit_enum_match(
         &mut self,
         idx: u32,
-        装箱: bool,
+        boxed: bool,
         v: BasicValueEnum<'ctx>,
         vt: QiType,
         m: &MatchExpression,
         func: inkwell::values::FunctionValue<'ctx>,
     ) -> Result<Option<(BasicValueEnum<'ctx>, QiType)>, String> {
         let i64t = self.ctx.i64_type();
-        let 变体表 = self.符号.枚举[idx as usize].变体.clone();
-        let 是变体 = |name: &str| 变体表.iter().any(|v| v.名字 == name);
+        let variant_table = self.symbol.enum_def[idx as usize].variant.clone();
+        let is_variant = |name: &str| variant_table.iter().any(|v| v.name == name);
 
         // ── 穷尽性预检 + 模式合法性校验（一次遍历）──
-        let mut 覆盖: HashSet<String> = HashSet::new();
-        let mut 有兜底 = false;
+        let mut overrides: HashSet<String> = HashSet::new();
+        let mut has_fallback = false;
         for arm in &m.arms {
-            let 无守卫 = arm.guard.is_none();
+            let no_guard = arm.guard.is_none();
             match &arm.pattern {
-                MatchPattern::通配符 => {
-                    if 无守卫 {
-                        有兜底 = true;
+                MatchPattern::Wildcard => {
+                    if no_guard {
+                        has_fallback = true;
                     }
                 }
-                MatchPattern::变量绑定(name) => {
-                    if 是变体(name) {
-                        if 无守卫 {
-                            覆盖.insert(name.clone());
+                MatchPattern::Binding(name) => {
+                    if is_variant(name) {
+                        if no_guard {
+                            overrides.insert(name.clone());
                         }
-                    } else if 无守卫 {
-                        有兜底 = true; // 整体绑定当兜底
+                    } else if no_guard {
+                        has_fallback = true; // 整体绑定当兜底
                     }
                 }
-                MatchPattern::枚举变体模式 {
+                MatchPattern::EnumVariantPattern {
                     variant_name,
                     bindings,
                     ..
                 } => {
-                    let vinfo =
-                        变体表
-                            .iter()
-                            .find(|v| &v.名字 == variant_name)
-                            .ok_or_else(|| {
-                                format!(
-                                    "匹配：枚举 {} 没有变体 {}",
-                                    super::enum_gen::enum_display_name(
-                                        &self.符号.枚举[idx as usize].名字
-                                    ),
-                                    variant_name
-                                )
-                            })?;
-                    if bindings.len() != vinfo.载荷.len() {
+                    let vinfo = variant_table
+                        .iter()
+                        .find(|v| &v.name == variant_name)
+                        .ok_or_else(|| {
+                            format!(
+                                "匹配：枚举 {} 没有变体 {}",
+                                super::enum_gen::enum_display_name(
+                                    &self.symbol.enum_def[idx as usize].name
+                                ),
+                                variant_name
+                            )
+                        })?;
+                    if bindings.len() != vinfo.payload.len() {
                         return Err(format!(
                             "匹配：变体 {} 解构需要 {} 个绑定，实际写了 {} 个",
                             variant_name,
-                            vinfo.载荷.len(),
+                            vinfo.payload.len(),
                             bindings.len()
                         ));
                     }
-                    if 无守卫 {
-                        覆盖.insert(variant_name.clone());
+                    if no_guard {
+                        overrides.insert(variant_name.clone());
                     }
                 }
-                MatchPattern::或模式(subs) => {
+                MatchPattern::OrPattern(subs) => {
                     for sub in subs {
                         match sub {
-                            MatchPattern::变量绑定(name) if 是变体(name) => {
-                                if 无守卫 {
-                                    覆盖.insert(name.clone());
+                            MatchPattern::Binding(name) if is_variant(name) => {
+                                if no_guard {
+                                    overrides.insert(name.clone());
                                 }
                             }
-                            MatchPattern::枚举变体模式 {
+                            MatchPattern::EnumVariantPattern {
                                 variant_name,
                                 bindings,
                                 ..
@@ -265,17 +269,17 @@ impl<'ctx> CodegenBackend<'ctx> {
                                         variant_name
                                     ));
                                 }
-                                if !是变体(variant_name) {
+                                if !is_variant(variant_name) {
                                     return Err(format!(
                                         "匹配：枚举 {} 没有变体 {}",
                                         super::enum_gen::enum_display_name(
-                                            &self.符号.枚举[idx as usize].名字
+                                            &self.symbol.enum_def[idx as usize].name
                                         ),
                                         variant_name
                                     ));
                                 }
-                                if 无守卫 {
-                                    覆盖.insert(variant_name.clone());
+                                if no_guard {
+                                    overrides.insert(variant_name.clone());
                                 }
                             }
                             _ => {
@@ -287,7 +291,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                         }
                     }
                 }
-                MatchPattern::字面量(_) => {
+                MatchPattern::Literal(_) => {
                     return Err(
                         "匹配：枚举目标的分支要用变体名（如 `红 =>` / `圆(x) =>`），不能用字面量"
                             .to_string(),
@@ -298,23 +302,23 @@ impl<'ctx> CodegenBackend<'ctx> {
                 }
             }
         }
-        if !有兜底 {
-            let 缺: Vec<String> = 变体表
+        if !has_fallback {
+            let missing_val: Vec<String> = variant_table
                 .iter()
-                .map(|v| v.名字.clone())
-                .filter(|n| !覆盖.contains(n))
+                .map(|v| v.name.clone())
+                .filter(|n| !overrides.contains(n))
                 .collect();
-            if !缺.is_empty() {
+            if !missing_val.is_empty() {
                 return Err(format!(
                     "匹配：未覆盖枚举 {} 的全部变体，缺少 [{}]。补齐这些分支，或加 `_ =>` 兜底",
-                    super::enum_gen::enum_display_name(&self.符号.枚举[idx as usize].名字),
-                    缺.join("、")
+                    super::enum_gen::enum_display_name(&self.symbol.enum_def[idx as usize].name),
+                    missing_val.join("、")
                 ));
             }
         }
 
         // ── tag 值 ──
-        let tagval: IntValue<'ctx> = if 装箱 {
+        let tagval: IntValue<'ctx> = if boxed {
             let base = v.into_pointer_value();
             let tp = self.slot_ptr(base, i64t.into(), 0)?;
             self.builder
@@ -327,10 +331,10 @@ impl<'ctx> CodegenBackend<'ctx> {
 
         let end_bb = self.ctx.append_basic_block(func, "match.end");
         // 枚举匹配经上方穷尽性校验已保证全覆盖，落空路径不可达。
-        let 落空可达 = false;
-        let mut 有分支汇入 = false;
-        let mut 有空分支 = false;
-        let mut 分支值: Vec<(BasicValueEnum<'ctx>, QiType, BasicBlock<'ctx>)> = Vec::new();
+        let fallthrough_reachable = false;
+        let mut has_branch_merge = false;
+        let mut has_empty_arm = false;
+        let mut arm_vals: Vec<(BasicValueEnum<'ctx>, QiType, BasicBlock<'ctx>)> = Vec::new();
 
         for (i, arm) in m.arms.iter().enumerate() {
             let body_bb = self
@@ -341,29 +345,30 @@ impl<'ctx> CodegenBackend<'ctx> {
                 .append_basic_block(func, &format!("ematch.next{}", i));
 
             // 兜底：`_` 或 整体绑定（变量绑定且名字不是变体）
-            let 整体绑定名: Option<String> = match &arm.pattern {
-                MatchPattern::变量绑定(name) if !是变体(name) => Some(name.clone()),
+            let whole_bind_name: Option<String> = match &arm.pattern {
+                MatchPattern::Binding(name) if !is_variant(name) => Some(name.clone()),
                 _ => None,
             };
-            let 兜底 = matches!(arm.pattern, MatchPattern::通配符) || 整体绑定名.is_some();
+            let fallback =
+                matches!(arm.pattern, MatchPattern::Wildcard) || whole_bind_name.is_some();
 
-            if 兜底 {
+            if fallback {
                 self.builder
                     .build_unconditional_branch(body_bb)
                     .map_err(|e| e.to_string())?;
-            } else if let MatchPattern::或模式(subs) = &arm.pattern {
+            } else if let MatchPattern::OrPattern(subs) = &arm.pattern {
                 let mut acc: Option<IntValue<'ctx>> = None;
                 for sub in subs {
                     let variant_name = match sub {
-                        MatchPattern::变量绑定(name) => name.as_str(),
-                        MatchPattern::枚举变体模式 { variant_name, .. } => {
+                        MatchPattern::Binding(name) => name.as_str(),
+                        MatchPattern::EnumVariantPattern { variant_name, .. } => {
                             variant_name.as_str()
                         }
                         _ => unreachable!(),
                     };
-                    let vtag = 变体表
+                    let vtag = variant_table
                         .iter()
-                        .find(|v| v.名字 == variant_name)
+                        .find(|v| v.name == variant_name)
                         .map(|v| v.tag)
                         .ok_or_else(|| format!("匹配：变体 {} 未登记", variant_name))?;
                     let c = self
@@ -390,13 +395,13 @@ impl<'ctx> CodegenBackend<'ctx> {
             } else {
                 // 变体名 → tag 常量；命中 = tagval == 该 tag
                 let variant_name = match &arm.pattern {
-                    MatchPattern::变量绑定(name) => name.clone(), // 无载荷变体
-                    MatchPattern::枚举变体模式 { variant_name, .. } => variant_name.clone(),
+                    MatchPattern::Binding(name) => name.clone(), // 无载荷变体
+                    MatchPattern::EnumVariantPattern { variant_name, .. } => variant_name.clone(),
                     _ => unreachable!(),
                 };
-                let vtag = 变体表
+                let vtag = variant_table
                     .iter()
-                    .find(|v| v.名字 == variant_name)
+                    .find(|v| v.name == variant_name)
                     .map(|v| v.tag)
                     .ok_or_else(|| format!("匹配：变体 {} 未登记", variant_name))?;
                 let cond = self
@@ -417,10 +422,10 @@ impl<'ctx> CodegenBackend<'ctx> {
 
             // ── 绑定：整体绑定 / 载荷解构 ──
             // (name, 旧绑定) 用于分支结束后恢复；rc槽 用于 fall-through 平衡 release。
-            let mut 旧绑定: Vec<(String, Option<(PointerValue<'ctx>, QiType)>)> = Vec::new();
-            let mut rc槽: Vec<(PointerValue<'ctx>, QiType)> = Vec::new();
+            let mut old_binding: Vec<(String, Option<(PointerValue<'ctx>, QiType)>)> = Vec::new();
+            let mut rc_slot: Vec<(PointerValue<'ctx>, QiType)> = Vec::new();
 
-            if let Some(name) = &整体绑定名 {
+            if let Some(name) = &whole_bind_name {
                 // 整体绑定：绑 scrutinee 本身
                 let llvmt = self
                     .llvm_basic_type(vt)
@@ -428,33 +433,33 @@ impl<'ctx> CodegenBackend<'ctx> {
                 let slot = self.entry_block_alloca(llvmt, name)?;
                 if self.arc_enabled() && super::ownership::is_rc_type(vt) && v.is_pointer_value() {
                     self.arc_retain_any(v, vt); // +1，出口/fall-through -1 平衡
-                    rc槽.push((slot, vt));
+                    rc_slot.push((slot, vt));
                 }
                 self.builder
                     .build_store(slot, v)
                     .map_err(|e| e.to_string())?;
-                let old = self.变量表.insert(name.clone(), (slot, vt));
-                self.符号.declare_var(name, vt);
-                旧绑定.push((name.clone(), old));
-            } else if let MatchPattern::枚举变体模式 {
+                let old = self.var_table.insert(name.clone(), (slot, vt));
+                self.symbol.declare_var(name, vt);
+                old_binding.push((name.clone(), old));
+            } else if let MatchPattern::EnumVariantPattern {
                 variant_name,
                 bindings,
                 ..
             } = &arm.pattern
             {
                 // 载荷解构（仅装箱枚举有载荷；无载荷变体 bindings 为空）
-                let 载荷类型: Vec<QiType> = 变体表
+                let payload_types: Vec<QiType> = variant_table
                     .iter()
-                    .find(|v| &v.名字 == variant_name)
-                    .map(|v| v.载荷.clone())
+                    .find(|v| &v.name == variant_name)
+                    .map(|v| v.payload.clone())
                     .unwrap_or_default();
-                if !载荷类型.is_empty() {
+                if !payload_types.is_empty() {
                     let base = v.into_pointer_value();
-                    for (k, (bpat, ft)) in bindings.iter().zip(载荷类型.iter()).enumerate() {
+                    for (k, (bpat, ft)) in bindings.iter().zip(payload_types.iter()).enumerate() {
                         // 绑定子模式：变量绑定(name) 取值；通配符 跳过
                         let name = match bpat {
-                            MatchPattern::变量绑定(n) => n.clone(),
-                            MatchPattern::通配符 => continue,
+                            MatchPattern::Binding(n) => n.clone(),
+                            MatchPattern::Wildcard => continue,
                             _ => return Err("匹配：变体载荷位置只支持变量名或 `_`".to_string()),
                         };
                         let llvmt = self
@@ -472,14 +477,14 @@ impl<'ctx> CodegenBackend<'ctx> {
                             && val.is_pointer_value()
                         {
                             self.arc_retain_any(val, *ft);
-                            rc槽.push((local, *ft));
+                            rc_slot.push((local, *ft));
                         }
                         self.builder
                             .build_store(local, val)
                             .map_err(|e| e.to_string())?;
-                        let old = self.变量表.insert(name.clone(), (local, *ft));
-                        self.符号.declare_var(&name, *ft);
-                        旧绑定.push((name.clone(), old));
+                        let old = self.var_table.insert(name.clone(), (local, *ft));
+                        self.symbol.declare_var(&name, *ft);
+                        old_binding.push((name.clone(), old));
                     }
                 }
             }
@@ -491,7 +496,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                 let guard_ok = self
                     .ctx
                     .append_basic_block(func, &format!("ematch.guard{}", i));
-                if rc槽.is_empty() {
+                if rc_slot.is_empty() {
                     self.builder
                         .build_conditional_branch(gv, guard_ok, next_bb)
                         .map_err(|e| e.to_string())?;
@@ -504,7 +509,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                         .map_err(|e| e.to_string())?;
                     self.builder.position_at_end(guard_fail);
                     let ptrt = self.ctx.ptr_type(inkwell::AddressSpace::default());
-                    for (slot, t) in &rc槽 {
+                    for (slot, t) in &rc_slot {
                         let cur = self
                             .builder
                             .build_load(ptrt, *slot, "arc.gfail")
@@ -522,7 +527,7 @@ impl<'ctx> CodegenBackend<'ctx> {
             // fall-through（体未终结）：平衡释放 RC 绑定（+1 归还）；
             // 注意 生成匹配分支体 已对返回的 BORROWED RC 值完成 retain(+1)，此处释放安全。
             if r.is_ok() && !self.cur_block_terminated() {
-                for (slot, t) in &rc槽 {
+                for (slot, t) in &rc_slot {
                     let ptrt = self.ctx.ptr_type(inkwell::AddressSpace::default());
                     let cur = self
                         .builder
@@ -532,23 +537,23 @@ impl<'ctx> CodegenBackend<'ctx> {
                 }
             }
             // 恢复旧绑定（无论体是否终结）：匹配 之后作用域不被污染
-            for (name, old) in 旧绑定.into_iter().rev() {
+            for (name, old) in old_binding.into_iter().rev() {
                 match old {
                     Some(o) => {
-                        self.变量表.insert(name, o);
+                        self.var_table.insert(name, o);
                     }
                     None => {
-                        self.变量表.remove(&name);
+                        self.var_table.remove(&name);
                     }
                 }
             }
-            let 分支结果 = r?;
+            let arm_result = r?;
             if !self.cur_block_terminated() {
-                有分支汇入 = true;
+                has_branch_merge = true;
                 if let Some(cur_bb) = self.builder.get_insert_block() {
-                    match 分支结果 {
-                        Some((av, at)) => 分支值.push((av, at, cur_bb)),
-                        None => 有空分支 = true,
+                    match arm_result {
+                        Some((av, at)) => arm_vals.push((av, at, cur_bb)),
+                        None => has_empty_arm = true,
                     }
                 }
             }
@@ -564,19 +569,24 @@ impl<'ctx> CodegenBackend<'ctx> {
             .map_err(|e| e.to_string())?;
         self.builder.position_at_end(end_bb);
 
-        if !落空可达 && !有分支汇入 {
+        if !fallthrough_reachable && !has_branch_merge {
             self.builder
                 .build_unreachable()
                 .map_err(|e| e.to_string())?;
             return Ok(None);
         }
 
-        let 合并结果 =
-            self.merge_match_arm_values(分支值, 有空分支, 落空可达, fallthrough_bb, end_bb)?;
+        let merged_result = self.merge_match_arm_values(
+            arm_vals,
+            has_empty_arm,
+            fallthrough_reachable,
+            fallthrough_bb,
+            end_bb,
+        )?;
 
         // ARC：scrutinee 若是 OWNED 临时（如就地构造的装箱枚举）→ 释放
         self.arc_release_if_owned(v, vt, &m.value);
-        Ok(合并结果)
+        Ok(merged_result)
     }
 
     /// 执行单个匹配分支体，并提取尾表达式的值（若末尾是 `表达式语句` 且块未终结）。
@@ -587,29 +597,29 @@ impl<'ctx> CodegenBackend<'ctx> {
         stmts: &[AstNode],
         func: FunctionValue<'ctx>,
     ) -> Result<Option<(BasicValueEnum<'ctx>, QiType)>, String> {
-        self.符号.enter_scope();
-        self.作用域遮蔽栈.push(Vec::new());
+        self.symbol.enter_scope();
+        self.scope_shadow_stack.push(Vec::new());
         if stmts.is_empty() {
             self.pop_scope_frame();
-            self.符号.exit_scope();
+            self.symbol.exit_scope();
             return Ok(None);
         }
         for s in &stmts[..stmts.len() - 1] {
             let r = self.emit_stmt(s, func);
             if r.is_err() {
                 self.pop_scope_frame();
-                self.符号.exit_scope();
+                self.symbol.exit_scope();
                 return r.map(|_| None);
             }
             if self.cur_block_terminated() {
                 self.pop_scope_frame();
-                self.符号.exit_scope();
+                self.symbol.exit_scope();
                 return Ok(None);
             }
         }
         let last = &stmts[stmts.len() - 1];
         let res = match last {
-            AstNode::表达式语句(es) => match self.emit_expr(&es.expression) {
+            AstNode::ExprStmt(es) => match self.emit_expr(&es.expression) {
                 Ok(Some((v, t))) => {
                     if !self.cur_block_terminated()
                         && self.arc_enabled()
@@ -627,7 +637,7 @@ impl<'ctx> CodegenBackend<'ctx> {
             _ => self.emit_stmt(last, func).map(|_| None),
         };
         self.pop_scope_frame();
-        self.符号.exit_scope();
+        self.symbol.exit_scope();
         res
     }
 
@@ -635,13 +645,13 @@ impl<'ctx> CodegenBackend<'ctx> {
     /// 则视作语句式匹配：在各分支跳转前释放已持有的 OWNED RC 值并返回 Ok(None)。
     fn merge_match_arm_values(
         &mut self,
-        分支值: Vec<(BasicValueEnum<'ctx>, QiType, BasicBlock<'ctx>)>,
-        有空分支: bool,
-        落空可达: bool,
+        arm_vals: Vec<(BasicValueEnum<'ctx>, QiType, BasicBlock<'ctx>)>,
+        has_empty_arm: bool,
+        fallthrough_reachable: bool,
         fallthrough_bb: Option<BasicBlock<'ctx>>,
         end_bb: BasicBlock<'ctx>,
     ) -> Result<Option<(BasicValueEnum<'ctx>, QiType)>, String> {
-        let 清理已产出rc =
+        let cleanup_produced_rc =
             |this: &mut Self, items: &[(BasicValueEnum<'ctx>, QiType, BasicBlock<'ctx>)]| {
                 if !this.arc_enabled() {
                     return;
@@ -657,71 +667,71 @@ impl<'ctx> CodegenBackend<'ctx> {
                 this.builder.position_at_end(end_bb);
             };
 
-        if 有空分支 || 分支值.is_empty() {
-            清理已产出rc(self, &分支值);
+        if has_empty_arm || arm_vals.is_empty() {
+            cleanup_produced_rc(self, &arm_vals);
             return Ok(None);
         }
 
-        let mut 目标 = 分支值[0].1;
-        let mut 兼容 = true;
-        for &(_, t, _) in &分支值[1..] {
-            if t == 目标 {
+        let mut target = arm_vals[0].1;
+        let mut compat = true;
+        for &(_, t, _) in &arm_vals[1..] {
+            if t == target {
                 continue;
             }
-            match (目标, t) {
-                (QiType::整数, QiType::浮点数) | (QiType::浮点数, QiType::整数) => {
-                    目标 = QiType::浮点数;
+            match (target, t) {
+                (QiType::Int, QiType::Float) | (QiType::Float, QiType::Int) => {
+                    target = QiType::Float;
                 }
-                (QiType::布尔, QiType::整数) | (QiType::整数, QiType::布尔) => {
-                    目标 = QiType::整数;
+                (QiType::Bool, QiType::Int) | (QiType::Int, QiType::Bool) => {
+                    target = QiType::Int;
                 }
-                (QiType::布尔, QiType::浮点数) | (QiType::浮点数, QiType::布尔) => {
-                    目标 = QiType::浮点数;
+                (QiType::Bool, QiType::Float) | (QiType::Float, QiType::Bool) => {
+                    target = QiType::Float;
                 }
                 _ => {
-                    兼容 = false;
+                    compat = false;
                     break;
                 }
             }
         }
-        let Some(目标llvm) = self.llvm_basic_type(目标) else {
-            清理已产出rc(self, &分支值);
+        let Some(target_llvm) = self.llvm_basic_type(target) else {
+            cleanup_produced_rc(self, &arm_vals);
             return Ok(None);
         };
-        if !兼容 {
-            清理已产出rc(self, &分支值);
+        if !compat {
+            cleanup_produced_rc(self, &arm_vals);
             return Ok(None);
         }
 
-        let mut 协调后: Vec<(BasicValueEnum<'ctx>, BasicBlock<'ctx>)> =
-            Vec::with_capacity(分支值.len());
-        for (av, at, bb) in 分支值 {
-            let v = if at != 目标 {
+        let mut reconciled: Vec<(BasicValueEnum<'ctx>, BasicBlock<'ctx>)> =
+            Vec::with_capacity(arm_vals.len());
+        for (av, at, bb) in arm_vals {
+            let v = if at != target {
                 if let Some(term) = bb.get_terminator() {
                     self.builder.position_before(&term);
                 }
-                self.coerce_to_type(av, at, 目标)?
+                self.coerce_to_type(av, at, target)?
             } else {
                 av
             };
-            协调后.push((v, bb));
+            reconciled.push((v, bb));
         }
 
         self.builder.position_at_end(end_bb);
         let phi = self
             .builder
-            .build_phi(目标llvm, "match.val")
+            .build_phi(target_llvm, "match.val")
             .map_err(|e| e.to_string())?;
-        for (av, bb) in &协调后 {
+        for (av, bb) in &reconciled {
             phi.add_incoming(&[(av, *bb)]);
         }
-        if 落空可达 {
+        if fallthrough_reachable {
             if let Some(ft_bb) = fallthrough_bb {
-                let zero = 目标llvm.const_zero();
+                let zero = target_llvm.const_zero();
                 phi.add_incoming(&[(&zero, ft_bb)]);
             }
         }
-        Ok(Some((phi.as_basic_value(), 目标)))
+        Ok(Some((phi.as_basic_value(), target)))
     }
 
     /// 单个模式 → i1 命中条件（仅字面量 / 或模式；兜底模式恒真；其余报错）。
@@ -732,8 +742,8 @@ impl<'ctx> CodegenBackend<'ctx> {
         vt: QiType,
     ) -> Result<IntValue<'ctx>, String> {
         match p {
-            MatchPattern::字面量(lit) => self.match_literal_cond(lit, v, vt),
-            MatchPattern::范围模式 {
+            MatchPattern::Literal(lit) => self.match_literal_cond(lit, v, vt),
+            MatchPattern::RangePattern {
                 start,
                 end,
                 inclusive,
@@ -745,8 +755,8 @@ impl<'ctx> CodegenBackend<'ctx> {
                 let i64t = iv.get_type();
                 let mut cond: Option<IntValue<'ctx>> = None;
                 if let Some(s_node) = start {
-                    if let AstNode::字面量表达式(lit) = s_node.as_ref() {
-                        if let LiteralValue::整数(n) = lit.value {
+                    if let AstNode::LiteralExpr(lit) = s_node.as_ref() {
+                        if let LiteralValue::Int(n) = lit.value {
                             let c = self
                                 .builder
                                 .build_int_compare(
@@ -761,8 +771,8 @@ impl<'ctx> CodegenBackend<'ctx> {
                     }
                 }
                 if let Some(e_node) = end {
-                    if let AstNode::字面量表达式(lit) = e_node.as_ref() {
-                        if let LiteralValue::整数(n) = lit.value {
+                    if let AstNode::LiteralExpr(lit) = e_node.as_ref() {
+                        if let LiteralValue::Int(n) = lit.value {
                             let pred = if *inclusive {
                                 IntPredicate::SLE
                             } else {
@@ -789,7 +799,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                 }
                 cond.ok_or_else(|| "匹配：区间模式需要整数起止边界".to_string())
             }
-            MatchPattern::或模式(ps) => {
+            MatchPattern::OrPattern(ps) => {
                 let mut acc: Option<IntValue<'ctx>> = None;
                 for sub in ps {
                     let c = self.match_pattern_cond(sub, v, vt)?;
@@ -803,7 +813,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                 }
                 acc.ok_or_else(|| "匹配：空的或模式".to_string())
             }
-            MatchPattern::通配符 | MatchPattern::变量绑定(_) => {
+            MatchPattern::Wildcard | MatchPattern::Binding(_) => {
                 Ok(self.ctx.bool_type().const_int(1, false))
             }
             _ => Err(
@@ -821,7 +831,7 @@ impl<'ctx> CodegenBackend<'ctx> {
         vt: QiType,
     ) -> Result<IntValue<'ctx>, String> {
         match lit {
-            LiteralValue::整数(n) => {
+            LiteralValue::Int(n) => {
                 if !v.is_int_value() {
                     return Err("匹配：整数模式但目标不是整数".to_string());
                 }
@@ -831,7 +841,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                     .build_int_compare(IntPredicate::EQ, iv, c, "match.int")
                     .map_err(|e| e.to_string())
             }
-            LiteralValue::字符(ch) => {
+            LiteralValue::Char(ch) => {
                 if !v.is_int_value() {
                     return Err("匹配：字符模式但目标不是整数/字符".to_string());
                 }
@@ -841,7 +851,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                     .build_int_compare(IntPredicate::EQ, iv, c, "match.chr")
                     .map_err(|e| e.to_string())
             }
-            LiteralValue::布尔(b) => {
+            LiteralValue::Bool(b) => {
                 if !v.is_int_value() {
                     return Err("匹配：布尔模式但目标不是布尔".to_string());
                 }
@@ -851,7 +861,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                     .build_int_compare(IntPredicate::EQ, iv, c, "match.bool")
                     .map_err(|e| e.to_string())
             }
-            LiteralValue::浮点数(f) => {
+            LiteralValue::Float(f) => {
                 if !v.is_float_value() {
                     return Err("匹配：浮点模式但目标不是浮点数".to_string());
                 }
@@ -861,8 +871,8 @@ impl<'ctx> CodegenBackend<'ctx> {
                     .build_float_compare(FloatPredicate::OEQ, fv, c, "match.flt")
                     .map_err(|e| e.to_string())
             }
-            LiteralValue::字符串(s) => {
-                if vt != QiType::字符串 || !v.is_pointer_value() {
+            LiteralValue::String(s) => {
+                if vt != QiType::String || !v.is_pointer_value() {
                     return Err("匹配：字符串模式但目标不是字符串".to_string());
                 }
                 let lit_ptr = self.emit_immortal_string(s, "qi.match.str")?;

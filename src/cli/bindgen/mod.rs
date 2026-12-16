@@ -57,137 +57,143 @@ use types::{
 /// 生成选项（由 CLI 层填好后交给 [`运行`]）。
 pub struct BindgenOptions {
     /// C 头文件路径。
-    pub 头文件: PathBuf,
+    pub header: PathBuf,
     /// 外部块的库名（`外部 "<库>"`）。空串表示不额外链接。
-    pub 库: String,
+    pub library: String,
     /// 只收这些前缀的函数（可给多个，任一命中即收）。空 = 全收。
-    pub 前缀: Vec<String>,
+    pub prefix: Vec<String>,
     /// 连被 `#include` 进来的头文件里的声明一起收（默认只收目标头文件自身的）。
-    pub 全部头文件: bool,
+    pub all_headers: bool,
     /// 不生成 `常量`（宏 + 枚举）。
-    pub 无常量: bool,
+    pub no_consts: bool,
     /// 透传给 clang 的 `-I` 目录。
-    pub 包含目录: Vec<PathBuf>,
+    pub include_dirs: Vec<PathBuf>,
     /// 透传给 clang 的任意其他参数（`-D`、`-std=` 等）。
-    pub clang参数: Vec<String>,
+    pub clang_args: Vec<String>,
     /// 记进生成文件注释的命令行原文。
-    pub 命令行: String,
+    pub cmdline: String,
 }
 
 /// 生成结果：qi 源码文本 + 统计（CLI 层打摘要用）。
 pub struct BindgenOutput {
-    pub 源码: String,
-    pub 函数数: usize,
-    pub 常量数: usize,
-    pub 跳过数: usize,
+    pub source: String,
+    pub fn_count: usize,
+    pub const_count: usize,
+    pub skip_count: usize,
 }
 
 /// 一条生成出来的外部函数。
 struct ExternFnDecl {
-    名字: String,
-    参数: Vec<(String, TypeMapping)>,
-    返回: TypeMapping,
+    name: String,
+    params: Vec<(String, TypeMapping)>,
+    ret: TypeMapping,
     /// C 侧返回的是窄有符号整数（int/short/…）—— 行尾要标注。
-    窄返回: bool,
+    narrow_ret: bool,
 }
 
 /// 一条常量（宏或枚举值）。
 struct ConstItem {
-    名字: String,
-    值: String,
-    来源: &'static str,
+    name: String,
+    val: String,
+    source_url: &'static str,
 }
 
 /// 被跳过的东西：名字 + 人话原因。
 struct SkippedItem {
-    名字: String,
-    原因: String,
+    name: String,
+    reason: String,
 }
 
 // ───────────────────────── 入口 ─────────────────────────
 
 /// 跑一次生成。所有失败都返回人话错误（CLI 层直接打出去）。
 pub fn run_bindgen(opts: &BindgenOptions) -> Result<BindgenOutput, String> {
-    let 头文件 = opts
-        .头文件
+    let header = opts
+        .header
         .canonicalize()
-        .map_err(|e| format!("读不到头文件 {:?}：{}", opts.头文件, e))?;
+        .map_err(|e| format!("读不到头文件 {:?}：{}", opts.header, e))?;
 
-    let ast = dump_clang_ast(&头文件, opts)?;
+    let ast = dump_clang_ast(&header, opts)?;
     let tu = ast
         .get("inner")
         .and_then(|v| v.as_array())
         .ok_or_else(|| "clang 的 AST JSON 里没有顶层声明（inner）—— 头文件是空的？".to_string())?;
 
-    let 别名表 = collect_typedefs(tu);
+    let alias_table = collect_typedefs(tu);
 
-    let mut 函数表: Vec<ExternFnDecl> = Vec::new();
-    let mut 常量表: Vec<ConstItem> = Vec::new();
-    let mut 跳过表: Vec<SkippedItem> = Vec::new();
-    let mut 已见函数: HashSet<String> = HashSet::new();
-    let mut 已见常量: HashSet<String> = HashSet::new();
+    let mut fn_table: Vec<ExternFnDecl> = Vec::new();
+    let mut const_table: Vec<ConstItem> = Vec::new();
+    let mut skip_list: Vec<SkippedItem> = Vec::new();
+    let mut seen_fns: HashSet<String> = HashSet::new();
+    let mut seen_consts: HashSet<String> = HashSet::new();
 
     // clang 的 JSON 位置信息是「变了才打」的增量编码：同一个文件里连续几个声明，
     // 只有第一个带 file 字段。所以得按文档顺序走一遍，自己维护「当前文件」。
     // glibc 把声明拆进 bits/*.h，只认「文件名相等」会一个函数都收不到。
-    let 直接包含 = direct_includes(opts, &头文件);
-    let mut 当前文件 = String::new();
-    for 节点 in tu {
-        if let Some(l) = 节点.get("loc") {
-            collect_header_files(l, &mut 当前文件);
+    let direct_include = direct_includes(opts, &header);
+    let mut current_file = String::new();
+    for node in tu {
+        if let Some(l) = node.get("loc") {
+            collect_header_files(l, &mut current_file);
         }
-        let 本节点文件 = 当前文件.clone();
+        let node_file = current_file.clone();
         // 先把子树走完（保持文件跟踪对下一个兄弟节点准确），再处理本节点。
-        if let Some(r) = 节点.get("range") {
-            collect_header_files(r, &mut 当前文件);
+        if let Some(r) = node.get("range") {
+            collect_header_files(r, &mut current_file);
         }
-        if let Some(内) = 节点.get("inner").and_then(|v| v.as_array()) {
-            for 子 in 内 {
-                walk_ast_subtree(子, &mut 当前文件);
+        if let Some(inner) = node.get("inner").and_then(|v| v.as_array()) {
+            for child in inner {
+                walk_ast_subtree(child, &mut current_file);
             }
         }
 
-        if !opts.全部头文件 && !belongs_to_header(&本节点文件, &头文件, &直接包含)
-        {
+        if !opts.all_headers && !belongs_to_header(&node_file, &header, &direct_include) {
             continue;
         }
-        if 节点.get("isImplicit").and_then(|v| v.as_bool()) == Some(true) {
+        if node.get("isImplicit").and_then(|v| v.as_bool()) == Some(true) {
             continue;
         }
 
-        match 节点.get("kind").and_then(|v| v.as_str()) {
-            Some("FunctionDecl") => {
-                collect_functions(节点, &别名表, opts, &mut 已见函数, &mut 函数表, &mut 跳过表)
+        match node.get("kind").and_then(|v| v.as_str()) {
+            Some("FunctionDecl") => collect_functions(
+                node,
+                &alias_table,
+                opts,
+                &mut seen_fns,
+                &mut fn_table,
+                &mut skip_list,
+            ),
+            Some("EnumDecl") if !opts.no_consts => {
+                collect_enums(node, &mut seen_consts, &mut const_table)
             }
-            Some("EnumDecl") if !opts.无常量 => collect_enums(节点, &mut 已见常量, &mut 常量表),
             _ => {}
         }
     }
 
-    if !opts.无常量 {
-        collect_macros(opts, &头文件, &mut 已见常量, &mut 常量表)?;
+    if !opts.no_consts {
+        collect_macros(opts, &header, &mut seen_consts, &mut const_table)?;
     }
 
     // 常量名与函数名撞了就让函数赢（函数是主角），常量改记进跳过清单。
-    let 函数名集: HashSet<&str> = 函数表.iter().map(|f| f.名字.as_str()).collect();
-    let mut 保留常量 = Vec::new();
-    for c in 常量表 {
-        if 函数名集.contains(c.名字.as_str()) {
-            跳过表.push(SkippedItem {
-                名字: c.名字,
-                原因: "常量名与同名函数冲突（外部函数与常量共用命名空间）".to_string(),
+    let fn_name_set: HashSet<&str> = fn_table.iter().map(|f| f.name.as_str()).collect();
+    let mut keep_consts = Vec::new();
+    for c in const_table {
+        if fn_name_set.contains(c.name.as_str()) {
+            skip_list.push(SkippedItem {
+                name: c.name,
+                reason: "常量名与同名函数冲突（外部函数与常量共用命名空间）".to_string(),
             });
         } else {
-            保留常量.push(c);
+            keep_consts.push(c);
         }
     }
 
-    let 源码 = render_qi_bindings(opts, &头文件, &函数表, &保留常量, &跳过表);
+    let source = render_qi_bindings(opts, &header, &fn_table, &keep_consts, &skip_list);
     Ok(BindgenOutput {
-        源码,
-        函数数: 函数表.len(),
-        常量数: 保留常量.len(),
-        跳过数: 跳过表.len(),
+        source,
+        fn_count: fn_table.len(),
+        const_count: keep_consts.len(),
+        skip_count: skip_list.len(),
     })
 }
 
@@ -197,31 +203,31 @@ fn clang_bin() -> String {
     std::env::var("QI_CLANG").unwrap_or_else(|_| "clang".to_string())
 }
 
-fn dump_clang_ast(头文件: &Path, opts: &BindgenOptions) -> Result<Value, String> {
+fn dump_clang_ast(header: &Path, opts: &BindgenOptions) -> Result<Value, String> {
     let mut cmd = Command::new(clang_bin());
     cmd.args(["-Xclang", "-ast-dump=json", "-fsyntax-only"]);
-    for d in &opts.包含目录 {
+    for d in &opts.include_dirs {
         cmd.arg("-I").arg(d);
     }
-    for a in &opts.clang参数 {
+    for a in &opts.clang_args {
         cmd.arg(a);
     }
-    cmd.arg(头文件);
-    let 输出 = cmd.output().map_err(|e| {
+    cmd.arg(header);
+    let output = cmd.output().map_err(|e| {
         format!(
             "跑不起来 clang（{}）：{} —— 需要本机装有 clang。",
             clang_bin(),
             e
         )
     })?;
-    if 输出.stdout.is_empty() {
+    if output.stdout.is_empty() {
         return Err(format!(
             "clang 没有产出 AST：\n{}",
-            String::from_utf8_lossy(&输出.stderr)
+            String::from_utf8_lossy(&output.stderr)
         ));
     }
     // clang 对系统头文件常有一堆 warning，只要 AST 出来了就不当失败。
-    serde_json::from_slice(&输出.stdout).map_err(|e| format!("clang 的 AST JSON 解析失败：{}", e))
+    serde_json::from_slice(&output.stdout).map_err(|e| format!("clang 的 AST JSON 解析失败：{}", e))
 }
 
 /// 宏常量走 `-E -dD`：`-dD` 把 `#define` 留在预处理输出里，行标记
@@ -229,63 +235,63 @@ fn dump_clang_ast(头文件: &Path, opts: &BindgenOptions) -> Result<Value, Stri
 /// `-dM` 只给一份「最终宏表」，没有文件归属，收进来会混一堆编译器内建宏。
 fn collect_macros(
     opts: &BindgenOptions,
-    头文件: &Path,
-    已见: &mut HashSet<String>,
-    出: &mut Vec<ConstItem>,
+    header: &Path,
+    seen: &mut HashSet<String>,
+    out: &mut Vec<ConstItem>,
 ) -> Result<(), String> {
     let mut cmd = Command::new(clang_bin());
     cmd.args(["-E", "-dD"]);
-    for d in &opts.包含目录 {
+    for d in &opts.include_dirs {
         cmd.arg("-I").arg(d);
     }
-    for a in &opts.clang参数 {
+    for a in &opts.clang_args {
         cmd.arg(a);
     }
-    cmd.arg(头文件);
-    let 输出 = cmd
+    cmd.arg(header);
+    let output = cmd
         .output()
         .map_err(|e| format!("跑不起来 clang 预处理：{}", e))?;
-    let 文本 = String::from_utf8_lossy(&输出.stdout);
+    let text = String::from_utf8_lossy(&output.stdout);
 
     // 宏跟函数同一条规矩：glibc 的 math.h 把宏也散在 bits/ 里。
-    let 直接包含 = direct_includes(opts, 头文件);
-    let mut 当前文件 = String::new();
-    for 行 in 文本.lines() {
-        let 行 = 行.trim_start();
-        if let Some(剩) = 行.strip_prefix("# ") {
-            if let Some(f) = line_marker_file(剩) {
-                当前文件 = f;
+    let direct_include = direct_includes(opts, header);
+    let mut current_file = String::new();
+    for line in text.lines() {
+        let line = line.trim_start();
+        if let Some(rem) = line.strip_prefix("# ") {
+            if let Some(f) = line_marker_file(rem) {
+                current_file = f;
             }
             continue;
         }
-        let Some(剩) = 行.strip_prefix("#define ") else {
+        let Some(rem) = line.strip_prefix("#define ") else {
             continue;
         };
-        if !opts.全部头文件 && !belongs_to_header(&当前文件, 头文件, &直接包含) {
+        if !opts.all_headers && !belongs_to_header(&current_file, header, &direct_include) {
             continue;
         }
-        let 剩 = 剩.trim();
-        let 名结束 = 剩
+        let rem = rem.trim();
+        let name_end = rem
             .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-            .unwrap_or(剩.len());
-        let 名 = &剩[..名结束];
-        if 名.is_empty() || 名.starts_with('_') {
+            .unwrap_or(rem.len());
+        let nm = &rem[..name_end];
+        if nm.is_empty() || nm.starts_with('_') {
             continue; // 下划线开头是编译器/实现保留名，噪音。
         }
-        let 尾 = &剩[名结束..];
-        if 尾.starts_with('(') {
+        let tail = &rem[name_end..];
+        if tail.starts_with('(') {
             continue; // 函数式宏，不是常量。
         }
-        let Some(值) = parse_numeric_macro(尾.trim()) else {
+        let Some(val) = parse_numeric_macro(tail.trim()) else {
             continue;
         };
-        if !已见.insert(名.to_string()) {
+        if !seen.insert(nm.to_string()) {
             continue;
         }
-        出.push(ConstItem {
-            名字: 名.to_string(),
-            值,
-            来源: "宏",
+        out.push(ConstItem {
+            name: nm.to_string(),
+            val,
+            source_url: "宏",
         });
     }
     Ok(())
@@ -298,43 +304,46 @@ fn collect_macros(
 /// `"/x/tests/\347\273\221\345\256\232.../bianjiao.h"`。只吃掉反斜杠的话，
 /// 文件名会变成一串数字，跟目标头文件永远对不上 —— 表现是「中文目录下所有
 /// #define 常量静默消失，enum 却好好的」（enum 走 AST JSON，那边是正经 UTF-8）。
-fn line_marker_file(剩: &str) -> Option<String> {
-    let 起 = 剩.find('"')? + 1;
-    let 字节 = 剩.as_bytes();
-    let mut 出: Vec<u8> = Vec::new();
-    let mut i = 起;
-    while i < 字节.len() {
-        match 字节[i] {
-            b'"' => return Some(String::from_utf8_lossy(&出).into_owned()),
+fn line_marker_file(rem: &str) -> Option<String> {
+    let start_pos = rem.find('"')? + 1;
+    let byte_val = rem.as_bytes();
+    let mut out: Vec<u8> = Vec::new();
+    let mut i = start_pos;
+    while i < byte_val.len() {
+        match byte_val[i] {
+            b'"' => return Some(String::from_utf8_lossy(&out).into_owned()),
             b'\\' => {
                 i += 1;
-                if i >= 字节.len() {
+                if i >= byte_val.len() {
                     break;
                 }
-                let c = 字节[i];
+                let c = byte_val[i];
                 if c.is_ascii_digit() && c < b'8' {
                     // 八进制转义，最多三位
-                    let mut 值: u32 = 0;
-                    let mut 位 = 0;
-                    while i < 字节.len() && 位 < 3 && 字节[i].is_ascii_digit() && 字节[i] < b'8'
+                    let mut val: u32 = 0;
+                    let mut bits = 0;
+                    while i < byte_val.len()
+                        && bits < 3
+                        && byte_val[i].is_ascii_digit()
+                        && byte_val[i] < b'8'
                     {
-                        值 = 值 * 8 + (字节[i] - b'0') as u32;
+                        val = val * 8 + (byte_val[i] - b'0') as u32;
                         i += 1;
-                        位 += 1;
+                        bits += 1;
                     }
-                    出.push(值 as u8);
+                    out.push(val as u8);
                     continue;
                 }
-                出.push(match c {
+                out.push(match c {
                     b'n' => b'\n',
                     b't' => b'\t',
                     b'r' => b'\r',
-                    其他 => 其他, // \" \\ \' 等原样
+                    other => other, // \" \\ \' 等原样
                 });
                 i += 1;
             }
-            其他 => {
-                出.push(其他);
+            other => {
+                out.push(other);
                 i += 1;
             }
         }
@@ -346,27 +355,27 @@ fn line_marker_file(剩: &str) -> Option<String> {
 
 /// 递归更新「当前文件」。只认直接的 file 字段，不认 includedFrom
 /// （那是「谁 include 了我」，不是当前位置）。
-fn collect_header_files(pos: &Value, 当前: &mut String) {
+fn collect_header_files(pos: &Value, curr: &mut String) {
     if let Some(f) = pos.get("file").and_then(|v| v.as_str()) {
-        *当前 = f.to_string();
+        *curr = f.to_string();
     }
     for k in ["begin", "end", "spellingLoc", "expansionLoc"] {
-        if let Some(子) = pos.get(k) {
-            collect_header_files(子, 当前);
+        if let Some(child) = pos.get(k) {
+            collect_header_files(child, curr);
         }
     }
 }
 
-fn walk_ast_subtree(节点: &Value, 当前: &mut String) {
-    if let Some(l) = 节点.get("loc") {
-        collect_header_files(l, 当前);
+fn walk_ast_subtree(node: &Value, curr: &mut String) {
+    if let Some(l) = node.get("loc") {
+        collect_header_files(l, curr);
     }
-    if let Some(r) = 节点.get("range") {
-        collect_header_files(r, 当前);
+    if let Some(r) = node.get("range") {
+        collect_header_files(r, curr);
     }
-    if let Some(内) = 节点.get("inner").and_then(|v| v.as_array()) {
-        for 子 in 内 {
-            walk_ast_subtree(子, 当前);
+    if let Some(inner) = node.get("inner").and_then(|v| v.as_array()) {
+        for child in inner {
+            walk_ast_subtree(child, curr);
         }
     }
 }
@@ -390,16 +399,16 @@ fn is_same_file(a: &str, b: &Path) -> bool {
 ///
 /// 只放行深度 1，不放行整棵包含树：math.h 也会拉进 features.h / stddef.h，
 /// 那些该由用户单独绑，不该混进 libm 的绑定里。
-fn belongs_to_header(文件: &str, 头文件: &Path, 直接包含: &HashSet<PathBuf>) -> bool {
-    if is_same_file(文件, 头文件) {
+fn belongs_to_header(file: &str, header: &Path, direct_include: &HashSet<PathBuf>) -> bool {
+    if is_same_file(file, header) {
         return true;
     }
-    if 文件.is_empty() {
+    if file.is_empty() {
         return false;
     }
-    let p = Path::new(文件);
-    let 规范 = p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
-    直接包含.contains(&规范)
+    let p = Path::new(file);
+    let canonical = p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    direct_include.contains(&canonical)
 }
 
 /// 跑一遍预处理，从行标记的进/出栈算出目标头文件**直接**包含了哪些头。
@@ -407,28 +416,28 @@ fn belongs_to_header(文件: &str, 头文件: &Path, 直接包含: &HashSet<Path
 /// 行标记形如 `# 1 "/usr/include/bits/mathcalls.h" 1`，末尾的 `1` = 进入新文件、
 /// `2` = 返回上一层。维护一个栈，凡是「栈顶是目标头时进入的那个文件」就是深度 1。
 /// 拿不到（clang 跑不起来等）就返回空集 —— 退化成原来的「只认本文件」，不会更糟。
-fn direct_includes(opts: &BindgenOptions, 头文件: &Path) -> HashSet<PathBuf> {
-    let mut 出: HashSet<PathBuf> = HashSet::new();
+fn direct_includes(opts: &BindgenOptions, header: &Path) -> HashSet<PathBuf> {
+    let mut out: HashSet<PathBuf> = HashSet::new();
     let mut cmd = Command::new(clang_bin());
     cmd.arg("-E");
-    for d in &opts.包含目录 {
+    for d in &opts.include_dirs {
         cmd.arg("-I").arg(d);
     }
-    for a in &opts.clang参数 {
+    for a in &opts.clang_args {
         cmd.arg(a);
     }
-    cmd.arg(头文件);
-    let Ok(输出) = cmd.output() else {
-        return 出;
+    cmd.arg(header);
+    let Ok(output) = cmd.output() else {
+        return out;
     };
-    let 文本 = String::from_utf8_lossy(&输出.stdout);
+    let text = String::from_utf8_lossy(&output.stdout);
 
-    let mut 栈: Vec<PathBuf> = Vec::new();
-    for 行 in 文本.lines() {
-        let Some(剩) = 行.trim_start().strip_prefix("# ") else {
+    let mut stack: Vec<PathBuf> = Vec::new();
+    for line in text.lines() {
+        let Some(rem) = line.trim_start().strip_prefix("# ") else {
             continue;
         };
-        let Some(f) = line_marker_file(剩) else {
+        let Some(f) = line_marker_file(rem) else {
             continue;
         };
         // `<built-in>` / `<command line>` / `<scratch space>` 是预处理器的伪文件，
@@ -438,137 +447,137 @@ fn direct_includes(opts: &BindgenOptions, 头文件: &Path) -> HashSet<PathBuf> 
             continue;
         }
         let p = Path::new(&f);
-        let 规范 = p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+        let canonical = p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
         // 标记末尾的 1/2 是进栈/出栈；两者都没有就是同一文件内的行号重置。
-        let 尾: Vec<&str> = 剩
+        let tail: Vec<&str> = rem
             .rsplit('"')
             .next()
             .unwrap_or("")
             .split_whitespace()
             .collect();
-        if 尾.contains(&"1") {
-            if 栈
+        if tail.contains(&"1") {
+            if stack
                 .last()
-                .map(|t| is_same_file(&t.to_string_lossy(), 头文件))
+                .map(|t| is_same_file(&t.to_string_lossy(), header))
                 == Some(true)
             {
-                出.insert(规范.clone());
+                out.insert(canonical.clone());
             }
-            栈.push(规范);
-        } else if 尾.contains(&"2") {
-            栈.pop();
+            stack.push(canonical);
+        } else if tail.contains(&"2") {
+            stack.pop();
             // 返回后栈顶就是当前文件，行标记给的正是它，保持栈与文本同步。
-            if 栈.last() != Some(&规范) {
-                栈.push(规范);
+            if stack.last() != Some(&canonical) {
+                stack.push(canonical);
             }
-        } else if 栈.is_empty() {
-            栈.push(规范); // 最开头那条 `# 1 "目标.h"`，没有 flag
+        } else if stack.is_empty() {
+            stack.push(canonical); // 最开头那条 `# 1 "目标.h"`，没有 flag
         }
     }
-    出
+    out
 }
 
 /// typedef 名 → 底层类型串。clang 只对「最外层是 typedef」的类型给
 /// desugaredQualType：`uLong` 有，`Bytef *`（指针里面才是 typedef）没有。
 /// 所以自己建一张表，按名字逐步展开。
-fn collect_typedefs(顶层: &[Value]) -> HashMap<String, String> {
-    let mut 表 = HashMap::new();
-    collect_typedefs_rec(顶层, &mut 表);
-    表
+fn collect_typedefs(top_level: &[Value]) -> HashMap<String, String> {
+    let mut table = HashMap::new();
+    collect_typedefs_rec(top_level, &mut table);
+    table
 }
 
-fn collect_typedefs_rec(节点集: &[Value], 表: &mut HashMap<String, String>) {
-    for n in 节点集 {
+fn collect_typedefs_rec(node_set: &[Value], table: &mut HashMap<String, String>) {
+    for n in node_set {
         if n.get("kind").and_then(|v| v.as_str()) == Some("TypedefDecl") {
-            if let (Some(名), Some(t)) = (
+            if let (Some(nm), Some(t)) = (
                 n.get("name").and_then(|v| v.as_str()),
                 n.get("type")
                     .and_then(|t| t.get("qualType"))
                     .and_then(|v| v.as_str()),
             ) {
-                表.entry(名.to_string()).or_insert_with(|| t.to_string());
+                table.entry(nm.to_string()).or_insert_with(|| t.to_string());
             }
         }
         // 嵌在 extern "C" / 记录体里的 typedef 也要收。
-        if let Some(内) = n.get("inner").and_then(|v| v.as_array()) {
-            collect_typedefs_rec(内, 表);
+        if let Some(inner) = n.get("inner").and_then(|v| v.as_array()) {
+            collect_typedefs_rec(inner, table);
         }
     }
 }
 
 fn collect_functions(
-    节点: &Value,
-    别名: &HashMap<String, String>,
+    node: &Value,
+    alias: &HashMap<String, String>,
     opts: &BindgenOptions,
-    已见: &mut HashSet<String>,
-    出: &mut Vec<ExternFnDecl>,
-    跳过: &mut Vec<SkippedItem>,
+    seen: &mut HashSet<String>,
+    out: &mut Vec<ExternFnDecl>,
+    skipped: &mut Vec<SkippedItem>,
 ) {
-    let Some(名) = 节点.get("name").and_then(|v| v.as_str()) else {
+    let Some(nm) = node.get("name").and_then(|v| v.as_str()) else {
         return;
     };
-    if 名.starts_with("__") {
+    if nm.starts_with("__") {
         return; // 编译器内建，不是库 API。
     }
-    if !opts.前缀.is_empty() && !opts.前缀.iter().any(|p| 名.starts_with(p.as_str())) {
+    if !opts.prefix.is_empty() && !opts.prefix.iter().any(|p| nm.starts_with(p.as_str())) {
         return;
     }
     // 重复声明（头文件里前向声明 + 正式声明）只留第一条。
-    if !已见.insert(名.to_string()) {
+    if !seen.insert(nm.to_string()) {
         return;
     }
 
-    let 记跳过 = |跳过: &mut Vec<SkippedItem>, 原因: String| {
-        跳过.push(SkippedItem {
-            名字: 名.to_string(),
-            原因,
+    let record_skip = |skipped: &mut Vec<SkippedItem>, reason: String| {
+        skipped.push(SkippedItem {
+            name: nm.to_string(),
+            reason,
         })
     };
 
-    if 节点.get("variadic").and_then(|v| v.as_bool()) == Some(true) {
-        记跳过(
-            跳过,
+    if node.get("variadic").and_then(|v| v.as_bool()) == Some(true) {
+        record_skip(
+            skipped,
             "变参函数（`...`）—— qi 的外部块不支持变参".to_string(),
         );
         return;
     }
-    if 节点.get("storageClass").and_then(|v| v.as_str()) == Some("static") {
-        记跳过(
-            跳过,
+    if node.get("storageClass").and_then(|v| v.as_str()) == Some("static") {
+        record_skip(
+            skipped,
             "头文件里的 static 定义 —— 内部链接，库里没有这个符号".to_string(),
         );
         return;
     }
-    if has_function_body(节点) {
-        记跳过(
-            跳过,
+    if has_function_body(node) {
+        record_skip(
+            skipped,
             "头文件里带函数体（inline 定义）—— 库里未必有外部符号".to_string(),
         );
         return;
     }
 
-    let 函数类型 = 节点.get("type").map(get_type_str).unwrap_or_default();
-    let Some(返回串) = split_ret_type(&函数类型.1) else {
-        记跳过(跳过, format!("看不懂的函数类型 `{}`", 函数类型.1));
+    let fn_type = node.get("type").map(get_type_str).unwrap_or_default();
+    let Some(ret_str) = split_ret_type(&fn_type.1) else {
+        record_skip(skipped, format!("看不懂的函数类型 `{}`", fn_type.1));
         return;
     };
-    let 返回 = match map_c_type(&返回串, &函数类型.0, 别名, TypePos::返回) {
+    let ret = match map_c_type(&ret_str, &fn_type.0, alias, TypePos::Return) {
         Ok(t) => t,
         Err(e) => {
-            记跳过(跳过, format!("返回类型 {}", e));
+            record_skip(skipped, format!("返回类型 {}", e));
             return;
         }
     };
-    if matches!(返回, TypeMapping::函数(..)) {
-        记跳过(
-            跳过,
+    if matches!(ret, TypeMapping::Function(..)) {
+        record_skip(
+            skipped,
             "返回函数指针 —— qi 外部块的返回位不收函数类型".to_string(),
         );
         return;
     }
 
-    let mut 参数 = Vec::new();
-    let 形参: Vec<&Value> = 节点
+    let mut params = Vec::new();
+    let formal_params: Vec<&Value> = node
         .get("inner")
         .and_then(|v| v.as_array())
         .map(|a| {
@@ -577,40 +586,39 @@ fn collect_functions(
                 .collect()
         })
         .unwrap_or_default();
-    for (i, p) in 形参.iter().enumerate() {
-        let (原, 用) = p.get("type").map(get_type_str).unwrap_or_default();
-        let t = match map_c_type(&用, &原, 别名, TypePos::参数) {
+    for (i, p) in formal_params.iter().enumerate() {
+        let (orig, used) = p.get("type").map(get_type_str).unwrap_or_default();
+        let t = match map_c_type(&used, &orig, alias, TypePos::Param) {
             Ok(t) => t,
             Err(e) => {
-                记跳过(跳过, format!("第 {} 个参数 {}", i + 1, e));
+                record_skip(skipped, format!("第 {} 个参数 {}", i + 1, e));
                 return;
             }
         };
-        if t == TypeMapping::空 {
-            记跳过(跳过, format!("第 {} 个参数是 void", i + 1));
+        if t == TypeMapping::Void {
+            record_skip(skipped, format!("第 {} 个参数是 void", i + 1));
             return;
         }
         // C 允许不写形参名（`int f(int, char*)`），qi 的签名要名字，补一个。
-        let 名 = p
+        let nm = p
             .get("name")
             .and_then(|v| v.as_str())
             .filter(|s| !s.is_empty())
             .map(|s| s.to_string())
             .unwrap_or_else(|| format!("arg{}", i + 1));
-        参数.push((名, t));
+        params.push((nm, t));
     }
 
-    出.push(ExternFnDecl {
-        名字: 名.to_string(),
-        参数,
-        返回,
-        窄返回: is_narrow_signed_int(&resolve_typedef(&返回串, 别名)),
+    out.push(ExternFnDecl {
+        name: nm.to_string(),
+        params,
+        ret,
+        narrow_ret: is_narrow_signed_int(&resolve_typedef(&ret_str, alias)),
     });
 }
 
-fn has_function_body(节点: &Value) -> bool {
-    节点
-        .get("inner")
+fn has_function_body(node: &Value) -> bool {
+    node.get("inner")
         .and_then(|v| v.as_array())
         .map(|a| {
             a.iter()
@@ -619,41 +627,40 @@ fn has_function_body(节点: &Value) -> bool {
         .unwrap_or(false)
 }
 
-fn collect_enums(节点: &Value, 已见: &mut HashSet<String>, 出: &mut Vec<ConstItem>) {
-    let Some(内) = 节点.get("inner").and_then(|v| v.as_array()) else {
+fn collect_enums(node: &Value, seen: &mut HashSet<String>, out: &mut Vec<ConstItem>) {
+    let Some(inner) = node.get("inner").and_then(|v| v.as_array()) else {
         return;
     };
     // C 的枚举：不写 `= n` 就是「上一个 + 1」，第一个默认 0。
-    let mut 下一个: i64 = 0;
-    for c in 内 {
+    let mut next_val: i64 = 0;
+    for c in inner {
         if c.get("kind").and_then(|v| v.as_str()) != Some("EnumConstantDecl") {
             continue;
         }
-        let Some(名) = c.get("name").and_then(|v| v.as_str()) else {
+        let Some(nm) = c.get("name").and_then(|v| v.as_str()) else {
             continue;
         };
-        let 值 = find_explicit_enum_val(c).unwrap_or(下一个);
-        下一个 = 值.saturating_add(1);
-        if 名.starts_with('_') || !已见.insert(名.to_string()) {
+        let val = find_explicit_enum_val(c).unwrap_or(next_val);
+        next_val = val.saturating_add(1);
+        if nm.starts_with('_') || !seen.insert(nm.to_string()) {
             continue;
         }
-        出.push(ConstItem {
-            名字: 名.to_string(),
-            值: 值.to_string(),
-            来源: "枚举",
+        out.push(ConstItem {
+            name: nm.to_string(),
+            val: val.to_string(),
+            source_url: "枚举",
         });
     }
 }
 
 /// 枚举值写了 `= 表达式` 时，clang 会挂一个带 value 的 ConstantExpr。
-fn find_explicit_enum_val(节点: &Value) -> Option<i64> {
-    if let Some(v) = 节点.get("value").and_then(|v| v.as_str()) {
+fn find_explicit_enum_val(node: &Value) -> Option<i64> {
+    if let Some(v) = node.get("value").and_then(|v| v.as_str()) {
         if let Ok(n) = v.parse::<i64>() {
             return Some(n);
         }
     }
-    节点
-        .get("inner")
+    node.get("inner")
         .and_then(|v| v.as_array())
         .and_then(|a| a.iter().find_map(find_explicit_enum_val))
 }
@@ -662,106 +669,113 @@ fn find_explicit_enum_val(节点: &Value) -> Option<i64> {
 
 fn render_qi_bindings(
     opts: &BindgenOptions,
-    头文件: &Path,
-    函数表: &[ExternFnDecl],
-    常量表: &[ConstItem],
-    跳过表: &[SkippedItem],
+    header: &Path,
+    fn_table: &[ExternFnDecl],
+    const_table: &[ConstItem],
+    skip_list: &[SkippedItem],
 ) -> String {
-    let mut 出 = String::new();
-    let 窄数 = 函数表.iter().filter(|f| f.窄返回).count();
+    let mut out = String::new();
+    let narrow_count = fn_table.iter().filter(|f| f.narrow_ret).count();
 
-    出.push_str("// 由 `qi 绑定` 自动生成 —— 请勿手改。头文件变了就重新生成一遍。\n");
-    出.push_str(&format!("// 命令：{}\n", opts.命令行));
-    出.push_str(&format!("// 头文件：{}\n", 头文件.display()));
-    出.push_str(&format!(
+    out.push_str("// 由 `qi 绑定` 自动生成 —— 请勿手改。头文件变了就重新生成一遍。\n");
+    out.push_str(&format!("// 命令：{}\n", opts.cmdline));
+    out.push_str(&format!("// 头文件：{}\n", header.display()));
+    out.push_str(&format!(
         "// 生成日期：{}\n",
         chrono::Local::now().format("%Y-%m-%d")
     ));
-    出.push_str(&format!(
+    out.push_str(&format!(
         "// 链接：{}\n",
-        if opts.库.is_empty() {
+        if opts.library.is_empty() {
             "（库名为空，不额外链接）".to_string()
         } else {
-            format!("外部 \"{}\"", opts.库)
+            format!("外部 \"{}\"", opts.library)
         }
     ));
-    出.push_str(&format!(
+    out.push_str(&format!(
         "// 统计：函数 {} 个，常量 {} 个，跳过 {} 项。\n",
-        函数表.len(),
-        常量表.len(),
-        跳过表.len()
+        fn_table.len(),
+        const_table.len(),
+        skip_list.len()
     ));
-    出.push_str("//\n");
-    出.push_str("// 类型映射：\n");
-    出.push_str("//   int / long / size_t / int64_t / enum ...  → 整数\n");
-    出.push_str("//   float / double                            → 浮点数\n");
-    出.push_str(
+    out.push_str("//\n");
+    out.push_str("// 类型映射：\n");
+    out.push_str("//   int / long / size_t / int64_t / enum ...  → 整数\n");
+    out.push_str("//   float / double                            → 浮点数\n");
+    out.push_str(
         "//   const char* 形参 / char* 返回             → 字符串（返回值在调用点拷成 qi 堆串）\n",
     );
-    出.push_str("//   非 const 的 char* 形参                    → 指针（多半是输出缓冲区，别拿 qi 串去接）\n");
-    出.push_str(
+    out.push_str("//   非 const 的 char* 形参                    → 指针（多半是输出缓冲区，别拿 qi 串去接）\n");
+    out.push_str(
         "//   其余一切指针（struct* / void* / T*）      → 指针（不透明句柄，qi 不解引用）\n",
     );
-    出.push_str("//   void 返回                                 → 空\n");
-    出.push_str("//   函数指针参数                              → 函数(...): ...（C 回调槽）\n");
-    出.push_str("//\n");
-    if 窄数 > 0 {
-        出.push_str(&format!(
+    out.push_str("//   void 返回                                 → 空\n");
+    out.push_str("//   函数指针参数                              → 函数(...): ...（C 回调槽）\n");
+    out.push_str("//\n");
+    if narrow_count > 0 {
+        out.push_str(&format!(
             "// C 的 int 返回（本文件 {} 个，行尾标了 `// C:int 返回`）写成 `C整数`：\n",
-            窄数
+            narrow_count
         ));
-        出.push_str("//   qi 的 整数 是 64 位，C 的 int 只写寄存器低 32 位 —— 直接当 整数 接，\n");
-        出.push_str("//   负数返回码会读成 4294967295 那类大正数。`C整数` 让编译器按 i32 收、\n");
-        出.push_str("//   再符号扩展成 整数，负数照常是负数，调用方拿到的仍是普通 整数。\n");
-        出.push_str("//\n");
+        out.push_str("//   qi 的 整数 是 64 位，C 的 int 只写寄存器低 32 位 —— 直接当 整数 接，\n");
+        out.push_str("//   负数返回码会读成 4294967295 那类大正数。`C整数` 让编译器按 i32 收、\n");
+        out.push_str("//   再符号扩展成 整数，负数照常是负数，调用方拿到的仍是普通 整数。\n");
+        out.push_str("//\n");
     }
-    if 跳过表.is_empty() {
-        出.push_str("// 跳过清单：无。\n");
+    if skip_list.is_empty() {
+        out.push_str("// 跳过清单：无。\n");
     } else {
-        出.push_str(&format!(
+        out.push_str(&format!(
             "// 跳过清单（{} 项，需要就照下面的原因手写补上）：\n",
-            跳过表.len()
+            skip_list.len()
         ));
-        for s in 跳过表 {
-            出.push_str(&format!("//   - {}：{}\n", s.名字, s.原因));
+        for s in skip_list {
+            out.push_str(&format!("//   - {}：{}\n", s.name, s.reason));
         }
     }
-    出.push('\n');
+    out.push('\n');
 
-    出.push_str(&format!(
+    out.push_str(&format!(
         "外部 \"{}\" {{\n",
-        opts.库.replace('\\', "\\\\").replace('"', "\\\"")
+        opts.library.replace('\\', "\\\\").replace('"', "\\\"")
     ));
-    for f in 函数表 {
-        let 参: Vec<String> = f
-            .参数
+    for f in fn_table {
+        let arg: Vec<String> = f
+            .params
             .iter()
             .map(|(n, t)| format!("{}: {}", n, t.qi_syntax()))
             .collect();
         // 窄有符号返回（C 的 int/short/enum…）：写成 `C整数`，编译器就按 i32 收
         // 再符号扩展。写 `整数` 的话 -1 会读成 4294967295 —— 光靠注释提醒挡不住。
-        let 返回写法 = if f.窄返回 {
+        let ret_syntax = if f.narrow_ret {
             "C整数".to_string()
         } else {
-            f.返回.qi_syntax()
+            f.ret.qi_syntax()
         };
-        let 尾注 = if f.窄返回 { "  // C:int 返回" } else { "" };
-        出.push_str(&format!(
+        let trailing_note = if f.narrow_ret {
+            "  // C:int 返回"
+        } else {
+            ""
+        };
+        out.push_str(&format!(
             "    函数 {}({}): {};{}\n",
-            f.名字,
-            参.join(", "),
-            返回写法,
-            尾注
+            f.name,
+            arg.join(", "),
+            ret_syntax,
+            trailing_note
         ));
     }
-    出.push_str("}\n");
+    out.push_str("}\n");
 
-    if !常量表.is_empty() {
-        出.push('\n');
-        出.push_str("// 常量（来自 #define 数字宏与 enum）\n");
-        for c in 常量表 {
-            出.push_str(&format!("常量 {} = {};  // {}\n", c.名字, c.值, c.来源));
+    if !const_table.is_empty() {
+        out.push('\n');
+        out.push_str("// 常量（来自 #define 数字宏与 enum）\n");
+        for c in const_table {
+            out.push_str(&format!(
+                "常量 {} = {};  // {}\n",
+                c.name, c.val, c.source_url
+            ));
         }
     }
-    出
+    out
 }

@@ -67,54 +67,52 @@ impl TypeChecker {
 
     pub fn check(&mut self, ast: &AstNode) -> Result<TypeNode, TypeError> {
         match ast {
-            AstNode::字面量表达式(literal) => self.check_literal(literal),
-            AstNode::标识符表达式(identifier) => self.check_identifier(identifier),
-            AstNode::二元操作表达式(binary) => self.check_binary(binary),
-            AstNode::一元操作表达式(unary) => self.check_unary(unary),
-            AstNode::类型转换表达式(cast) => self.check_type_cast(cast),
-            AstNode::函数调用表达式(call) => self.check_function_call(call),
-            AstNode::间接调用表达式(ic) => {
+            AstNode::LiteralExpr(literal) => self.check_literal(literal),
+            AstNode::IdentExpr(identifier) => self.check_identifier(identifier),
+            AstNode::BinaryExpr(binary) => self.check_binary(binary),
+            AstNode::UnaryExpr(unary) => self.check_unary(unary),
+            AstNode::CastExpr(cast) => self.check_type_cast(cast),
+            AstNode::CallExpr(call) => self.check_function_call(call),
+            AstNode::IndirectCallExpr(ic) => {
                 let ct = self.check(&ic.callee)?;
                 for arg in &ic.arguments {
                     self.check(arg)?;
                 }
                 match ct {
-                    TypeNode::函数类型(ft) => Ok((*ft.return_type).clone()),
-                    _ => Ok(TypeNode::基础类型(crate::parser::ast::BasicType::整数)),
+                    TypeNode::FnType(ft) => Ok((*ft.return_type).clone()),
+                    _ => Ok(TypeNode::BasicType(crate::parser::ast::BasicType::Int)),
                 }
             }
-            AstNode::延迟语句(d) => {
+            AstNode::DeferStmt(d) => {
                 for s in &d.body {
                     self.check(s)?;
                 }
-                Ok(TypeNode::基础类型(crate::parser::ast::BasicType::空))
+                Ok(TypeNode::BasicType(crate::parser::ast::BasicType::Void))
             }
-            AstNode::尝试传播表达式(tp) => {
+            AstNode::TryPropagateExpr(tp) => {
                 let t = self.check(&tp.expression)?;
                 match t {
-                    TypeNode::结果类型(rt) => Ok((*rt.ok_type).clone()),
-                    TypeNode::选项类型(ot) => Ok((*ot.inner_type).clone()),
-                    _ => Ok(TypeNode::基础类型(crate::parser::ast::BasicType::整数)),
+                    TypeNode::ResultType(rt) => Ok((*rt.ok_type).clone()),
+                    TypeNode::OptionType(ot) => Ok((*ot.inner_type).clone()),
+                    _ => Ok(TypeNode::BasicType(crate::parser::ast::BasicType::Int)),
                 }
             }
-            AstNode::空合并表达式(nc) => {
+            AstNode::NullCoalesceExpr(nc) => {
                 let lt = self.check(&nc.left)?;
                 let rt = self.check(&nc.right)?;
                 match lt {
-                    TypeNode::选项类型(ot) => Ok((*ot.inner_type).clone()),
+                    TypeNode::OptionType(ot) => Ok((*ot.inner_type).clone()),
                     _ => Ok(rt),
                 }
             }
-            AstNode::等待表达式(await_expr) => self.check_await_expression(await_expr),
-            AstNode::赋值表达式(assignment) => self.check_assignment(assignment),
-            AstNode::变量声明(decl) => self.check_variable_declaration(decl),
-            AstNode::函数声明(func) => self.check_function_declaration(func),
-            AstNode::结构体实例化表达式(struct_literal) => {
-                self.check_struct_literal(struct_literal)
-            }
-            AstNode::字段访问表达式(field_access) => self.check_field_access(field_access),
-            AstNode::数组访问表达式(array_access) => self.check_array_access(array_access),
-            AstNode::数组切片表达式(sl) => {
+            AstNode::AwaitExpr(await_expr) => self.check_await_expression(await_expr),
+            AstNode::AssignExpr(assignment) => self.check_assignment(assignment),
+            AstNode::VarDecl(decl) => self.check_variable_declaration(decl),
+            AstNode::FnDecl(func) => self.check_function_declaration(func),
+            AstNode::StructInitExpr(struct_literal) => self.check_struct_literal(struct_literal),
+            AstNode::FieldAccessExpr(field_access) => self.check_field_access(field_access),
+            AstNode::IndexExpr(array_access) => self.check_array_access(array_access),
+            AstNode::SliceExpr(sl) => {
                 let arr_t = self.check(&sl.array)?;
                 if let Some(s) = &sl.start {
                     self.check(s)?;
@@ -124,104 +122,82 @@ impl TypeChecker {
                 }
                 Ok(arr_t)
             }
-            AstNode::元组字面量表达式(tup) => {
+            AstNode::TupleLiteralExpr(tup) => {
                 let mut elem_types = Vec::with_capacity(tup.elements.len());
                 for e in &tup.elements {
                     elem_types.push(self.check(e)?);
                 }
-                Ok(TypeNode::元组类型(elem_types))
+                Ok(TypeNode::TupleType(elem_types))
             }
-            AstNode::元组解构声明(td) => {
+            AstNode::TupleDestructureDecl(td) => {
                 let _ = self.check(&td.initializer)?;
-                Ok(TypeNode::基础类型(crate::parser::ast::BasicType::空))
+                Ok(TypeNode::BasicType(crate::parser::ast::BasicType::Void))
             }
-            AstNode::数组字面量表达式(array_literal) => {
-                self.check_array_literal(array_literal)
-            }
+            AstNode::ArrayLiteralExpr(array_literal) => self.check_array_literal(array_literal),
             // 数组<T>(n)：长度必须是整数表达式；结果类型就是注解里那个 数组<T>
-            AstNode::数组创建表达式(cre) => {
+            AstNode::ArrayNewExpr(cre) => {
                 self.check(&cre.length)?;
                 Ok(cre.element_type.clone())
             }
-            AstNode::字典创建表达式(cre) => {
+            AstNode::DictNewExpr(cre) => {
                 for (k, v) in &cre.entries {
                     self.check(k)?;
                     self.check(v)?;
                 }
-                Ok(TypeNode::字典类型(crate::parser::ast::DictionaryType {
+                Ok(TypeNode::DictType(crate::parser::ast::DictionaryType {
                     key_type: Box::new(cre.key_type.clone()),
                     value_type: Box::new(cre.value_type.clone()),
                 }))
             }
             // 区间只出现在 对于 循环目标位置：起止各自检查，本身无值
-            AstNode::区间表达式(range) => {
+            AstNode::RangeExpr(range) => {
                 self.check(&range.start)?;
                 self.check(&range.end)?;
-                Ok(TypeNode::基础类型(crate::parser::ast::BasicType::空))
+                Ok(TypeNode::BasicType(crate::parser::ast::BasicType::Void))
             }
-            AstNode::字符串连接表达式(string_concat) => {
-                self.check_string_concat(string_concat)
+            AstNode::StringConcatExpr(string_concat) => self.check_string_concat(string_concat),
+            AstNode::IfStmt(if_stmt) => self.check_if_statement(if_stmt),
+            AstNode::WhileStmt(while_stmt) => self.check_while_statement(while_stmt),
+            AstNode::ForStmt(for_stmt) => self.check_for_statement(for_stmt),
+            AstNode::ReturnStmt(return_stmt) => self.check_return_statement(return_stmt),
+            AstNode::BreakStmt(_) => Ok(TypeNode::BasicType(crate::parser::ast::BasicType::Void)),
+            AstNode::ContinueStmt(_) => {
+                Ok(TypeNode::BasicType(crate::parser::ast::BasicType::Void))
             }
-            AstNode::如果语句(if_stmt) => self.check_if_statement(if_stmt),
-            AstNode::当语句(while_stmt) => self.check_while_statement(while_stmt),
-            AstNode::对于语句(for_stmt) => self.check_for_statement(for_stmt),
-            AstNode::返回语句(return_stmt) => self.check_return_statement(return_stmt),
-            AstNode::跳出语句(_) => {
-                Ok(TypeNode::基础类型(crate::parser::ast::BasicType::空))
-            }
-            AstNode::继续语句(_) => {
-                Ok(TypeNode::基础类型(crate::parser::ast::BasicType::空))
-            }
-            AstNode::表达式语句(expr_stmt) => self.check_expression_statement(expr_stmt),
-            AstNode::程序(program) => self.check_program(program),
-            AstNode::结构体声明(struct_decl) => self.check_struct_declaration(struct_decl),
-            AstNode::枚举声明(enum_decl) => self.check_enum_declaration(enum_decl),
-            AstNode::循环语句(loop_stmt) => self.check_loop_statement(loop_stmt),
-            AstNode::块语句(block_stmt) => self.check_block_statement(block_stmt),
-            AstNode::方法声明(method_decl) => self.check_method_declaration(method_decl),
-            AstNode::方法调用表达式(method_call) => self.check_method_call(method_call),
-            AstNode::协程启动表达式(goroutine_expr) => {
-                self.check_goroutine_spawn(goroutine_expr)
-            }
-            AstNode::通道创建表达式(channel_expr) => self.check_channel_create(channel_expr),
-            AstNode::通道发送表达式(send_expr) => self.check_channel_send(send_expr),
-            AstNode::通道接收表达式(recv_expr) => self.check_channel_receive(recv_expr),
-            AstNode::选择表达式(select_expr) => self.check_select(select_expr),
-            AstNode::取地址表达式(addr_of_expr) => self.check_address_of(addr_of_expr),
-            AstNode::解引用表达式(deref_expr) => self.check_dereference(deref_expr),
-            AstNode::特性声明(_) => {
-                Ok(TypeNode::基础类型(crate::parser::ast::BasicType::空))
-            }
-            AstNode::实现块(_) => Ok(TypeNode::基础类型(crate::parser::ast::BasicType::空)),
+            AstNode::ExprStmt(expr_stmt) => self.check_expression_statement(expr_stmt),
+            AstNode::Program(program) => self.check_program(program),
+            AstNode::StructDecl(struct_decl) => self.check_struct_declaration(struct_decl),
+            AstNode::EnumDecl(enum_decl) => self.check_enum_declaration(enum_decl),
+            AstNode::LoopStmt(loop_stmt) => self.check_loop_statement(loop_stmt),
+            AstNode::BlockStmt(block_stmt) => self.check_block_statement(block_stmt),
+            AstNode::MethodDecl(method_decl) => self.check_method_declaration(method_decl),
+            AstNode::MethodCallExpr(method_call) => self.check_method_call(method_call),
+            AstNode::SpawnExpr(goroutine_expr) => self.check_goroutine_spawn(goroutine_expr),
+            AstNode::ChannelNewExpr(channel_expr) => self.check_channel_create(channel_expr),
+            AstNode::ChannelSendExpr(send_expr) => self.check_channel_send(send_expr),
+            AstNode::ChannelRecvExpr(recv_expr) => self.check_channel_receive(recv_expr),
+            AstNode::SelectExpr(select_expr) => self.check_select(select_expr),
+            AstNode::AddrOfExpr(addr_of_expr) => self.check_address_of(addr_of_expr),
+            AstNode::DerefExpr(deref_expr) => self.check_dereference(deref_expr),
+            AstNode::TraitDecl(_) => Ok(TypeNode::BasicType(crate::parser::ast::BasicType::Void)),
+            AstNode::ImplBlock(_) => Ok(TypeNode::BasicType(crate::parser::ast::BasicType::Void)),
             // New language features - type checking placeholder
-            AstNode::联合体声明(_) => {
-                Ok(TypeNode::基础类型(crate::parser::ast::BasicType::空))
-            }
+            AstNode::UnionDecl(_) => Ok(TypeNode::BasicType(crate::parser::ast::BasicType::Void)),
             // 外部 C 函数声明块：无函数体，语义分析无需检查（codegen 侧登记原型）。
-            AstNode::外部声明(_) => {
-                Ok(TypeNode::基础类型(crate::parser::ast::BasicType::空))
-            }
+            AstNode::ExternDecl(_) => Ok(TypeNode::BasicType(crate::parser::ast::BasicType::Void)),
             // 反向 FFI 导出：检查内部函数声明本体（C ABI 校验在 codegen 侧）。
-            AstNode::导出函数(ef) => self.check(&ef.decl),
-            AstNode::尝试语句(_) => {
-                Ok(TypeNode::基础类型(crate::parser::ast::BasicType::空))
+            AstNode::ExportFn(ef) => self.check(&ef.decl),
+            AstNode::TryStmt(_) => Ok(TypeNode::BasicType(crate::parser::ast::BasicType::Void)),
+            AstNode::ThrowStmt(_) => Ok(TypeNode::BasicType(crate::parser::ast::BasicType::Void)),
+            AstNode::AsyncBlockExpr(_) => {
+                Ok(TypeNode::BasicType(crate::parser::ast::BasicType::Void))
             }
-            AstNode::抛出语句(_) => {
-                Ok(TypeNode::基础类型(crate::parser::ast::BasicType::空))
-            }
-            AstNode::异步块表达式(_) => {
-                Ok(TypeNode::基础类型(crate::parser::ast::BasicType::空))
-            }
-            AstNode::闭包表达式(_) => {
-                Ok(TypeNode::基础类型(crate::parser::ast::BasicType::空))
-            }
-            AstNode::匹配表达式(_) => {
-                Ok(TypeNode::基础类型(crate::parser::ast::BasicType::空))
-            }
+            AstNode::ClosureExpr(_) => Ok(TypeNode::BasicType(crate::parser::ast::BasicType::Void)),
+            AstNode::MatchExpr(_) => Ok(TypeNode::BasicType(crate::parser::ast::BasicType::Void)),
             // Format string expression returns a string type
-            AstNode::格式字符串表达式(_) => Ok(TypeNode::基础类型(
-                crate::parser::ast::BasicType::字符串,
-            )),
+            AstNode::FormatStringExpr(_) => {
+                Ok(TypeNode::BasicType(crate::parser::ast::BasicType::String))
+            }
         }
     }
 
@@ -230,15 +206,11 @@ impl TypeChecker {
         literal: &crate::parser::ast::LiteralExpression,
     ) -> Result<TypeNode, TypeError> {
         let type_node = match literal.value {
-            crate::parser::ast::LiteralValue::整数(_) => TypeNode::基础类型(BasicType::整数),
-            crate::parser::ast::LiteralValue::浮点数(_) => {
-                TypeNode::基础类型(BasicType::浮点数)
-            }
-            crate::parser::ast::LiteralValue::字符串(_) => {
-                TypeNode::基础类型(BasicType::字符串)
-            }
-            crate::parser::ast::LiteralValue::布尔(_) => TypeNode::基础类型(BasicType::布尔),
-            crate::parser::ast::LiteralValue::字符(_) => TypeNode::基础类型(BasicType::字符),
+            crate::parser::ast::LiteralValue::Int(_) => TypeNode::BasicType(BasicType::Int),
+            crate::parser::ast::LiteralValue::Float(_) => TypeNode::BasicType(BasicType::Float),
+            crate::parser::ast::LiteralValue::String(_) => TypeNode::BasicType(BasicType::String),
+            crate::parser::ast::LiteralValue::Bool(_) => TypeNode::BasicType(BasicType::Bool),
+            crate::parser::ast::LiteralValue::Char(_) => TypeNode::BasicType(BasicType::Char),
         };
         Ok(type_node)
     }
@@ -266,15 +238,15 @@ impl TypeChecker {
         // Check operator and determine result type
         match binary.operator {
             // Comparison operators always return boolean
-            crate::parser::ast::BinaryOperator::大于
-            | crate::parser::ast::BinaryOperator::小于
-            | crate::parser::ast::BinaryOperator::大于等于
-            | crate::parser::ast::BinaryOperator::小于等于
-            | crate::parser::ast::BinaryOperator::等于
-            | crate::parser::ast::BinaryOperator::不等于 => {
+            crate::parser::ast::BinaryOperator::Gt
+            | crate::parser::ast::BinaryOperator::Lt
+            | crate::parser::ast::BinaryOperator::Ge
+            | crate::parser::ast::BinaryOperator::Le
+            | crate::parser::ast::BinaryOperator::Eq
+            | crate::parser::ast::BinaryOperator::Ne => {
                 // Check that operands are compatible (both numeric or both strings for equality)
                 if self.are_comparable_types(&left_type, &right_type) {
-                    Ok(TypeNode::基础类型(BasicType::布尔))
+                    Ok(TypeNode::BasicType(BasicType::Bool))
                 } else {
                     Err(TypeError::TypeMismatch {
                         expected: format!("{:?}", left_type),
@@ -284,14 +256,14 @@ impl TypeChecker {
                 }
             }
             // Arithmetic operators
-            crate::parser::ast::BinaryOperator::加 => {
+            crate::parser::ast::BinaryOperator::Add => {
                 // Special handling for string concatenation
-                let is_left_string = matches!(left_type, TypeNode::基础类型(BasicType::字符串));
-                let is_right_string = matches!(right_type, TypeNode::基础类型(BasicType::字符串));
+                let is_left_string = matches!(left_type, TypeNode::BasicType(BasicType::String));
+                let is_right_string = matches!(right_type, TypeNode::BasicType(BasicType::String));
 
                 if is_left_string && is_right_string {
                     // Both operands are strings - string concatenation
-                    Ok(TypeNode::基础类型(BasicType::字符串))
+                    Ok(TypeNode::BasicType(BasicType::String))
                 } else if is_left_string || is_right_string {
                     // One operand is string, other is not - invalid operation
                     return Err(TypeError::InvalidOperation {
@@ -310,10 +282,10 @@ impl TypeChecker {
                     })
                 }
             }
-            crate::parser::ast::BinaryOperator::减
-            | crate::parser::ast::BinaryOperator::乘
-            | crate::parser::ast::BinaryOperator::除
-            | crate::parser::ast::BinaryOperator::取余 => {
+            crate::parser::ast::BinaryOperator::Sub
+            | crate::parser::ast::BinaryOperator::Mul
+            | crate::parser::ast::BinaryOperator::Div
+            | crate::parser::ast::BinaryOperator::Mod => {
                 if left_type == right_type {
                     Ok(left_type)
                 } else {
@@ -325,22 +297,22 @@ impl TypeChecker {
                 }
             }
             // Bitwise operators: integers only, result is integer
-            crate::parser::ast::BinaryOperator::位与
-            | crate::parser::ast::BinaryOperator::位或
-            | crate::parser::ast::BinaryOperator::位异或
-            | crate::parser::ast::BinaryOperator::左移
-            | crate::parser::ast::BinaryOperator::右移 => {
+            crate::parser::ast::BinaryOperator::BitAnd
+            | crate::parser::ast::BinaryOperator::BitOr
+            | crate::parser::ast::BinaryOperator::BitXor
+            | crate::parser::ast::BinaryOperator::Shl
+            | crate::parser::ast::BinaryOperator::Shr => {
                 let is_int = |t: &TypeNode| {
                     matches!(
                         t,
-                        TypeNode::基础类型(BasicType::整数)
-                            | TypeNode::基础类型(BasicType::长整数)
-                            | TypeNode::基础类型(BasicType::短整数)
-                            | TypeNode::基础类型(BasicType::字节)
+                        TypeNode::BasicType(BasicType::Int)
+                            | TypeNode::BasicType(BasicType::Long)
+                            | TypeNode::BasicType(BasicType::Short)
+                            | TypeNode::BasicType(BasicType::Byte)
                     )
                 };
                 if is_int(&left_type) && is_int(&right_type) {
-                    Ok(TypeNode::基础类型(BasicType::整数))
+                    Ok(TypeNode::BasicType(BasicType::Int))
                 } else {
                     Err(TypeError::InvalidOperation {
                         operation: "位运算".to_string(),
@@ -350,11 +322,12 @@ impl TypeChecker {
                 }
             }
             // Logical operators work with boolean operands and return boolean
-            crate::parser::ast::BinaryOperator::与 | crate::parser::ast::BinaryOperator::或 => {
+            crate::parser::ast::BinaryOperator::And | crate::parser::ast::BinaryOperator::Or => {
                 match (&left_type, &right_type) {
-                    (TypeNode::基础类型(BasicType::布尔), TypeNode::基础类型(BasicType::布尔)) => {
-                        Ok(TypeNode::基础类型(BasicType::布尔))
-                    }
+                    (
+                        TypeNode::BasicType(BasicType::Bool),
+                        TypeNode::BasicType(BasicType::Bool),
+                    ) => Ok(TypeNode::BasicType(BasicType::Bool)),
                     _ => Err(TypeError::TypeMismatch {
                         expected: "布尔".to_string(),
                         actual: format!("{:?} 和 {:?}", left_type, right_type),
@@ -372,10 +345,10 @@ impl TypeChecker {
         let operand_type = self.check(&unary.operand)?;
 
         match unary.operator {
-            crate::parser::ast::UnaryOperator::负 | crate::parser::ast::UnaryOperator::正 => {
+            crate::parser::ast::UnaryOperator::Neg | crate::parser::ast::UnaryOperator::Pos => {
                 // Negation and positive: operand must be numeric
                 match operand_type {
-                    TypeNode::基础类型(BasicType::整数) | TypeNode::基础类型(BasicType::浮点数) => {
+                    TypeNode::BasicType(BasicType::Int) | TypeNode::BasicType(BasicType::Float) => {
                         Ok(operand_type)
                     }
                     _ => Err(TypeError::InvalidOperation {
@@ -385,10 +358,10 @@ impl TypeChecker {
                     }),
                 }
             }
-            crate::parser::ast::UnaryOperator::非 => {
+            crate::parser::ast::UnaryOperator::Not => {
                 // Logical not: operand should be boolean (or convertible to boolean)
                 // For now, accept any type and convert to boolean (0 = false, non-zero = true)
-                Ok(TypeNode::基础类型(BasicType::布尔))
+                Ok(TypeNode::BasicType(BasicType::Bool))
             }
         }
     }
@@ -404,34 +377,34 @@ impl TypeChecker {
         let can_cast = match (&source_type, &cast.target_type) {
             // Numeric to numeric conversions are always allowed
             (
-                TypeNode::基础类型(
-                    BasicType::整数
-                    | BasicType::长整数
-                    | BasicType::短整数
-                    | BasicType::字节
-                    | BasicType::浮点数,
+                TypeNode::BasicType(
+                    BasicType::Int
+                    | BasicType::Long
+                    | BasicType::Short
+                    | BasicType::Byte
+                    | BasicType::Float,
                 ),
-                TypeNode::基础类型(
-                    BasicType::整数
-                    | BasicType::长整数
-                    | BasicType::短整数
-                    | BasicType::字节
-                    | BasicType::浮点数,
+                TypeNode::BasicType(
+                    BasicType::Int
+                    | BasicType::Long
+                    | BasicType::Short
+                    | BasicType::Byte
+                    | BasicType::Float,
                 ),
             ) => true,
 
             // Boolean to integer and vice versa
             (
-                TypeNode::基础类型(BasicType::布尔),
-                TypeNode::基础类型(
-                    BasicType::整数 | BasicType::长整数 | BasicType::短整数 | BasicType::字节,
+                TypeNode::BasicType(BasicType::Bool),
+                TypeNode::BasicType(
+                    BasicType::Int | BasicType::Long | BasicType::Short | BasicType::Byte,
                 ),
             ) => true,
             (
-                TypeNode::基础类型(
-                    BasicType::整数 | BasicType::长整数 | BasicType::短整数 | BasicType::字节,
+                TypeNode::BasicType(
+                    BasicType::Int | BasicType::Long | BasicType::Short | BasicType::Byte,
                 ),
-                TypeNode::基础类型(BasicType::布尔),
+                TypeNode::BasicType(BasicType::Bool),
             ) => true,
 
             // Same type (no-op cast, but allowed)
@@ -459,21 +432,17 @@ impl TypeChecker {
             (expected, actual) if expected == actual => true,
 
             // Array type compatibility: Array<T> is compatible with Array<T>[N] regardless of size
-            (TypeNode::数组类型(expected_array), TypeNode::数组类型(actual_array)) => {
+            (TypeNode::ArrayType(expected_array), TypeNode::ArrayType(actual_array)) => {
                 // Check if element types are compatible, ignore size differences
                 self.are_types_compatible(&expected_array.element_type, &actual_array.element_type)
             }
 
             // Basic type compatibility with implicit conversions
-            (TypeNode::基础类型(BasicType::整数), TypeNode::基础类型(BasicType::浮点数)) => {
-                true
-            }
-            (TypeNode::基础类型(BasicType::浮点数), TypeNode::基础类型(BasicType::整数)) => {
-                true
-            }
+            (TypeNode::BasicType(BasicType::Int), TypeNode::BasicType(BasicType::Float)) => true,
+            (TypeNode::BasicType(BasicType::Float), TypeNode::BasicType(BasicType::Int)) => true,
 
             // Function type compatibility
-            (TypeNode::函数类型(expected_func), TypeNode::函数类型(actual_func)) => {
+            (TypeNode::FnType(expected_func), TypeNode::FnType(actual_func)) => {
                 if expected_func.parameters.len() != actual_func.parameters.len() {
                     return false;
                 }
@@ -501,26 +470,16 @@ impl TypeChecker {
     fn are_comparable_types(&self, left: &TypeNode, right: &TypeNode) -> bool {
         match (left, right) {
             // Numbers can be compared with each other
-            (TypeNode::基础类型(BasicType::整数), TypeNode::基础类型(BasicType::整数)) => {
-                true
-            }
-            (TypeNode::基础类型(BasicType::浮点数), TypeNode::基础类型(BasicType::浮点数)) => {
-                true
-            }
-            (TypeNode::基础类型(BasicType::整数), TypeNode::基础类型(BasicType::浮点数)) => {
-                true
-            }
-            (TypeNode::基础类型(BasicType::浮点数), TypeNode::基础类型(BasicType::整数)) => {
-                true
-            }
+            (TypeNode::BasicType(BasicType::Int), TypeNode::BasicType(BasicType::Int)) => true,
+            (TypeNode::BasicType(BasicType::Float), TypeNode::BasicType(BasicType::Float)) => true,
+            (TypeNode::BasicType(BasicType::Int), TypeNode::BasicType(BasicType::Float)) => true,
+            (TypeNode::BasicType(BasicType::Float), TypeNode::BasicType(BasicType::Int)) => true,
             // Strings can be compared with each other (for equality)
-            (TypeNode::基础类型(BasicType::字符串), TypeNode::基础类型(BasicType::字符串)) => {
+            (TypeNode::BasicType(BasicType::String), TypeNode::BasicType(BasicType::String)) => {
                 true
             }
             // Booleans can be compared with each other
-            (TypeNode::基础类型(BasicType::布尔), TypeNode::基础类型(BasicType::布尔)) => {
-                true
-            }
+            (TypeNode::BasicType(BasicType::Bool), TypeNode::BasicType(BasicType::Bool)) => true,
             // Otherwise not comparable
             _ => false,
         }
@@ -532,7 +491,8 @@ impl TypeChecker {
     ) -> Result<TypeNode, TypeError> {
         match self.symbol_table.lookup_symbol(&call.callee) {
             Some(symbol) => {
-                if let crate::semantic::symbol_table::SymbolKind::函数(func_info) = &symbol.kind {
+                if let crate::semantic::symbol_table::SymbolKind::Function(func_info) = &symbol.kind
+                {
                     // TODO: Check parameter count and types
                     Ok(func_info.return_type.clone())
                 } else {
@@ -557,7 +517,7 @@ impl TypeChecker {
 
         // Check the target (LValue) and get its type
         let target_type = match assignment.target.as_ref() {
-            AstNode::标识符表达式(ident) => {
+            AstNode::IdentExpr(ident) => {
                 // Simple variable assignment
                 match self.symbol_table.lookup_symbol(&ident.name) {
                     Some(symbol) => {
@@ -576,11 +536,11 @@ impl TypeChecker {
                     }),
                 }
             }
-            AstNode::字段访问表达式(field_access) => {
+            AstNode::FieldAccessExpr(field_access) => {
                 // Field assignment (e.g., obj.field = value)
                 self.check_field_access(field_access)
             }
-            AstNode::数组访问表达式(array_access) => {
+            AstNode::IndexExpr(array_access) => {
                 // Array element assignment (e.g., arr[0] = value)
                 self.check_array_access(array_access)
             }
@@ -633,13 +593,13 @@ impl TypeChecker {
             declared
         } else {
             // Type inference: use initializer type or default to 空
-            initializer_type.unwrap_or_else(|| TypeNode::基础类型(BasicType::空))
+            initializer_type.unwrap_or_else(|| TypeNode::BasicType(BasicType::Void))
         };
 
         // Register the variable in the symbol table
         let var_symbol = crate::semantic::symbol_table::Symbol {
             name: decl.name.clone(),
-            kind: crate::semantic::symbol_table::SymbolKind::变量,
+            kind: crate::semantic::symbol_table::SymbolKind::Variable,
             type_node: final_type.clone(),
             scope_level: self.symbol_table.current_scope(),
             span: decl.span,
@@ -674,7 +634,7 @@ impl TypeChecker {
                 });
             }
             match &func.return_type {
-                Some(TypeNode::未来类型(_)) => {
+                Some(TypeNode::FutureType(_)) => {
                     // OK
                 }
                 Some(other) => {
@@ -704,18 +664,18 @@ impl TypeChecker {
             return_type: func
                 .return_type
                 .clone()
-                .unwrap_or_else(|| TypeNode::基础类型(BasicType::空)),
+                .unwrap_or_else(|| TypeNode::BasicType(BasicType::Void)),
             is_defined: true,
         };
 
         // Register function in current scope
         let function_symbol = crate::semantic::symbol_table::Symbol {
             name: func.name.clone(),
-            kind: crate::semantic::symbol_table::SymbolKind::函数(function_info),
+            kind: crate::semantic::symbol_table::SymbolKind::Function(function_info),
             type_node: func
                 .return_type
                 .clone()
-                .unwrap_or_else(|| TypeNode::基础类型(BasicType::空)),
+                .unwrap_or_else(|| TypeNode::BasicType(BasicType::Void)),
             scope_level: self.symbol_table.current_scope(),
             span: func.span,
             is_mutable: false,
@@ -736,11 +696,11 @@ impl TypeChecker {
             let param_type = param
                 .type_annotation
                 .clone()
-                .unwrap_or_else(|| TypeNode::基础类型(BasicType::空));
+                .unwrap_or_else(|| TypeNode::BasicType(BasicType::Void));
 
             let param_symbol = crate::semantic::symbol_table::Symbol {
                 name: param.name.clone(),
-                kind: crate::semantic::symbol_table::SymbolKind::变量,
+                kind: crate::semantic::symbol_table::SymbolKind::Variable,
                 type_node: param_type,
                 scope_level: self.symbol_table.current_scope(),
                 span: param.span,
@@ -769,7 +729,7 @@ impl TypeChecker {
         Ok(func
             .return_type
             .clone()
-            .unwrap_or_else(|| TypeNode::基础类型(BasicType::空)))
+            .unwrap_or_else(|| TypeNode::BasicType(BasicType::Void)))
     }
 
     fn check_array_access(
@@ -781,7 +741,7 @@ impl TypeChecker {
 
         // Check that it's an array type and extract element type
         let element_type = match array_type {
-            TypeNode::数组类型(array_type) => *array_type.element_type,
+            TypeNode::ArrayType(array_type) => *array_type.element_type,
             _ => {
                 return Err(TypeError::InvalidOperation {
                     operation: "数组访问".to_string(),
@@ -794,7 +754,7 @@ impl TypeChecker {
         // Check index type (should be integer)
         let index_type = self.check(&array_access.index)?;
         match index_type {
-            TypeNode::基础类型(BasicType::整数) => {
+            TypeNode::BasicType(BasicType::Int) => {
                 // Good, index is integer
             }
             _ => {
@@ -815,8 +775,8 @@ impl TypeChecker {
     ) -> Result<TypeNode, TypeError> {
         // Empty array: infer as empty integer array for now
         if array_literal.elements.is_empty() {
-            return Ok(TypeNode::数组类型(crate::parser::ast::ArrayType {
-                element_type: Box::new(TypeNode::基础类型(BasicType::整数)),
+            return Ok(TypeNode::ArrayType(crate::parser::ast::ArrayType {
+                element_type: Box::new(TypeNode::BasicType(BasicType::Int)),
                 size: Some(0),
             }));
         }
@@ -836,7 +796,7 @@ impl TypeChecker {
             }
         }
 
-        Ok(TypeNode::数组类型(crate::parser::ast::ArrayType {
+        Ok(TypeNode::ArrayType(crate::parser::ast::ArrayType {
             element_type: Box::new(first_type),
             size: Some(array_literal.elements.len()),
         }))
@@ -850,8 +810,8 @@ impl TypeChecker {
         let right_type = self.check(&string_concat.right)?;
 
         // At least one operand should be string
-        let is_left_string = matches!(left_type, TypeNode::基础类型(BasicType::字符串));
-        let is_right_string = matches!(right_type, TypeNode::基础类型(BasicType::字符串));
+        let is_left_string = matches!(left_type, TypeNode::BasicType(BasicType::String));
+        let is_right_string = matches!(right_type, TypeNode::BasicType(BasicType::String));
 
         if !is_left_string && !is_right_string {
             return Err(TypeError::InvalidOperation {
@@ -862,7 +822,7 @@ impl TypeChecker {
         }
 
         // String concatenation always results in string type
-        Ok(TypeNode::基础类型(BasicType::字符串))
+        Ok(TypeNode::BasicType(BasicType::String))
     }
 
     fn check_struct_literal(
@@ -872,7 +832,7 @@ impl TypeChecker {
         // Look up struct type definition
         let struct_type = match self.symbol_table.lookup_symbol(&struct_literal.struct_name) {
             Some(symbol) => match &symbol.type_node {
-                TypeNode::结构体类型(struct_type) => struct_type.clone(),
+                TypeNode::StructType(struct_type) => struct_type.clone(),
                 _ => {
                     return Err(TypeError::General {
                         message: format!("'{}' 不是一个结构体类型", struct_literal.struct_name),
@@ -931,7 +891,7 @@ impl TypeChecker {
         }
 
         // Return the struct type
-        Ok(TypeNode::结构体类型(struct_type))
+        Ok(TypeNode::StructType(struct_type))
     }
 
     fn check_field_access(
@@ -943,7 +903,7 @@ impl TypeChecker {
 
         // Check that object is a struct type
         match object_type {
-            TypeNode::结构体类型(struct_type) => {
+            TypeNode::StructType(struct_type) => {
                 // Check that field exists
                 if let Some(field) = struct_type
                     .fields
@@ -977,7 +937,7 @@ impl TypeChecker {
         // Check condition type
         let condition_type = self.check(&if_stmt.condition)?;
         match condition_type {
-            TypeNode::基础类型(BasicType::布尔) => {
+            TypeNode::BasicType(BasicType::Bool) => {
                 // Good, condition is boolean
             }
             _ => {
@@ -1006,7 +966,7 @@ impl TypeChecker {
             }
             self.symbol_table.exit_scope();
         }
-        Ok(TypeNode::基础类型(BasicType::空))
+        Ok(TypeNode::BasicType(BasicType::Void))
     }
 
     fn check_while_statement(
@@ -1016,7 +976,7 @@ impl TypeChecker {
         // Check condition type
         let condition_type = self.check(&while_stmt.condition)?;
         match condition_type {
-            TypeNode::基础类型(BasicType::布尔) => {
+            TypeNode::BasicType(BasicType::Bool) => {
                 // Good, condition is boolean
             }
             _ => {
@@ -1042,7 +1002,7 @@ impl TypeChecker {
         self.symbol_table.exit_scope();
 
         // While statement doesn't produce a value
-        Ok(TypeNode::基础类型(BasicType::空))
+        Ok(TypeNode::BasicType(BasicType::Void))
     }
 
     fn check_for_statement(
@@ -1054,7 +1014,7 @@ impl TypeChecker {
 
         // Range should be array-like
         match range_type {
-            TypeNode::数组类型(_) => {
+            TypeNode::ArrayType(_) => {
                 // Good, range is an array
             }
             _ => {
@@ -1071,13 +1031,13 @@ impl TypeChecker {
 
         // Add loop variable to scope with array element type
         let element_type = match &range_type {
-            TypeNode::数组类型(array_type) => *array_type.element_type.clone(),
-            _ => TypeNode::基础类型(BasicType::空),
+            TypeNode::ArrayType(array_type) => *array_type.element_type.clone(),
+            _ => TypeNode::BasicType(BasicType::Void),
         };
 
         let loop_var_symbol = crate::semantic::symbol_table::Symbol {
             name: for_stmt.variable.clone(),
-            kind: crate::semantic::symbol_table::SymbolKind::变量,
+            kind: crate::semantic::symbol_table::SymbolKind::Variable,
             type_node: element_type.clone(),
             scope_level: self.symbol_table.current_scope(),
             span: for_stmt.span,
@@ -1102,7 +1062,7 @@ impl TypeChecker {
         self.symbol_table.exit_scope();
 
         // For statement doesn't produce a value
-        Ok(TypeNode::基础类型(BasicType::空))
+        Ok(TypeNode::BasicType(BasicType::Void))
     }
 
     fn check_return_statement(
@@ -1116,7 +1076,7 @@ impl TypeChecker {
             Ok(value_type)
         } else {
             // Return without value returns 空 type
-            Ok(TypeNode::基础类型(BasicType::空))
+            Ok(TypeNode::BasicType(BasicType::Void))
         }
     }
 
@@ -1146,7 +1106,7 @@ impl TypeChecker {
         self.symbol_table.exit_scope();
 
         // Block statement doesn't produce a value
-        Ok(TypeNode::基础类型(BasicType::空))
+        Ok(TypeNode::BasicType(BasicType::Void))
     }
 
     fn check_program(
@@ -1166,7 +1126,7 @@ impl TypeChecker {
         // Exit global scope
         self.symbol_table.exit_scope();
 
-        Ok(TypeNode::基础类型(BasicType::空))
+        Ok(TypeNode::BasicType(BasicType::Void))
     }
 
     fn check_struct_declaration(
@@ -1174,7 +1134,7 @@ impl TypeChecker {
         struct_decl: &crate::parser::ast::StructDeclaration,
     ) -> Result<TypeNode, TypeError> {
         // Create struct type
-        let struct_type = TypeNode::结构体类型(crate::parser::ast::StructType {
+        let struct_type = TypeNode::StructType(crate::parser::ast::StructType {
             name: struct_decl.name.clone(),
             fields: struct_decl.fields.clone(),
             methods: vec![], // 方法在方法声明时添加
@@ -1189,7 +1149,7 @@ impl TypeChecker {
         // Register struct type in symbol table
         let struct_symbol = crate::semantic::symbol_table::Symbol {
             name: struct_decl.name.clone(),
-            kind: crate::semantic::symbol_table::SymbolKind::类型(type_info),
+            kind: crate::semantic::symbol_table::SymbolKind::Type(type_info),
             type_node: struct_type.clone(),
             scope_level: self.symbol_table.current_scope(),
             span: struct_decl.span,
@@ -1211,7 +1171,7 @@ impl TypeChecker {
         enum_decl: &crate::parser::ast::EnumDeclaration,
     ) -> Result<TypeNode, TypeError> {
         // Create enum type
-        let enum_type = TypeNode::枚举类型(crate::parser::ast::EnumType {
+        let enum_type = TypeNode::EnumType(crate::parser::ast::EnumType {
             name: enum_decl.name.clone(),
             variants: enum_decl.variants.clone(),
         });
@@ -1225,7 +1185,7 @@ impl TypeChecker {
         // Register enum type in symbol table
         let enum_symbol = crate::semantic::symbol_table::Symbol {
             name: enum_decl.name.clone(),
-            kind: crate::semantic::symbol_table::SymbolKind::类型(type_info),
+            kind: crate::semantic::symbol_table::SymbolKind::Type(type_info),
             type_node: enum_type.clone(),
             scope_level: self.symbol_table.current_scope(),
             span: enum_decl.span,
@@ -1260,7 +1220,7 @@ impl TypeChecker {
         self.symbol_table.exit_scope();
 
         // Loop statement doesn't produce a value
-        Ok(TypeNode::基础类型(BasicType::空))
+        Ok(TypeNode::BasicType(BasicType::Void))
     }
 
     pub fn get_errors(&self) -> &[TypeError] {
@@ -1289,8 +1249,8 @@ impl TypeChecker {
         // 添加接收者参数到作用域 (类似 self 参数)
         let receiver_symbol = crate::semantic::symbol_table::Symbol {
             name: method_decl.receiver_name.clone(),
-            kind: crate::semantic::symbol_table::SymbolKind::变量,
-            type_node: TypeNode::基础类型(BasicType::整数), // 简化：暂时用整数类型
+            kind: crate::semantic::symbol_table::SymbolKind::Variable,
+            type_node: TypeNode::BasicType(BasicType::Int), // 简化：暂时用整数类型
             scope_level: self.symbol_table.current_scope(),
             span: method_decl.span,
             is_mutable: method_decl.is_receiver_mutable,
@@ -1308,11 +1268,11 @@ impl TypeChecker {
             let param_type = param
                 .type_annotation
                 .clone()
-                .unwrap_or_else(|| TypeNode::基础类型(BasicType::空));
+                .unwrap_or_else(|| TypeNode::BasicType(BasicType::Void));
 
             let param_symbol = crate::semantic::symbol_table::Symbol {
                 name: param.name.clone(),
-                kind: crate::semantic::symbol_table::SymbolKind::变量,
+                kind: crate::semantic::symbol_table::SymbolKind::Variable,
                 type_node: param_type,
                 scope_level: self.symbol_table.current_scope(),
                 span: param.span,
@@ -1343,7 +1303,7 @@ impl TypeChecker {
         Ok(method_decl
             .return_type
             .clone()
-            .unwrap_or_else(|| TypeNode::基础类型(BasicType::空)))
+            .unwrap_or_else(|| TypeNode::BasicType(BasicType::Void)))
     }
 
     fn check_method_call(
@@ -1355,7 +1315,7 @@ impl TypeChecker {
 
         // 2. 验证对象是结构体类型
         match &object_type {
-            TypeNode::结构体类型(_struct_type) => {
+            TypeNode::StructType(_struct_type) => {
                 // TODO: 验证方法存在于结构体类型中
                 // 目前简化处理：假设方法存在
 
@@ -1369,7 +1329,7 @@ impl TypeChecker {
 
                 // 4. TODO: 返回方法的实际返回类型
                 // 目前简化：返回整数类型
-                Ok(TypeNode::基础类型(BasicType::整数))
+                Ok(TypeNode::BasicType(BasicType::Int))
             }
             _ => Err(TypeError::InvalidOperation {
                 operation: format!("方法调用 '{}'", method_call.method_name),
@@ -1399,7 +1359,7 @@ impl TypeChecker {
         self.check(&goroutine_expr.expression)?;
 
         // Goroutine spawn expressions return void (no meaningful return value)
-        Ok(TypeNode::基础类型(BasicType::空))
+        Ok(TypeNode::BasicType(BasicType::Void))
     }
 
     fn check_channel_create(
@@ -1412,7 +1372,7 @@ impl TypeChecker {
         }
 
         // 通道创建 → 通道<元素>
-        Ok(TypeNode::通道类型(crate::parser::ast::ChannelType {
+        Ok(TypeNode::ChannelType(crate::parser::ast::ChannelType {
             element_type: Box::new(channel_expr.element_type.clone()),
         }))
     }
@@ -1428,7 +1388,7 @@ impl TypeChecker {
         self.check(&send_expr.value)?;
 
         // Channel send expressions return void
-        Ok(TypeNode::基础类型(BasicType::空))
+        Ok(TypeNode::BasicType(BasicType::Void))
     }
 
     fn check_channel_receive(
@@ -1441,8 +1401,8 @@ impl TypeChecker {
 
     fn channel_element_type(t: TypeNode) -> TypeNode {
         match t {
-            TypeNode::通道类型(ct) => *ct.element_type,
-            _ => TypeNode::基础类型(BasicType::整数),
+            TypeNode::ChannelType(ct) => *ct.element_type,
+            _ => TypeNode::BasicType(BasicType::Int),
         }
     }
 
@@ -1455,12 +1415,12 @@ impl TypeChecker {
             // 每个分支一层作用域：`情况 消息 := <- 信:` 的绑定只在本分支可见
             self.symbol_table.enter_scope();
             match &case.kind {
-                crate::parser::ast::SelectCaseKind::通道接收 { channel, variable } => {
+                crate::parser::ast::SelectCaseKind::ChannelRecv { channel, variable } => {
                     let element = Self::channel_element_type(self.check(channel)?);
                     if let Some(name) = variable {
                         let symbol = crate::semantic::symbol_table::Symbol {
                             name: name.clone(),
-                            kind: crate::semantic::symbol_table::SymbolKind::变量,
+                            kind: crate::semantic::symbol_table::SymbolKind::Variable,
                             type_node: element,
                             scope_level: self.symbol_table.current_scope(),
                             span: case.span,
@@ -1475,15 +1435,15 @@ impl TypeChecker {
                         }
                     }
                 }
-                crate::parser::ast::SelectCaseKind::通道发送 { channel, value } => {
+                crate::parser::ast::SelectCaseKind::ChannelSend { channel, value } => {
                     self.check(channel)?;
                     self.check(value)?;
                 }
-                crate::parser::ast::SelectCaseKind::默认 => {
+                crate::parser::ast::SelectCaseKind::Default => {
                     // Default case has no type checking requirements
                 }
-                crate::parser::ast::SelectCaseKind::超时 { 毫秒 } => {
-                    self.check(毫秒)?;
+                crate::parser::ast::SelectCaseKind::Timeout { ms } => {
+                    self.check(ms)?;
                 }
             }
 
@@ -1501,8 +1461,8 @@ impl TypeChecker {
 
         // Type check the timeout case body (if any)
         if let Some(tc) = &select_expr.timeout_case {
-            if let crate::parser::ast::SelectCaseKind::超时 { 毫秒 } = &tc.kind {
-                self.check(毫秒)?;
+            if let crate::parser::ast::SelectCaseKind::Timeout { ms } = &tc.kind {
+                self.check(ms)?;
             }
             for stmt in &tc.body {
                 self.check(stmt)?;
@@ -1517,7 +1477,7 @@ impl TypeChecker {
         }
 
         // Select statements return void
-        Ok(TypeNode::基础类型(BasicType::空))
+        Ok(TypeNode::BasicType(BasicType::Void))
     }
 
     fn check_address_of(
@@ -1528,7 +1488,7 @@ impl TypeChecker {
         let inner_type = self.check(&addr_of_expr.expression)?;
 
         // Return a pointer type to the inner type
-        Ok(TypeNode::指针类型(crate::parser::ast::PointerType {
+        Ok(TypeNode::PointerType(crate::parser::ast::PointerType {
             target_type: Box::new(inner_type),
         }))
     }
@@ -1541,12 +1501,12 @@ impl TypeChecker {
         let ptr_type = self.check(&deref_expr.expression)?;
 
         // If it's a pointer type, return the target type
-        if let TypeNode::指针类型(ptr) = ptr_type {
+        if let TypeNode::PointerType(ptr) = ptr_type {
             Ok(*ptr.target_type)
         } else {
             // For now, allow dereferencing any type (will be refined later)
             // This is because variables are internally pointers in LLVM
-            Ok(TypeNode::基础类型(BasicType::整数))
+            Ok(TypeNode::BasicType(BasicType::Int))
         }
     }
 }

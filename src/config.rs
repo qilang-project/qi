@@ -46,7 +46,7 @@ pub struct CompilerConfig {
     /// 默认 false = 生成 —— qi 没有 debug/release 之分，调试信息不进代码段、
     /// 不影响运行性能，只增大产物体积，所以默认给上。
     #[serde(default)]
-    pub 无调试信息: bool,
+    pub no_debug_info: bool,
     /// Enable runtime checks
     pub runtime_checks: bool,
     /// Output file path
@@ -75,17 +75,17 @@ pub struct CompilerConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LibraryKind {
     /// 静态库（.a）—— 自包含，已把 libqi_runtime 合并进去。
-    静态,
+    Static,
     /// 动态库（.dylib / .so / .dll）。
-    动态,
+    Dynamic,
 }
 
 impl LibraryKind {
     /// 从 CLI 字符串解析（中英文皆可）。
     pub fn parse(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
-            "静态" | "static" | "a" => Some(LibraryKind::静态),
-            "动态" | "dynamic" | "shared" | "dylib" | "so" | "dll" => Some(LibraryKind::动态),
+            "静态" | "static" | "a" => Some(LibraryKind::Static),
+            "动态" | "dynamic" | "shared" | "dylib" | "so" | "dll" => Some(LibraryKind::Dynamic),
             _ => None,
         }
     }
@@ -99,7 +99,7 @@ impl Default for CompilerConfig {
             release_runtime: false,
             optimization_level: OptimizationLevel::Basic,
             debug_symbols: false,
-            无调试信息: false,
+            no_debug_info: false,
             runtime_checks: true,
             output_file: None,
             import_paths: Vec::new(),
@@ -173,7 +173,7 @@ impl CompilerConfig {
         }
 
         config.debug_symbols = cli.debug_symbols;
-        config.无调试信息 = cli.无调试信息;
+        config.no_debug_info = cli.no_debug_info;
         config.runtime_checks = !cli.no_runtime_checks;
         config.output_file = cli.output.clone();
         config.import_paths = cli.import_paths.clone();

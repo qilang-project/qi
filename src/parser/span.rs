@@ -9,26 +9,26 @@
 /// - 列按**字符**计数（非字节），中文等多字节字符占 1 列，报错读起来自然。
 /// - `偏移` 落在多字节字符中间时，归到该字符本身（不会 panic、不切坏 UTF-8）。
 /// - `偏移` 超过源码长度时，返回末尾位置（最后一行的行尾再 +1 列）。
-pub fn offset_to_line_col(源码: &str, 偏移: usize) -> (usize, usize) {
-    let mut 行 = 1usize;
-    let mut 列 = 1usize;
-    for (字节位, 字符) in 源码.char_indices() {
+pub fn offset_to_line_col(source: &str, offset: usize) -> (usize, usize) {
+    let mut line = 1usize;
+    let mut col = 1usize;
+    for (byte_pos, ch) in source.char_indices() {
         // 目标偏移落在当前字符的字节范围内（含首字节）：定位到该字符
-        if 偏移 <= 字节位 {
+        if offset <= byte_pos {
             break;
         }
-        if 偏移 < 字节位 + 字符.len_utf8() {
+        if offset < byte_pos + ch.len_utf8() {
             // 偏移指进了多字节字符中间 → 归到该字符
             break;
         }
-        if 字符 == '\n' {
-            行 += 1;
-            列 = 1;
+        if ch == '\n' {
+            line += 1;
+            col = 1;
         } else {
-            列 += 1;
+            col += 1;
         }
     }
-    (行, 列)
+    (line, col)
 }
 
 #[cfg(test)]
@@ -68,8 +68,8 @@ mod tests {
     fn cross_line_start() {
         // 第 1 行 "包 主程序;"（3+1+9+1 = 14 字节）+ '\n'（1 字节）
         let src = "包 主程序;\n变量 x = 1;\n";
-        let 第二行首 = "包 主程序;\n".len(); // 15
-        assert_eq!(offset_to_line_col(src, 第二行首), (2, 1));
+        let line2_start = "包 主程序;\n".len(); // 15
+        assert_eq!(offset_to_line_col(src, line2_start), (2, 1));
     }
 
     #[test]
@@ -92,8 +92,8 @@ mod tests {
     fn third_line_cjk_decl_diag() {
         let src = "包 主程序;\n函数 入口() {\n    变量 x: 整数 = \"你好\";\n}\n";
         // 第 3 行的「变量」起点 = 前两行字节数 + 4 个空格缩进
-        let 第三行首 = src.lines().take(2).map(|l| l.len() + 1).sum::<usize>();
-        let 变量偏移 = 第三行首 + 4;
-        assert_eq!(offset_to_line_col(src, 变量偏移), (3, 5));
+        let line3_start = src.lines().take(2).map(|l| l.len() + 1).sum::<usize>();
+        let var_offset = line3_start + 4;
+        assert_eq!(offset_to_line_col(src, var_offset), (3, 5));
     }
 }

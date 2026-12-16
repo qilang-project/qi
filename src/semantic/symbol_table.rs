@@ -7,10 +7,10 @@ use std::collections::HashMap;
 /// Symbol kinds
 #[derive(Debug, Clone)]
 pub enum SymbolKind {
-    变量,
-    函数(FunctionInfo),
-    常量,
-    类型(TypeInfo),
+    Variable,
+    Function(FunctionInfo),
+    Constant,
+    Type(TypeInfo),
 }
 
 /// Function information

@@ -151,7 +151,7 @@ impl ModuleRegistry {
             .ok_or_else(|| format!("符号 '{}' 在模块 '{}' 中未找到", symbol_name, module_name))?;
 
         // Public symbols are always visible
-        if symbol.visibility == Visibility::公开 {
+        if symbol.visibility == Visibility::Public {
             return Ok(true);
         }
 
@@ -175,8 +175,8 @@ impl ModuleRegistry {
 
         for statement in &program.statements {
             match statement {
-                AstNode::函数声明(func) => {
-                    if func.visibility == Visibility::公开 {
+                AstNode::FnDecl(func) => {
+                    if func.visibility == Visibility::Public {
                         // Extract function signature
                         let signature = Some(FunctionSignature {
                             parameters: func
@@ -202,8 +202,8 @@ impl ModuleRegistry {
                         );
                     }
                 }
-                AstNode::结构体声明(struct_decl) => {
-                    if struct_decl.visibility == Visibility::公开 {
+                AstNode::StructDecl(struct_decl) => {
+                    if struct_decl.visibility == Visibility::Public {
                         exports.insert(
                             struct_decl.name.clone(),
                             Symbol {
@@ -215,8 +215,8 @@ impl ModuleRegistry {
                         );
                     }
                 }
-                AstNode::枚举声明(enum_decl) => {
-                    if enum_decl.visibility == Visibility::公开 {
+                AstNode::EnumDecl(enum_decl) => {
+                    if enum_decl.visibility == Visibility::Public {
                         exports.insert(
                             enum_decl.name.clone(),
                             Symbol {
@@ -241,41 +241,41 @@ impl ModuleRegistry {
     ) -> String {
         use crate::parser::ast::{BasicType, TypeNode};
         match type_annotation {
-            Some(TypeNode::基础类型(basic_type)) => match basic_type {
-                BasicType::整数 => "i64".to_string(),
-                BasicType::长整数 => "i64".to_string(),
-                BasicType::短整数 => "i16".to_string(),
-                BasicType::字节 => "i8".to_string(),
-                BasicType::浮点数 => "double".to_string(),
-                BasicType::布尔 => "i1".to_string(),
-                BasicType::字符 => "i8".to_string(),
-                BasicType::字符串 => "ptr".to_string(),
-                BasicType::空 => "void".to_string(),
-                BasicType::数组 => "ptr".to_string(),
-                BasicType::字典 => "ptr".to_string(),
-                BasicType::列表 => "ptr".to_string(),
-                BasicType::集合 => "ptr".to_string(),
-                BasicType::指针 => "ptr".to_string(),
-                BasicType::引用 => "ptr".to_string(),
-                BasicType::可变引用 => "ptr".to_string(),
+            Some(TypeNode::BasicType(basic_type)) => match basic_type {
+                BasicType::Int => "i64".to_string(),
+                BasicType::Long => "i64".to_string(),
+                BasicType::Short => "i16".to_string(),
+                BasicType::Byte => "i8".to_string(),
+                BasicType::Float => "double".to_string(),
+                BasicType::Bool => "i1".to_string(),
+                BasicType::Char => "i8".to_string(),
+                BasicType::String => "ptr".to_string(),
+                BasicType::Void => "void".to_string(),
+                BasicType::Array => "ptr".to_string(),
+                BasicType::Dict => "ptr".to_string(),
+                BasicType::List => "ptr".to_string(),
+                BasicType::Set => "ptr".to_string(),
+                BasicType::Pointer => "ptr".to_string(),
+                BasicType::Ref => "ptr".to_string(),
+                BasicType::MutRef => "ptr".to_string(),
             },
-            Some(crate::parser::ast::TypeNode::结构体类型(_)) => "ptr".to_string(),
-            Some(crate::parser::ast::TypeNode::自定义类型(_)) => "ptr".to_string(),
-            Some(crate::parser::ast::TypeNode::指针类型(_)) => "ptr".to_string(),
-            Some(crate::parser::ast::TypeNode::函数类型(_)) => "ptr".to_string(),
-            Some(crate::parser::ast::TypeNode::数组类型(_)) => "ptr".to_string(),
-            Some(crate::parser::ast::TypeNode::列表类型(_)) => "ptr".to_string(),
-            Some(crate::parser::ast::TypeNode::字典类型(_)) => "ptr".to_string(),
-            Some(crate::parser::ast::TypeNode::集合类型(_)) => "ptr".to_string(),
-            Some(crate::parser::ast::TypeNode::通道类型(_)) => "ptr".to_string(),
-            Some(crate::parser::ast::TypeNode::引用类型(_)) => "ptr".to_string(),
-            Some(crate::parser::ast::TypeNode::未来类型(_)) => "ptr".to_string(),
-            Some(crate::parser::ast::TypeNode::结果类型(_)) => "ptr".to_string(),
-            Some(crate::parser::ast::TypeNode::选项类型(_)) => "ptr".to_string(),
-            Some(crate::parser::ast::TypeNode::泛型类型(_)) => "ptr".to_string(),
-            Some(crate::parser::ast::TypeNode::联合体类型(_)) => "ptr".to_string(),
-            Some(crate::parser::ast::TypeNode::元组类型(_)) => "ptr".to_string(),
-            Some(crate::parser::ast::TypeNode::枚举类型(_)) => "i64".to_string(),
+            Some(crate::parser::ast::TypeNode::StructType(_)) => "ptr".to_string(),
+            Some(crate::parser::ast::TypeNode::CustomType(_)) => "ptr".to_string(),
+            Some(crate::parser::ast::TypeNode::PointerType(_)) => "ptr".to_string(),
+            Some(crate::parser::ast::TypeNode::FnType(_)) => "ptr".to_string(),
+            Some(crate::parser::ast::TypeNode::ArrayType(_)) => "ptr".to_string(),
+            Some(crate::parser::ast::TypeNode::ListType(_)) => "ptr".to_string(),
+            Some(crate::parser::ast::TypeNode::DictType(_)) => "ptr".to_string(),
+            Some(crate::parser::ast::TypeNode::SetType(_)) => "ptr".to_string(),
+            Some(crate::parser::ast::TypeNode::ChannelType(_)) => "ptr".to_string(),
+            Some(crate::parser::ast::TypeNode::RefType(_)) => "ptr".to_string(),
+            Some(crate::parser::ast::TypeNode::FutureType(_)) => "ptr".to_string(),
+            Some(crate::parser::ast::TypeNode::ResultType(_)) => "ptr".to_string(),
+            Some(crate::parser::ast::TypeNode::OptionType(_)) => "ptr".to_string(),
+            Some(crate::parser::ast::TypeNode::GenericType(_)) => "ptr".to_string(),
+            Some(crate::parser::ast::TypeNode::UnionType(_)) => "ptr".to_string(),
+            Some(crate::parser::ast::TypeNode::TupleType(_)) => "ptr".to_string(),
+            Some(crate::parser::ast::TypeNode::EnumType(_)) => "i64".to_string(),
             None => "i64".to_string(),
         }
     }
@@ -316,7 +316,7 @@ mod tests {
             "公开函数".to_string(),
             Symbol {
                 name: "公开函数".to_string(),
-                visibility: Visibility::公开,
+                visibility: Visibility::Public,
                 kind: SymbolKind::Function,
                 function_signature: None,
             },
@@ -325,7 +325,7 @@ mod tests {
             "私有函数".to_string(),
             Symbol {
                 name: "私有函数".to_string(),
-                visibility: Visibility::私有,
+                visibility: Visibility::Private,
                 kind: SymbolKind::Function,
                 function_signature: None,
             },

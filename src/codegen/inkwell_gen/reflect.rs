@@ -23,17 +23,17 @@ impl<'ctx> CodegenBackend<'ctx> {
     /// 声明反射注册运行时原型（3 个 `(ptr, ptr) -> void`）。幂等，随 声明运行时 调用。
     pub(super) fn declare_reflect_runtime(&self) {
         let ptrt = self.ctx.ptr_type(inkwell::AddressSpace::default());
-        let 收两指针 = self
+        let recv_two_ptrs = self
             .ctx
             .void_type()
             .fn_type(&[ptrt.into(), ptrt.into()], false);
-        for 名 in [
+        for nm in [
             "qi_reflect_register_function",
             "qi_reflect_register_struct",
             "qi_reflect_register_enum",
         ] {
-            if self.module.get_function(名).is_none() {
-                self.module.add_function(名, 收两指针, None);
+            if self.module.get_function(nm).is_none() {
+                self.module.add_function(nm, recv_two_ptrs, None);
             }
         }
     }
@@ -42,78 +42,78 @@ impl<'ctx> CodegenBackend<'ctx> {
     pub(super) fn emit_reflect_registration(&mut self) -> Result<(), String> {
         // ── 函数：名 + "参数类型, ... -> 返回类型" ──
         // HashMap 迭代无序 → 收集后按名字排序，输出跨运行确定。
-        let mut 函数项: Vec<(String, String)> = Vec::new();
+        let mut fn_item: Vec<(String, String)> = Vec::new();
         {
-            let mut 名单: Vec<String> = self
-                .符号
-                .函数
+            let mut name_list: Vec<String> = self
+                .symbol
+                .func
                 .keys()
-                .filter(|n| n.as_str() != "入口" && !self.符号.外部函数.contains(*n))
+                .filter(|n| n.as_str() != "入口" && !self.symbol.extern_fn.contains(*n))
                 .cloned()
                 .collect();
-            名单.sort();
-            for 名 in 名单 {
-                if let Some(sig) = self.符号.函数.get(&名) {
-                    let 参数: Vec<String> = sig
-                        .参数
+            name_list.sort();
+            for nm in name_list {
+                if let Some(sig) = self.symbol.func.get(&nm) {
+                    let params: Vec<String> = sig
+                        .params
                         .iter()
                         .map(|t| self.type_display_name(*t))
                         .collect();
-                    let 返回 = self.type_display_name(sig.返回);
-                    let 文本 = if 参数.is_empty() {
-                        format!("() -> {}", 返回)
+                    let ret = self.type_display_name(sig.ret);
+                    let text = if params.is_empty() {
+                        format!("() -> {}", ret)
                     } else {
-                        format!("{} -> {}", 参数.join(", "), 返回)
+                        format!("{} -> {}", params.join(", "), ret)
                     };
-                    函数项.push((名, 文本));
+                    fn_item.push((nm, text));
                 }
             }
         }
 
         // ── 结构体：名 + "字段:类型, ..." ──（按注册表索引序 = 声明序）
-        let mut 结构体项: Vec<(String, String)> = Vec::new();
-        for s in &self.符号.结构体 {
-            let 字段: Vec<String> = s
-                .字段名
+        let mut struct_item: Vec<(String, String)> = Vec::new();
+        for s in &self.symbol.struct_def {
+            let field: Vec<String> = s
+                .field_name
                 .iter()
-                .zip(s.字段类型.iter())
-                .map(|(名, t)| format!("{}:{}", 名, self.type_display_name(*t)))
+                .zip(s.field_types.iter())
+                .map(|(nm, t)| format!("{}:{}", nm, self.type_display_name(*t)))
                 .collect();
-            结构体项.push((s.名字.clone(), 字段.join(", ")));
+            struct_item.push((s.name.clone(), field.join(", ")));
         }
 
         // ── 枚举：名 + "变体, ..." ──
-        let mut 枚举项: Vec<(String, String)> = Vec::new();
-        for e in &self.符号.枚举 {
-            let 变体: Vec<String> = e.变体.iter().map(|v| v.名字.clone()).collect();
-            枚举项.push((e.名字.clone(), 变体.join(", ")));
+        let mut enum_items: Vec<(String, String)> = Vec::new();
+        for e in &self.symbol.enum_def {
+            let variant: Vec<String> = e.variant.iter().map(|v| v.name.clone()).collect();
+            enum_items.push((e.name.clone(), variant.join(", ")));
         }
 
-        if 函数项.is_empty() && 结构体项.is_empty() && 枚举项.is_empty() {
+        if fn_item.is_empty() && struct_item.is_empty() && enum_items.is_empty() {
             return Ok(());
         }
 
-        self.emit_reflect_register_call("qi_reflect_register_function", &函数项)?;
-        self.emit_reflect_register_call("qi_reflect_register_struct", &结构体项)?;
-        self.emit_reflect_register_call("qi_reflect_register_enum", &枚举项)?;
+        self.emit_reflect_register_call("qi_reflect_register_function", &fn_item)?;
+        self.emit_reflect_register_call("qi_reflect_register_struct", &struct_item)?;
+        self.emit_reflect_register_call("qi_reflect_register_enum", &enum_items)?;
         Ok(())
     }
 
     fn emit_reflect_register_call(
         &mut self,
-        运行时名: &str,
-        项: &[(String, String)],
+        runtime_name: &str,
+        elem_item: &[(String, String)],
     ) -> Result<(), String> {
-        if 项.is_empty() {
+        if elem_item.is_empty() {
             return Ok(());
         }
         let f = self
             .module
-            .get_function(运行时名)
-            .ok_or_else(|| format!("反射注册原型缺失: {}", 运行时名))?;
-        for (名, 描述) in 项 {
-            let np = self.emit_immortal_string(名, "qi.reflect.name")?;
-            let dp = self.emit_immortal_string(描述, "qi.reflect.desc")?;
+            .get_function(runtime_name)
+            .ok_or_else(|| format!("反射注册原型缺失: {}", runtime_name))?;
+        for (nm, desc) in elem_item {
+            let np = self.emit_immortal_string(nm, "qi.reflect.name")?;
+            let dp = self.emit_immortal_string(desc, "qi.reflect.desc")?;
             self.builder
                 .build_call(f, &[np.into(), dp.into()], "")
                 .map_err(|e| e.to_string())?;
@@ -124,27 +124,27 @@ impl<'ctx> CodegenBackend<'ctx> {
     /// Qi 类型 → 可读中文名（反射描述文本用）。复合类型给近似可读名。
     pub(super) fn type_display_name(&self, t: QiType) -> String {
         match t {
-            QiType::整数 => "整数".to_string(),
-            QiType::浮点数 => "浮点数".to_string(),
-            QiType::布尔 => "布尔".to_string(),
-            QiType::字符串 => "字符串".to_string(),
-            QiType::空 => "空".to_string(),
-            QiType::指针 => "指针".to_string(),
-            QiType::结构体(i) => self
-                .符号
-                .结构体
+            QiType::Int => "整数".to_string(),
+            QiType::Float => "浮点数".to_string(),
+            QiType::Bool => "布尔".to_string(),
+            QiType::String => "字符串".to_string(),
+            QiType::Void => "空".to_string(),
+            QiType::Pointer => "指针".to_string(),
+            QiType::Struct(i) => self
+                .symbol
+                .struct_def
                 .get(i as usize)
-                .map(|s| s.名字.clone())
+                .map(|s| s.name.clone())
                 .unwrap_or_else(|| "结构体".to_string()),
-            QiType::枚举(i) | QiType::装箱枚举(i) => self
-                .符号
-                .枚举
+            QiType::Enum(i) | QiType::BoxedEnum(i) => self
+                .symbol
+                .enum_def
                 .get(i as usize)
-                .map(|e| e.名字.clone())
+                .map(|e| e.name.clone())
                 .unwrap_or_else(|| "枚举".to_string()),
-            QiType::函数值(_) => "函数".to_string(),
-            QiType::数组(e) => format!("数组<{}>", self.elem_display_name(e)),
-            QiType::字典(_) => match t.dict_key_val() {
+            QiType::FnValue(_) => "函数".to_string(),
+            QiType::Array(e) => format!("数组<{}>", self.elem_display_name(e)),
+            QiType::Dict(_) => match t.dict_key_val() {
                 Some((k, v)) => format!(
                     "字典<{}, {}>",
                     self.elem_display_name(k),
@@ -152,9 +152,9 @@ impl<'ctx> CodegenBackend<'ctx> {
                 ),
                 None => "字典".to_string(),
             },
-            QiType::通道(e) => format!("通道<{}>", self.elem_display_name(e)),
-            QiType::未来(e) => format!("未来<{}>", self.elem_display_name(e)),
-            QiType::未知 => "未知".to_string(),
+            QiType::Channel(e) => format!("通道<{}>", self.elem_display_name(e)),
+            QiType::Future(e) => format!("未来<{}>", self.elem_display_name(e)),
+            QiType::Unknown => "未知".to_string(),
         }
     }
 

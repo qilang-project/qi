@@ -24,8 +24,8 @@ pub(super) fn enum_release_name(idx: u32) -> String {
 ///   有(x)→选项.有(T 来自参数)   无→选项.无
 ///   成(x)→结果.成(T 来自参数)   败(msg)→结果.败(字符串，msg 非 T，不能反推)
 /// 返回 None 表示不是构造子名。集中一处，未来用户泛型构造子登记进同款表即可。
-pub(super) fn ctor_template(名: &str) -> Option<(&'static str, &'static str, usize, bool)> {
-    match 名 {
+pub(super) fn ctor_template(nm: &str) -> Option<(&'static str, &'static str, usize, bool)> {
+    match nm {
         "有" => Some(("选项", "有", 1, true)),
         "无" => Some(("选项", "无", 0, false)),
         "成" => Some(("结果", "成", 1, true)),
@@ -35,16 +35,16 @@ pub(super) fn ctor_template(名: &str) -> Option<(&'static str, &'static str, us
 }
 
 /// 名字是否为保留构造子（用户不能定义同名函数）。
-pub(super) fn is_reserved_ctor(名: &str) -> bool {
-    ctor_template(名).is_some()
+pub(super) fn is_reserved_ctor(nm: &str) -> bool {
+    ctor_template(nm).is_some()
 }
 
 /// 枚举名的人类可读渲染：单态实例名 `选项$整数` → `选项<整数>`；
 /// 嵌套 `选项$选项$整数` → `选项<选项<整数>>`；普通枚举原样。
-pub(super) fn enum_display_name(名: &str) -> String {
-    match 名.split_once('$') {
-        Some((模板, 实参)) => format!("{}<{}>", 模板, enum_display_name(实参)),
-        None => 名.to_string(),
+pub(super) fn enum_display_name(nm: &str) -> String {
+    match nm.split_once('$') {
+        Some((template, args)) => format!("{}<{}>", template, enum_display_name(args)),
+        None => nm.to_string(),
     }
 }
 
@@ -53,7 +53,7 @@ impl<'ctx> CodegenBackend<'ctx> {
     /// 必须先于 解析结构体字段 / 解析枚举变体 跑完 —— 载荷/字段里跨引用的枚举才能解析。
     pub(super) fn register_enum_names(&mut self, program: &Program) -> Result<(), String> {
         for stmt in &program.statements {
-            if let AstNode::枚举声明(ed) = stmt {
+            if let AstNode::EnumDecl(ed) = stmt {
                 // 泛型枚举（带 <T>）：模板入注册表（载荷 TypeNode 原样存，含 T 占位），
                 // 不占具体枚举索引 —— 按 (模板, 实参) 单态实例化。
                 if !ed.type_params.is_empty() {
@@ -72,11 +72,11 @@ impl<'ctx> CodegenBackend<'ctx> {
                             tp.replace(':', ": ")
                         ));
                     }
-                    self.符号.generic_enum_templates.insert(
+                    self.symbol.generic_enum_templates.insert(
                         ed.name.clone(),
                         super::type_check::GenericEnumTemplate {
-                            类型参数: ed.type_params.clone(),
-                            变体: ed
+                            type_params: ed.type_params.clone(),
+                            variant: ed
                                 .variants
                                 .iter()
                                 .map(|v| (v.name.clone(), v.payload.clone()))
@@ -85,22 +85,22 @@ impl<'ctx> CodegenBackend<'ctx> {
                     );
                     continue;
                 }
-                let 变体: Vec<EnumVariantInfo> = ed
+                let variant: Vec<EnumVariantInfo> = ed
                     .variants
                     .iter()
                     .enumerate()
                     .map(|(i, v)| EnumVariantInfo {
-                        名字: v.name.clone(),
+                        name: v.name.clone(),
                         tag: v.value.unwrap_or(i as i64),
-                        载荷: vec![], // 第二趟解析
+                        payload: vec![], // 第二趟解析
                     })
                     .collect();
-                self.符号.register_enum(EnumInfo {
-                    名字: ed.name.clone(),
-                    包: self.当前包.clone(),
-                    变体,
-                    装箱: false, // 第二趟据载荷定
-                    最大载荷槽: 0,
+                self.symbol.register_enum(EnumInfo {
+                    name: ed.name.clone(),
+                    pkg: self.current_pkg.clone(),
+                    variant,
+                    boxed: false, // 第二趟据载荷定
+                    max_payload_slots: 0,
                 });
             }
         }
@@ -111,52 +111,52 @@ impl<'ctx> CodegenBackend<'ctx> {
     /// 只写本包登记的那条；同包重复定义变体不一致 → 编译报错。
     pub(super) fn resolve_enum_variants(&mut self, program: &Program) -> Result<(), String> {
         for stmt in &program.statements {
-            if let AstNode::枚举声明(ed) = stmt {
+            if let AstNode::EnumDecl(ed) = stmt {
                 if !ed.type_params.is_empty() {
                     continue; // 泛型模板：实例化时才解析载荷
                 }
                 let idx = self
-                    .符号
+                    .symbol
                     .cur_pkg_enum_index(&ed.name)
                     .ok_or_else(|| format!("内部错误：枚举 {} 未在第一趟登记", ed.name))?;
-                let 名字们: Vec<String> = ed.variants.iter().map(|v| v.name.clone()).collect();
-                let 已有: Vec<String> = self.符号.枚举[idx as usize]
-                    .变体
+                let names: Vec<String> = ed.variants.iter().map(|v| v.name.clone()).collect();
+                let already_exists: Vec<String> = self.symbol.enum_def[idx as usize]
+                    .variant
                     .iter()
-                    .map(|v| v.名字.clone())
+                    .map(|v| v.name.clone())
                     .collect();
-                if 已有 != 名字们 {
+                if already_exists != names {
                     return Err(format!(
                         "枚举 {} 在包 {} 中重复定义且变体不一致",
                         ed.name,
-                        self.当前包.as_deref().unwrap_or("(无包)")
+                        self.current_pkg.as_deref().unwrap_or("(无包)")
                     ));
                 }
-                let mut 装箱 = false;
-                let mut 最大 = 0usize;
-                let mut 变体: Vec<EnumVariantInfo> = Vec::new();
+                let mut boxed = false;
+                let mut max_val = 0usize;
+                let mut variant: Vec<EnumVariantInfo> = Vec::new();
                 for (i, v) in ed.variants.iter().enumerate() {
-                    let 载荷: Vec<QiType> = v
+                    let payload: Vec<QiType> = v
                         .payload
                         .iter()
-                        .map(|t| self.符号.resolve_type(t))
+                        .map(|t| self.symbol.resolve_type(t))
                         .collect();
-                    if !载荷.is_empty() {
-                        装箱 = true;
+                    if !payload.is_empty() {
+                        boxed = true;
                     }
-                    if 载荷.len() > 最大 {
-                        最大 = 载荷.len();
+                    if payload.len() > max_val {
+                        max_val = payload.len();
                     }
-                    变体.push(EnumVariantInfo {
-                        名字: v.name.clone(),
+                    variant.push(EnumVariantInfo {
+                        name: v.name.clone(),
                         tag: v.value.unwrap_or(i as i64),
-                        载荷,
+                        payload,
                     });
                 }
-                let info = &mut self.符号.枚举[idx as usize];
-                info.变体 = 变体;
-                info.装箱 = 装箱;
-                info.最大载荷槽 = 最大;
+                let info = &mut self.symbol.enum_def[idx as usize];
+                info.variant = variant;
+                info.boxed = boxed;
+                info.max_payload_slots = max_val;
             }
         }
         Ok(())
@@ -166,52 +166,52 @@ impl<'ctx> CodegenBackend<'ctx> {
     /// 装箱 → 堆分配 + 存 tag + 逐载荷存槽（Qi类型::装箱枚举，rc=1 OWNED）。
     pub(super) fn emit_enum_construct(
         &mut self,
-        枚举名: &str,
-        变体名: &str,
-        参数: &[AstNode],
+        enum_name: &str,
+        variant_name: &str,
+        params: &[AstNode],
     ) -> Result<(BasicValueEnum<'ctx>, QiType), String> {
         let idx = self
-            .符号
-            .enum_index(枚举名)
-            .ok_or_else(|| format!("未定义的枚举: {}", 枚举名))?;
-        let (装箱, 最大, tag, 载荷类型): (bool, usize, i64, Vec<QiType>) = {
+            .symbol
+            .enum_index(enum_name)
+            .ok_or_else(|| format!("未定义的枚举: {}", enum_name))?;
+        let (boxed, max_val, tag, payload_types): (bool, usize, i64, Vec<QiType>) = {
             let info = self
-                .符号
+                .symbol
                 .enum_info(idx)
                 .ok_or_else(|| "枚举信息缺失".to_string())?;
             let v = info
-                .lookup_variant(变体名)
-                .ok_or_else(|| format!("枚举 {} 无变体 {}", 枚举名, 变体名))?;
-            (info.装箱, info.最大载荷槽, v.tag, v.载荷.clone())
+                .lookup_variant(variant_name)
+                .ok_or_else(|| format!("枚举 {} 无变体 {}", enum_name, variant_name))?;
+            (info.boxed, info.max_payload_slots, v.tag, v.payload.clone())
         };
-        if 参数.len() != 载荷类型.len() {
+        if params.len() != payload_types.len() {
             return Err(format!(
                 "枚举变体 {}.{} 需要 {} 个载荷，实际传入 {} 个",
-                枚举名,
-                变体名,
-                载荷类型.len(),
-                参数.len()
+                enum_name,
+                variant_name,
+                payload_types.len(),
+                params.len()
             ));
         }
 
         let i64t = self.ctx.i64_type();
 
-        if !装箱 {
+        if !boxed {
             // 无载荷枚举：纯 i64 常量 tag
-            return Ok((i64t.const_int(tag as u64, true).into(), QiType::枚举(idx)));
+            return Ok((i64t.const_int(tag as u64, true).into(), QiType::Enum(idx)));
         }
 
         // 装箱：alloc (1+最大)*8 字节 —— 槽0=tag，槽1..=载荷
-        let size = i64t.const_int(((1 + 最大) as u64) * 8, false);
-        let alloc名 = if self.arc_enabled() {
+        let size = i64t.const_int(((1 + max_val) as u64) * 8, false);
+        let alloc_name = if self.arc_enabled() {
             "qi_obj_alloc"
         } else {
             "qi_runtime_alloc"
         };
         let alloc = self
             .module
-            .get_function(alloc名)
-            .ok_or_else(|| format!("运行时函数未声明: {}", alloc名))?;
+            .get_function(alloc_name)
+            .ok_or_else(|| format!("运行时函数未声明: {}", alloc_name))?;
         let base = self
             .builder
             .build_call(alloc, &[size.into()], "enummem")
@@ -228,7 +228,7 @@ impl<'ctx> CodegenBackend<'ctx> {
             .map_err(|e| e.to_string())?;
 
         // 载荷槽（槽1..）
-        for (k, (arg, ft)) in 参数.iter().zip(载荷类型.iter()).enumerate() {
+        for (k, (arg, ft)) in params.iter().zip(payload_types.iter()).enumerate() {
             // 期望透传：载荷本身是构造子（如 选项<选项<整数>> 的 有(有(5)) / 有(无)）时定型
             let (mut v, vt) = self
                 .emit_with_expected(arg, Some(*ft))?
@@ -244,7 +244,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                 .map_err(|e| e.to_string())?;
         }
 
-        Ok((base.into(), QiType::装箱枚举(idx)))
+        Ok((base.into(), QiType::BoxedEnum(idx)))
     }
 
     // ───────────────── 参数化枚举构造子（选项/结果）codegen ─────────────────
@@ -253,15 +253,15 @@ impl<'ctx> CodegenBackend<'ctx> {
     /// 返回 (构造子名, 实参)。裸 `无` 是标识符且不能被局部/全局变量遮蔽时才算构造子。
     pub(super) fn recognize_ctor_call(&self, node: &AstNode) -> Option<(String, Vec<AstNode>)> {
         match node {
-            AstNode::函数调用表达式(call)
+            AstNode::CallExpr(call)
                 if call.module_qualifier.is_none() && ctor_template(&call.callee).is_some() =>
             {
                 Some((call.callee.clone(), call.arguments.clone()))
             }
-            AstNode::标识符表达式(id)
+            AstNode::IdentExpr(id)
                 if id.name == "无"
-                    && !self.变量表.contains_key(&id.name)
-                    && !self.全局变量表.contains_key(&id.name) =>
+                    && !self.var_table.contains_key(&id.name)
+                    && !self.global_vars.contains_key(&id.name) =>
             {
                 Some(("无".to_string(), Vec::new()))
             }
@@ -275,14 +275,14 @@ impl<'ctx> CodegenBackend<'ctx> {
     pub(super) fn emit_with_expected(
         &mut self,
         node: &AstNode,
-        期望: Option<QiType>,
+        expected: Option<QiType>,
     ) -> Result<Option<(BasicValueEnum<'ctx>, QiType)>, String> {
-        if let Some((名, 参数)) = self.recognize_ctor_call(node) {
-            return self.emit_ctor(&名, &参数, 期望).map(Some);
+        if let Some((nm, params)) = self.recognize_ctor_call(node) {
+            return self.emit_ctor(&nm, &params, expected).map(Some);
         }
-        if let Some((模板, 变体, 参数)) = self.recognize_generic_enum_construct(node) {
+        if let Some((template, variant, params)) = self.recognize_generic_enum_construct(node) {
             return self
-                .emit_generic_enum_construct(&模板, &变体, &参数, 期望)
+                .emit_generic_enum_construct(&template, &variant, &params, expected)
                 .map(Some);
         }
         self.emit_expr(node)
@@ -296,59 +296,59 @@ impl<'ctx> CodegenBackend<'ctx> {
     ///   ③ 否则（裸 无 / 败 缺上下文）→ 人话报错。
     pub(super) fn emit_ctor(
         &mut self,
-        名: &str,
-        参数: &[AstNode],
-        期望: Option<QiType>,
+        nm: &str,
+        params: &[AstNode],
+        expected: Option<QiType>,
     ) -> Result<(BasicValueEnum<'ctx>, QiType), String> {
-        let (模板, 变体, 载荷个数, 可推断) =
-            ctor_template(名).ok_or_else(|| format!("内部错误：{} 不是构造子", 名))?;
-        if 参数.len() != 载荷个数 {
+        let (template, variant, payload_count, inferable) =
+            ctor_template(nm).ok_or_else(|| format!("内部错误：{} 不是构造子", nm))?;
+        if params.len() != payload_count {
             return Err(format!(
                 "构造子 {} 需要 {} 个参数，实际传入 {} 个",
-                名,
-                载荷个数,
-                参数.len()
+                nm,
+                payload_count,
+                params.len()
             ));
         }
 
         // ① 期望是本模板的装箱枚举实例 → 直接用
-        let 前缀 = format!("{}$", 模板);
-        let idx = match 期望 {
-            Some(QiType::装箱枚举(i))
+        let prefix = format!("{}$", template);
+        let idx = match expected {
+            Some(QiType::BoxedEnum(i))
                 if self
-                    .符号
+                    .symbol
                     .enum_info(i)
-                    .map(|e| e.名字.starts_with(&前缀))
+                    .map(|e| e.name.starts_with(&prefix))
                     .unwrap_or(false) =>
             {
                 i
             }
             _ => {
                 // ②/③ 反推 T 或报错
-                if 可推断 {
-                    let 元素 = infer_expr_type(&参数[0], &self.符号);
-                    if 元素 == QiType::未知 {
+                if inferable {
+                    let elem = infer_expr_type(&params[0], &self.symbol);
+                    if elem == QiType::Unknown {
                         return Err(format!(
                             "{} 的载荷类型无法推断，请给变量 / 返回值加类型注解，例如 : {}<整数>",
-                            名, 模板
+                            nm, template
                         ));
                     }
-                    self.符号.instantiate_param_enum(模板, &[元素])?
+                    self.symbol.instantiate_param_enum(template, &[elem])?
                 } else {
                     return Err(format!(
                         "{} 需要类型上下文，给变量加 : {}<...> 注解（或用于已声明返回类型的返回语句 / 已知形参类型的实参位）",
-                        名, 模板
+                        nm, template
                     ));
                 }
             }
         };
 
-        let 实例名 = self
-            .符号
+        let inst_name = self
+            .symbol
             .enum_info(idx)
-            .map(|e| e.名字.clone())
+            .map(|e| e.name.clone())
             .ok_or_else(|| "参数化枚举实例缺失".to_string())?;
-        self.emit_enum_construct(&实例名, 变体, 参数)
+        self.emit_enum_construct(&inst_name, variant, params)
     }
 
     /// 为所有装箱枚举 emit ARC 释放函数（qi.release.e<idx>）。先声明后定义（幂等）。
@@ -361,9 +361,9 @@ impl<'ctx> CodegenBackend<'ctx> {
         let _ = self.dbg_suspend_loc();
         let ptrt = self.ctx.ptr_type(AddressSpace::default());
         let sig = self.ctx.void_type().fn_type(&[ptrt.into()], false);
-        let n = self.符号.枚举.len();
+        let n = self.symbol.enum_def.len();
         for i in 0..n {
-            if self.符号.枚举[i].装箱 {
+            if self.symbol.enum_def[i].boxed {
                 let name = enum_release_name(i as u32);
                 if self.module.get_function(&name).is_none() {
                     self.module.add_function(&name, sig, None);
@@ -371,7 +371,7 @@ impl<'ctx> CodegenBackend<'ctx> {
             }
         }
         for i in 0..n {
-            if self.符号.枚举[i].装箱 {
+            if self.symbol.enum_def[i].boxed {
                 self.arc_define_enum_release(i as u32)?;
             }
         }
@@ -442,14 +442,15 @@ impl<'ctx> CodegenBackend<'ctx> {
             .into_int_value();
 
         // 收集需要 emit 释放块的变体（含 RC 载荷）
-        let 变体表: Vec<EnumVariantInfo> = self.符号.枚举[idx as usize].变体.clone();
+        let variant_table: Vec<EnumVariantInfo> =
+            self.symbol.enum_def[idx as usize].variant.clone();
         let mut cases: Vec<(
             inkwell::values::IntValue<'ctx>,
             inkwell::basic_block::BasicBlock<'ctx>,
         )> = Vec::new();
-        for v in &变体表 {
-            let 有rc = v.载荷.iter().any(|t| super::ownership::is_rc_type(*t));
-            if !有rc {
+        for v in &variant_table {
+            let has_rc = v.payload.iter().any(|t| super::ownership::is_rc_type(*t));
+            if !has_rc {
                 continue;
             }
             let blk = self.ctx.append_basic_block(func, &format!("v{}", v.tag));
@@ -461,15 +462,15 @@ impl<'ctx> CodegenBackend<'ctx> {
 
         // 各变体块：逐 RC 载荷槽 load + release，再汇入 free
         let mut ci = 0usize;
-        for v in &变体表 {
-            let 有rc = v.载荷.iter().any(|t| super::ownership::is_rc_type(*t));
-            if !有rc {
+        for v in &variant_table {
+            let has_rc = v.payload.iter().any(|t| super::ownership::is_rc_type(*t));
+            if !has_rc {
                 continue;
             }
             let blk = cases[ci].1;
             ci += 1;
             self.builder.position_at_end(blk);
-            for (k, ft) in v.载荷.iter().enumerate() {
+            for (k, ft) in v.payload.iter().enumerate() {
                 if !super::ownership::is_rc_type(*ft) {
                     continue;
                 }

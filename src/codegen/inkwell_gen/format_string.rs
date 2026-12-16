@@ -39,8 +39,8 @@ pub(super) enum InterpPart<'a> {
 }
 
 fn string_literal(s: &str) -> AstNode {
-    AstNode::字面量表达式(crate::parser::ast::LiteralExpression {
-        value: LiteralValue::字符串(s.to_string()),
+    AstNode::LiteralExpr(crate::parser::ast::LiteralExpression {
+        value: LiteralValue::String(s.to_string()),
         span: Default::default(),
     })
 }
@@ -63,9 +63,9 @@ impl<'ctx> CodegenBackend<'ctx> {
         let mut parts: Vec<InterpPart> = Vec::with_capacity(fs.parts.len());
         for p in fs.parts.iter() {
             parts.push(match p {
-                FormatStringPart::文本(t) => InterpPart::Text(t),
-                FormatStringPart::表达式 { expr, .. } => match &**expr {
-                    AstNode::标识符表达式(id) if needs_reparse(&id.name) => InterpPart::Expr(
+                FormatStringPart::Text(t) => InterpPart::Text(t),
+                FormatStringPart::Expr { expr, .. } => match &**expr {
+                    AstNode::IdentExpr(id) if needs_reparse(&id.name) => InterpPart::Expr(
                         crate::parser::cached_expr_parser()
                             .parse(&id.name)
                             .map_err(|e| {
@@ -157,7 +157,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                     .map_err(|e| e.to_string())?;
             }
         }
-        Ok((result.into(), QiType::字符串))
+        Ok((result.into(), QiType::String))
     }
 
     /// 一个洞 → (kind, 值, 调用后要释放的临时串)。
@@ -178,18 +178,18 @@ impl<'ctx> CodegenBackend<'ctx> {
             .emit_expr(node)?
             .ok_or_else(|| "字符串插值的洞无值".to_string())?;
         match t {
-            QiType::字符串 => {
+            QiType::String => {
                 let p = v.into_pointer_value();
                 Ok((PART_STR, self.ptr_as_i64(p)?, owned.then_some(p)))
             }
-            QiType::整数 | QiType::布尔 | QiType::未知 => {
+            QiType::Int | QiType::Bool | QiType::Unknown => {
                 if !v.is_int_value() {
                     return Err("字符串插值：洞的值类型无法确定，无法转成字符串".to_string());
                 }
                 let iv = self.widen_int_to_i64(v.into_int_value())?;
                 Ok((if is_char { PART_CHAR } else { PART_INT }, iv, None))
             }
-            QiType::浮点数 => {
+            QiType::Float => {
                 let bits = self
                     .builder
                     .build_bit_cast(v.into_float_value(), self.ctx.i64_type(), "f2bits")

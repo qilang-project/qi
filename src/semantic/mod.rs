@@ -83,37 +83,31 @@ impl SemanticAnalyzer {
     /// Analyze a single AST node
     fn analyze_node(&mut self, node: &crate::parser::ast::AstNode) -> Result<(), SemanticError> {
         match node {
-            AstNode::程序(program) => {
+            AstNode::Program(program) => {
                 // Analyze all statements in the program
                 for statement in &program.statements {
                     self.analyze_node(statement)?;
                 }
                 Ok(())
             }
-            AstNode::变量声明(decl) => self.analyze_variable_declaration(decl),
-            AstNode::函数声明(func) => self.analyze_function_declaration(func),
-            AstNode::结构体声明(struct_decl) => self.analyze_struct_declaration(struct_decl),
-            AstNode::方法声明(method_decl) => self.analyze_method_declaration(method_decl),
-            AstNode::枚举声明(enum_decl) => self.analyze_enum_declaration(enum_decl),
-            AstNode::如果语句(if_stmt) => self.analyze_if_statement(if_stmt),
-            AstNode::当语句(while_stmt) => self.analyze_while_statement(while_stmt),
-            AstNode::循环语句(loop_stmt) => self.analyze_loop_statement(loop_stmt),
-            AstNode::对于语句(for_stmt) => self.analyze_for_statement(for_stmt),
-            AstNode::返回语句(return_stmt) => self.analyze_return_statement(return_stmt),
-            AstNode::表达式语句(expr_stmt) => self.analyze_expression_statement(expr_stmt),
-            AstNode::函数调用表达式(call_expr) => self.analyze_function_call(call_expr),
-            AstNode::结构体实例化表达式(struct_literal) => {
-                self.analyze_struct_literal(struct_literal)
-            }
-            AstNode::字段访问表达式(field_access) => self.analyze_field_access(field_access),
-            AstNode::数组访问表达式(array_access) => self.analyze_array_access(array_access),
-            AstNode::数组字面量表达式(array_literal) => {
-                self.analyze_array_literal(array_literal)
-            }
-            AstNode::字符串连接表达式(string_concat) => {
-                self.analyze_string_concat(string_concat)
-            }
-            AstNode::块语句(block_stmt) => self.analyze_block_statement(block_stmt),
+            AstNode::VarDecl(decl) => self.analyze_variable_declaration(decl),
+            AstNode::FnDecl(func) => self.analyze_function_declaration(func),
+            AstNode::StructDecl(struct_decl) => self.analyze_struct_declaration(struct_decl),
+            AstNode::MethodDecl(method_decl) => self.analyze_method_declaration(method_decl),
+            AstNode::EnumDecl(enum_decl) => self.analyze_enum_declaration(enum_decl),
+            AstNode::IfStmt(if_stmt) => self.analyze_if_statement(if_stmt),
+            AstNode::WhileStmt(while_stmt) => self.analyze_while_statement(while_stmt),
+            AstNode::LoopStmt(loop_stmt) => self.analyze_loop_statement(loop_stmt),
+            AstNode::ForStmt(for_stmt) => self.analyze_for_statement(for_stmt),
+            AstNode::ReturnStmt(return_stmt) => self.analyze_return_statement(return_stmt),
+            AstNode::ExprStmt(expr_stmt) => self.analyze_expression_statement(expr_stmt),
+            AstNode::CallExpr(call_expr) => self.analyze_function_call(call_expr),
+            AstNode::StructInitExpr(struct_literal) => self.analyze_struct_literal(struct_literal),
+            AstNode::FieldAccessExpr(field_access) => self.analyze_field_access(field_access),
+            AstNode::IndexExpr(array_access) => self.analyze_array_access(array_access),
+            AstNode::ArrayLiteralExpr(array_literal) => self.analyze_array_literal(array_literal),
+            AstNode::StringConcatExpr(string_concat) => self.analyze_string_concat(string_concat),
+            AstNode::BlockStmt(block_stmt) => self.analyze_block_statement(block_stmt),
             _ => {
                 // For expressions, run type checking
                 self.type_checker
@@ -281,7 +275,7 @@ impl SemanticAnalyzer {
 
         // Range should be array-like
         match range_type {
-            crate::parser::ast::TypeNode::数组类型(_) => {
+            crate::parser::ast::TypeNode::ArrayType(_) => {
                 // Good, range is an array
             }
             _ => {
@@ -297,15 +291,13 @@ impl SemanticAnalyzer {
 
         // Add loop variable to scope with array element type
         let element_type = match &range_type {
-            crate::parser::ast::TypeNode::数组类型(array_type) => {
-                *array_type.element_type.clone()
-            }
-            _ => crate::parser::ast::TypeNode::基础类型(crate::parser::ast::BasicType::空),
+            crate::parser::ast::TypeNode::ArrayType(array_type) => *array_type.element_type.clone(),
+            _ => crate::parser::ast::TypeNode::BasicType(crate::parser::ast::BasicType::Void),
         };
 
         let loop_var_symbol = crate::semantic::symbol_table::Symbol {
             name: for_stmt.variable.clone(),
-            kind: crate::semantic::symbol_table::SymbolKind::变量,
+            kind: crate::semantic::symbol_table::SymbolKind::Variable,
             type_node: element_type.clone(),
             scope_level: self.type_checker.symbol_table.current_scope(),
             span: for_stmt.span,
@@ -375,7 +367,7 @@ impl SemanticAnalyzer {
 
         // Extract function info if it's a function
         let func_info = match &symbol.kind {
-            crate::semantic::symbol_table::SymbolKind::函数(func_info) => func_info.clone(),
+            crate::semantic::symbol_table::SymbolKind::Function(func_info) => func_info.clone(),
             _ => {
                 return Err(SemanticError::FunctionCallError(format!(
                     "'{}' 不是一个函数",
@@ -429,7 +421,7 @@ impl SemanticAnalyzer {
     fn is_boolean_type(&self, type_node: &crate::parser::ast::TypeNode) -> bool {
         matches!(
             type_node,
-            crate::parser::ast::TypeNode::基础类型(crate::parser::ast::BasicType::布尔)
+            crate::parser::ast::TypeNode::BasicType(crate::parser::ast::BasicType::Bool)
         )
     }
 
@@ -446,7 +438,7 @@ impl SemanticAnalyzer {
 
         // Check that array is actually an array type
         match array_type {
-            crate::parser::ast::TypeNode::数组类型(_) => {
+            crate::parser::ast::TypeNode::ArrayType(_) => {
                 // Good, it's an array
             }
             _ => {
@@ -547,7 +539,7 @@ impl SemanticAnalyzer {
     fn is_integer_type(&self, type_node: &crate::parser::ast::TypeNode) -> bool {
         matches!(
             type_node,
-            crate::parser::ast::TypeNode::基础类型(crate::parser::ast::BasicType::整数)
+            crate::parser::ast::TypeNode::BasicType(crate::parser::ast::BasicType::Int)
         )
     }
 
@@ -555,7 +547,7 @@ impl SemanticAnalyzer {
     fn is_string_type(&self, type_node: &crate::parser::ast::TypeNode) -> bool {
         matches!(
             type_node,
-            crate::parser::ast::TypeNode::基础类型(crate::parser::ast::BasicType::字符串)
+            crate::parser::ast::TypeNode::BasicType(crate::parser::ast::BasicType::String)
         )
     }
 
@@ -574,13 +566,13 @@ impl SemanticAnalyzer {
         // Add struct type to symbol table
         let symbol = crate::semantic::symbol_table::Symbol {
             name: struct_decl.name.clone(),
-            kind: crate::semantic::symbol_table::SymbolKind::类型(
+            kind: crate::semantic::symbol_table::SymbolKind::Type(
                 crate::semantic::symbol_table::TypeInfo {
                     definition: crate::semantic::symbol_table::TypeDefinition {},
                     is_builtin: false,
                 },
             ),
-            type_node: crate::parser::ast::TypeNode::结构体类型(struct_type),
+            type_node: crate::parser::ast::TypeNode::StructType(struct_type),
             scope_level: self.type_checker.symbol_table.current_scope(),
             span: struct_decl.span,
             is_mutable: false,
@@ -625,13 +617,13 @@ impl SemanticAnalyzer {
         // Add enum type to symbol table
         let symbol = crate::semantic::symbol_table::Symbol {
             name: enum_decl.name.clone(),
-            kind: crate::semantic::symbol_table::SymbolKind::类型(
+            kind: crate::semantic::symbol_table::SymbolKind::Type(
                 crate::semantic::symbol_table::TypeInfo {
                     definition: crate::semantic::symbol_table::TypeDefinition {},
                     is_builtin: false,
                 },
             ),
-            type_node: crate::parser::ast::TypeNode::枚举类型(enum_type),
+            type_node: crate::parser::ast::TypeNode::EnumType(enum_type),
             scope_level: self.type_checker.symbol_table.current_scope(),
             span: enum_decl.span,
             is_mutable: false,
@@ -667,7 +659,7 @@ impl SemanticAnalyzer {
 
         // Extract struct type if it's a struct
         let struct_type = match &symbol.type_node {
-            crate::parser::ast::TypeNode::结构体类型(struct_type) => struct_type.clone(),
+            crate::parser::ast::TypeNode::StructType(struct_type) => struct_type.clone(),
             _ => {
                 return Err(SemanticError::TypeMismatch(
                     format!("'{}' 不是一个结构体类型", struct_literal.struct_name),
@@ -740,7 +732,7 @@ impl SemanticAnalyzer {
 
         // Check that object is a struct type
         match object_type {
-            crate::parser::ast::TypeNode::结构体类型(struct_type) => {
+            crate::parser::ast::TypeNode::StructType(struct_type) => {
                 // Check that field exists
                 let field_exists = struct_type
                     .fields

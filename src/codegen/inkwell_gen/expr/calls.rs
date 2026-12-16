@@ -25,7 +25,7 @@ impl<'ctx> CodegenBackend<'ctx> {
     /// 函数的正常解析路径 —— 元数不符那边会报「没有接收 N 个实参的版本」，
     /// 是个能照着改的错误，而不是段错误。
     pub(in crate::codegen::inkwell_gen) fn user_defined_same_name_fn(&self, name: &str) -> bool {
-        self.符号.函数.contains_key(name)
+        self.symbol.func.contains_key(name)
     }
 
     /// 解析用户函数调用目标：当前包 → destructure 导入来源包 → 全局唯一定义包 → 裸符号。
@@ -34,15 +34,15 @@ impl<'ctx> CodegenBackend<'ctx> {
     pub(in crate::codegen::inkwell_gen) fn try_resolve_user_fn(
         &self,
         name: &str,
-        实参数: usize,
+        arg_count: usize,
     ) -> Option<(
         inkwell::values::FunctionValue<'ctx>,
         Option<super::super::type_check::FnSignature>,
     )> {
         // 先按实参个数选定重载签名（单一定义 → 直接它；多重载 → 元数精确匹配）。
         // 元数（= 选中签名的形参个数）用于 mangle —— 与声明侧一致，重载各得互异符号。
-        let sig = self.符号.resolve_overload(name, 实参数).cloned();
-        let 元数 = sig.as_ref().map(|s| s.参数.len()).unwrap_or(实参数);
+        let sig = self.symbol.resolve_overload(name, arg_count).cloned();
+        let arity = sig.as_ref().map(|s| s.params.len()).unwrap_or(arg_count);
 
         // **本文件的私有函数最优先。**
         //
@@ -50,56 +50,56 @@ impl<'ctx> CodegenBackend<'ctx> {
         // 它们是各自的局部助手。声明侧给第二个及以后的加了文件前缀（见
         // 声明.rs 的 用文件符号），这里对应地先查本文件那份 —— 查不到再按
         // 老路走包级符号，所以跨文件调用别人的私有函数照旧能用。
-        if let (Some(pkg), Some(文件)) = (self.当前包.clone(), self.当前文件.clone()) {
-            let 键 = (pkg, 文件, name.to_string(), 实参数);
-            if let Some(私签) = self.符号.私有签名.get(&键).cloned() {
-                let sym = self.private_symbol_name(name, 实参数);
+        if let (Some(pkg), Some(file)) = (self.current_pkg.clone(), self.current_file.clone()) {
+            let key = (pkg, file, name.to_string(), arg_count);
+            if let Some(priv_sig) = self.symbol.private_sigs.get(&key).cloned() {
+                let sym = self.private_symbol_name(name, arg_count);
                 if let Some(f) = self.module.get_function(&sym) {
-                    return Some((f, Some(私签)));
+                    return Some((f, Some(priv_sig)));
                 }
             }
         }
 
         // 当前包符号
-        let 当前 = super::super::pkg_symbol_name(self.当前包.as_deref(), name, 元数);
-        if let Some(f) = self.module.get_function(&当前) {
+        let curr = super::super::pkg_symbol_name(self.current_pkg.as_deref(), name, arity);
+        if let Some(f) = self.module.get_function(&curr) {
             return Some((f, sig));
         }
         // destructure 导入指明的来源包。候选序列 = 导入模块路径的全路径/各段
         // （见 符号表::导入来源候选）—— 模块路径与文件 `包` 声明没有固定关系
         // （包 账户; / 包 Web; / 包 Web.持久会话; 三种写法并存），只有真的注册了
         // 符号的那个候选会命中，试不中不会误命中。
-        for src in self.符号.import_source_candidates(name) {
-            let sym = super::super::pkg_symbol_name(Some(&src), name, 元数);
+        for src in self.symbol.import_source_candidates(name) {
+            let sym = super::super::pkg_symbol_name(Some(&src), name, arity);
             if let Some(f) = self.module.get_function(&sym) {
                 return Some((f, sig));
             }
         }
         // 全局唯一定义包（多包同名 → 不猜，返回 None 交调用点报歧义）。
         // 先按元数筛：跨包同名但形参个数不同时，实参个数已经能唯一定位。
-        if let [唯一] = self
-            .符号
-            .fn_candidate_pkgs_by_arity(name, 实参数)
+        if let [unique] = self
+            .symbol
+            .fn_candidate_pkgs_by_arity(name, arg_count)
             .as_slice()
         {
-            let sym = super::super::pkg_symbol_name(Some(唯一), name, 元数);
+            let sym = super::super::pkg_symbol_name(Some(unique), name, arity);
             if let Some(f) = self.module.get_function(&sym) {
                 return Some((
                     f,
-                    sig.or_else(|| self.符号.resolve_overload(name, 实参数).cloned()),
+                    sig.or_else(|| self.symbol.resolve_overload(name, arg_count).cloned()),
                 ));
             }
         }
-        if let [唯一] = self.符号.fn_candidate_pkgs(name).as_slice() {
-            let sym = super::super::pkg_symbol_name(Some(唯一), name, 元数);
+        if let [unique] = self.symbol.fn_candidate_pkgs(name).as_slice() {
+            let sym = super::super::pkg_symbol_name(Some(unique), name, arity);
             if let Some(f) = self.module.get_function(&sym) {
                 return Some((f, sig));
             }
         }
         // 再回退：无包符号（无包程序 / 单文件）
-        let 裸 = super::super::pkg_symbol_name(None, name, 元数);
-        if let Some(f) = self.module.get_function(&裸) {
-            return Some((f, sig.or_else(|| self.符号.函数.get(name).cloned())));
+        let bare = super::super::pkg_symbol_name(None, name, arity);
+        if let Some(f) = self.module.get_function(&bare) {
+            return Some((f, sig.or_else(|| self.symbol.func.get(name).cloned())));
         }
         None
     }
@@ -111,7 +111,7 @@ impl<'ctx> CodegenBackend<'ctx> {
     ) -> Result<Option<(BasicValueEnum<'ctx>, QiType)>, String> {
         // 限定包一进来就取走：它只作用于**本次**调用的被调函数解析，绝不能
         // 顺着漏进实参的代码生成（实参里的裸调用要按调用点自己的包解析）。
-        let 限定包 = self.限定包.take();
+        let qual_pkg = self.qual_pkg.take();
 
         // 写了模块限定名且那个包确实有这个函数 → 就在**那个包**里解析。
         //
@@ -120,19 +120,19 @@ impl<'ctx> CodegenBackend<'ctx> {
         // 包也叫 转义HTML，就报「函数名 转义HTML 歧义：定义于多个包」——
         // 可调用点明明已经写全了限定名，让人无从下手（只能改名绕开）。
         // 重载集是「当前包优先」的，把解析包临时切过去即可。
-        if let Some(限定) = call.module_qualifier.clone() {
+        if let Some(qualified) = call.module_qualifier.clone() {
             if self
-                .符号
-                .函数按包
-                .contains_key(&(限定.clone(), call.callee.clone()))
-                && self.符号.当前包.as_deref() != Some(限定.as_str())
+                .symbol
+                .fns_by_pkg
+                .contains_key(&(qualified.clone(), call.callee.clone()))
+                && self.symbol.current_pkg.as_deref() != Some(qualified.as_str())
             {
-                let 无限定 = crate::parser::ast::FunctionCallExpression {
+                let unqualified = crate::parser::ast::FunctionCallExpression {
                     module_qualifier: None,
                     ..call.clone()
                 };
-                self.限定包 = Some(限定);
-                return self.emit_fn_call(&无限定);
+                self.qual_pkg = Some(qualified);
+                return self.emit_fn_call(&unqualified);
             }
         }
 
@@ -143,8 +143,8 @@ impl<'ctx> CodegenBackend<'ctx> {
             && call.type_arguments.is_empty()
             && !self.user_defined_same_name_fn(&call.callee)
         {
-            if let Some(结果) = self.emit_coro_builtin(&call.callee, &call.arguments)? {
-                return Ok(结果);
+            if let Some(result) = self.emit_coro_builtin(&call.callee, &call.arguments)? {
+                return Ok(result);
             }
         }
 
@@ -169,7 +169,7 @@ impl<'ctx> CodegenBackend<'ctx> {
             && call.arguments.len() == 1
             && call.type_arguments.is_empty()
         {
-            let t = infer_expr_type(&call.arguments[0], &self.符号);
+            let t = infer_expr_type(&call.arguments[0], &self.symbol);
             if t.array_elem().is_some() {
                 if let Some((av, _)) = self.emit_expr(&call.arguments[0])? {
                     return self.emit_array_len(av.into_pointer_value()).map(Some);
@@ -186,19 +186,19 @@ impl<'ctx> CodegenBackend<'ctx> {
         // 两个都是数字，不报错。
         //
         // 包限定解析（分支 3）会把 module_qualifier 挪进 限定包 再重入，所以两个都要看。
-        let 显式限定 = call.module_qualifier.is_some() || 限定包.is_some();
+        let explicit_qual = call.module_qualifier.is_some() || qual_pkg.is_some();
         if call.callee == "长度"
-            && !显式限定
+            && !explicit_qual
             && call.arguments.len() == 1
             && call.type_arguments.is_empty()
         {
-            let t = infer_expr_type(&call.arguments[0], &self.符号);
+            let t = infer_expr_type(&call.arguments[0], &self.symbol);
             if t.array_elem().is_some() {
                 if let Some((av, _)) = self.emit_expr(&call.arguments[0])? {
                     return self.emit_array_len(av.into_pointer_value()).map(Some);
                 }
             }
-            if t == QiType::字符串 {
+            if t == QiType::String {
                 let r = self.emit_module_fn_call("字符串", "字符数量", &call.arguments)?;
                 return Ok(Some(r.ok_or_else(|| "字符数量 未返回值".to_string())?));
             }
@@ -207,8 +207,8 @@ impl<'ctx> CodegenBackend<'ctx> {
         // 类型定向结构化输出：`询问<结构体>(会话, 提示)` —— 编译期从结构体派生
         // JSON schema、发 response_format、把回复反序列化回强类型结构体。
         if call.callee == "询问" && !call.type_arguments.is_empty() {
-            let 改写 = self.register_ask(call)?;
-            return self.emit_fn_call(&改写);
+            let rewritten = self.register_ask(call)?;
+            return self.emit_fn_call(&rewritten);
         }
 
         // 类型定向 JSON 反序列化：`解码为::<T>(JSON对象句柄)` —— 把一个 JSON 对象
@@ -219,28 +219,28 @@ impl<'ctx> CodegenBackend<'ctx> {
         // 结果只能是 JSON，业务代码里到处是「J.获取整数(行,"id") / J.获取字符串(行,"名")」
         // 一个字段一个字段抠。有了这个原语，查出来的行可以直接变成结构体。
         if call.callee == "解码为" && !call.type_arguments.is_empty() {
-            let 改写 = self.register_decode_as(call)?;
-            return self.emit_fn_call(&改写);
+            let rewritten = self.register_decode_as(call)?;
+            return self.emit_fn_call(&rewritten);
         }
 
         // 编译期类型定向 JSON 序列化：`JSON编码(值) -> 字符串`
         if call.callee == "JSON编码" && call.arguments.len() == 1 {
-            let 改写 = self.register_json_encode(call)?;
-            return self.emit_fn_call(&改写);
+            let rewritten = self.register_json_encode(call)?;
+            return self.emit_fn_call(&rewritten);
         }
 
         // 编译期类型定向 JSON 反序列化：`JSON解码::<T>(文本) -> T`（支持结构体与数组，自动释放句柄）
         if call.callee == "JSON解码" && !call.type_arguments.is_empty() {
-            let 改写 = self.register_json_decode(call)?;
-            return self.emit_fn_call(&改写);
+            let rewritten = self.register_json_decode(call)?;
+            return self.emit_fn_call(&rewritten);
         }
 
         // 可失败版：`尝试询问::<T>(会话, 提示)` 返回 结果<T, 字符串> —— 解析失败走 败(原始回复)，
         // 成功走 成(T)。合成一个带返回类型标注的包装函数（成/败 靠标注统一类型），
         // 体在所有函数后统一生成（同 待合成闭包 机制），调用点改写成普通调用。
         if call.callee == "尝试询问" && !call.type_arguments.is_empty() {
-            let 改写 = self.register_try_ask(call)?;
-            return self.emit_fn_call(&改写);
+            let rewritten = self.register_try_ask(call)?;
+            return self.emit_fn_call(&rewritten);
         }
 
         // 并行版：`异步询问::<T>(会话, 提示)` 返回 未来<T> —— 立即发出请求（HTTP 在
@@ -301,8 +301,8 @@ impl<'ctx> CodegenBackend<'ctx> {
         // 语句层已拦截（自动关流）；这里覆盖手动模式。脱糖为 大模型.流式对话。
         if call.callee == "流式" && call.arguments.len() == 2 {
             use crate::parser::ast::{IdentifierExpression, MethodCallExpression};
-            let 改写 = AstNode::方法调用表达式(MethodCallExpression {
-                object: Box::new(AstNode::标识符表达式(IdentifierExpression {
+            let rewritten = AstNode::MethodCallExpr(MethodCallExpression {
+                object: Box::new(AstNode::IdentExpr(IdentifierExpression {
                     name: "大模型".to_string(),
                     span: Default::default(),
                 })),
@@ -310,7 +310,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                 arguments: call.arguments.clone(),
                 span: call.span.clone(),
             });
-            return self.emit_expr(&改写);
+            return self.emit_expr(&rewritten);
         }
 
         // 语言级嵌入糖：`嵌入(会话, 文本)` → 大模型.嵌入(会话, 文本) : 数组<浮点数>。
@@ -322,8 +322,8 @@ impl<'ctx> CodegenBackend<'ctx> {
             && self.try_resolve_user_fn(&call.callee, 2).is_none()
         {
             use crate::parser::ast::{IdentifierExpression, MethodCallExpression};
-            let 改写 = AstNode::方法调用表达式(MethodCallExpression {
-                object: Box::new(AstNode::标识符表达式(IdentifierExpression {
+            let rewritten = AstNode::MethodCallExpr(MethodCallExpression {
+                object: Box::new(AstNode::IdentExpr(IdentifierExpression {
                     name: "大模型".to_string(),
                     span: Default::default(),
                 })),
@@ -331,7 +331,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                 arguments: call.arguments.clone(),
                 span: call.span.clone(),
             });
-            return self.emit_expr(&改写);
+            return self.emit_expr(&rewritten);
         }
 
         // 语言级相似度糖：`相似度(v1, v2)` → 向量.余弦相似度(v1, v2) : 浮点数。
@@ -342,8 +342,8 @@ impl<'ctx> CodegenBackend<'ctx> {
             && self.try_resolve_user_fn(&call.callee, 2).is_none()
         {
             use crate::parser::ast::{IdentifierExpression, MethodCallExpression};
-            let 改写 = AstNode::方法调用表达式(MethodCallExpression {
-                object: Box::new(AstNode::标识符表达式(IdentifierExpression {
+            let rewritten = AstNode::MethodCallExpr(MethodCallExpression {
+                object: Box::new(AstNode::IdentExpr(IdentifierExpression {
                     name: "向量".to_string(),
                     span: Default::default(),
                 })),
@@ -351,7 +351,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                 arguments: call.arguments.clone(),
                 span: call.span.clone(),
             });
-            return self.emit_expr(&改写);
+            return self.emit_expr(&rewritten);
         }
 
         // 间接调用：callee 是一个函数值变量（如参数 f: 函数(整数):整数）
@@ -379,7 +379,7 @@ impl<'ctx> CodegenBackend<'ctx> {
         }
 
         // 外部 C 函数（`外部 "库" { ... }`）：走 C ABI 专用降级（不 mangle、不碰 ARC）。
-        if self.符号.外部函数.contains(&call.callee) {
+        if self.symbol.extern_fn.contains(&call.callee) {
             return self.emit_extern_call(call);
         }
 
@@ -392,40 +392,42 @@ impl<'ctx> CodegenBackend<'ctx> {
         // 找不到用户函数时，回退无模块限定的标准库函数（如 MD5哈希(x)、创建等待组()）。
         // 只在**解析被调函数**这一步临时切包；实参在下面才生成，那时已经还原，
         // 所以包上下文不会漏进实参里的裸调用。
-        let 解析结果 = if let Some(pkg) = 限定包.clone() {
-            let 旧包 = self.当前包.clone();
+        let resolve_res = if let Some(pkg) = qual_pkg.clone() {
+            let old_pkg = self.current_pkg.clone();
             self.set_current_pkg(Some(pkg));
             let r = self.try_resolve_user_fn(&call.callee, call.arguments.len());
-            self.set_current_pkg(旧包);
+            self.set_current_pkg(old_pkg);
             r
         } else {
             self.try_resolve_user_fn(&call.callee, call.arguments.len())
         };
-        let (f, sig) = match 解析结果 {
+        let (f, sig) = match resolve_res {
             Some(x) => x,
             None => {
                 // 重载存在但没有匹配实参个数的那个 → 清晰报「无匹配重载」
-                if let Some(集) = self.符号.overload_set(&call.callee) {
-                    if 集.len() > 1 {
-                        let mut 元数集: Vec<String> =
-                            集.iter().map(|s| s.参数.len().to_string()).collect();
-                        元数集.sort();
+                if let Some(set_items) = self.symbol.overload_set(&call.callee) {
+                    if set_items.len() > 1 {
+                        let mut arity_set: Vec<String> = set_items
+                            .iter()
+                            .map(|s| s.params.len().to_string())
+                            .collect();
+                        arity_set.sort();
                         return Err(format!(
                             "函数「{}」有重载，但没有接收 {} 个实参的版本（可选形参个数：{}）。",
                             call.callee,
                             call.arguments.len(),
-                            元数集.join(" / ")
+                            arity_set.join(" / ")
                         ));
                     }
                 }
                 // 多包同名的用户函数：先报歧义 —— 绝不静默落到同名 stdlib 函数
-                let mut 候选 = self
-                    .符号
+                let mut candidate = self
+                    .symbol
                     .fn_candidate_pkgs_by_arity(&call.callee, call.arguments.len());
-                if 候选.is_empty() {
-                    候选 = self.符号.fn_candidate_pkgs(&call.callee);
+                if candidate.is_empty() {
+                    candidate = self.symbol.fn_candidate_pkgs(&call.callee);
                 }
-                if 候选.len() > 1 {
+                if candidate.len() > 1 {
                     // 建议里写「模块路径」而不是包名：包声明名（如 账户）不一定能当
                     // 导入路径解析（会报「无法找到导入模块」），照包名抄必然踩坑
                     return Err(format!(
@@ -434,7 +436,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                          （模块路径 = 导入该依赖时写的路径，如 `导入 Web.账户::{{{}}}`；\
                          直接拿包名当路径可能解析不到）",
                         call.callee,
-                        候选.join("、"),
+                        candidate.join("、"),
                         call.callee,
                         call.callee
                     ));
@@ -445,13 +447,13 @@ impl<'ctx> CodegenBackend<'ctx> {
                 // 撞上无限定并发原语但实参个数不符（`等待组增加(组)` 少了第二个）。
                 // 生成同步内建 已让路（否则就是 arguments[1] 越界 panic），到这儿
                 // 谁都不认 —— 别报「未定义的函数」，那是在撒谎。
-                if let Some((_, 参数种类, _)) =
+                if let Some((_, param_kinds, _)) =
                     super::super::concurrency::sync_builtin_table(&call.callee)
                 {
                     return Err(format!(
                         "内置并发原语「{}」需要 {} 个实参，实际传了 {} 个。",
                         call.callee,
-                        参数种类.len(),
+                        param_kinds.len(),
                         call.arguments.len()
                     ));
                 }
@@ -462,83 +464,83 @@ impl<'ctx> CodegenBackend<'ctx> {
         // 少传实参时用默认参数值补齐（形参个数由签名决定）；
         // 变参函数：固定形参之外的尾实参打包成数组字面量，与签名末位 数组(T) 对齐，
         // 保证 call 实参个数 == 函数类型形参个数（否则 LLVM 模块校验失败）。
-        let 形参数 = sig
+        let formal_count = sig
             .as_ref()
-            .map(|s| s.参数.len())
+            .map(|s| s.params.len())
             .unwrap_or(call.arguments.len());
-        let 变参 = self.符号.函数变参.contains(&call.callee);
-        let 固定 = if 变参 {
-            形参数.saturating_sub(1)
+        let variadic = self.symbol.fn_variadic.contains(&call.callee);
+        let fixed_val = if variadic {
+            formal_count.saturating_sub(1)
         } else {
-            形参数
+            formal_count
         };
-        let mut 实参: Vec<AstNode> = call.arguments.clone();
-        let 尾实参: Vec<AstNode> = if 变参 && 实参.len() > 固定 {
-            实参.split_off(固定)
+        let mut args: Vec<AstNode> = call.arguments.clone();
+        let tail_args: Vec<AstNode> = if variadic && args.len() > fixed_val {
+            args.split_off(fixed_val)
         } else {
             Vec::new()
         };
-        if 实参.len() < 固定 {
-            if let Some(defs) = self.符号.函数默认值.get(&call.callee).cloned() {
-                for i in 实参.len()..固定 {
+        if args.len() < fixed_val {
+            if let Some(defs) = self.symbol.fn_defaults.get(&call.callee).cloned() {
+                for i in args.len()..fixed_val {
                     if let Some(Some(d)) = defs.get(i) {
-                        实参.push(d.clone());
+                        args.push(d.clone());
                     }
                 }
             }
         }
-        if 变参 {
-            实参.push(AstNode::数组字面量表达式(
+        if variadic {
+            args.push(AstNode::ArrayLiteralExpr(
                 crate::parser::ast::ArrayLiteralExpression {
-                    elements: 尾实参,
+                    elements: tail_args,
                     span: call.span,
                 },
             ));
         }
 
-        let mut args: Vec<BasicMetadataValueEnum> = Vec::new();
-        let mut 弧待释放: Vec<(BasicValueEnum, QiType)> = Vec::new();
-        for (i, a) in 实参.iter().enumerate() {
+        let mut call_args: Vec<BasicMetadataValueEnum> = Vec::new();
+        let mut arc_pending_free: Vec<(BasicValueEnum, QiType)> = Vec::new();
+        for (i, a) in args.iter().enumerate() {
             // 规则③：实参位以形参声明类型为构造子期望（选项/结果 定型）
-            let 形参期望 = sig.as_ref().and_then(|s| s.参数.get(i)).copied();
+            let formal_expected = sig.as_ref().and_then(|s| s.params.get(i)).copied();
             let (v, vt) = self
-                .emit_with_expected(a, 形参期望)?
+                .emit_with_expected(a, formal_expected)?
                 .ok_or_else(|| "函数实参无值".to_string())?;
             // ARC：实参是借用传递 —— OWNED RC 临时（拼接串/结构体字面量/
             // 变参打包数组）在调用结束后释放（被调方需要保留会自行 retain）。
             // 结构体/数组额外要求形参声明类型也是 RC（否则被调方按整数句柄收，
             // 不套 retain 纪律，可能私藏指针 —— 保守不释放，宁泄漏）。
-            let 形参rc = sig
+            let param_rc = sig
                 .as_ref()
-                .and_then(|s| s.参数.get(i))
+                .and_then(|s| s.params.get(i))
                 .map(|pt| super::super::ownership::is_rc_type(*pt))
                 .unwrap_or(false);
-            let 可释放 = match vt {
-                QiType::字符串 => self.expr_owns_str(a),
-                QiType::结构体(_)
-                | QiType::数组(_)
-                | QiType::字典(_)
-                | QiType::函数值(_)
-                | QiType::装箱枚举(_) => 形参rc && self.expr_owns_rc(a, vt),
+            let releasable = match vt {
+                QiType::String => self.expr_owns_str(a),
+                QiType::Struct(_)
+                | QiType::Array(_)
+                | QiType::Dict(_)
+                | QiType::FnValue(_)
+                | QiType::BoxedEnum(_) => param_rc && self.expr_owns_rc(a, vt),
                 _ => false,
             };
-            if self.arc_enabled() && v.is_pointer_value() && 可释放 {
-                弧待释放.push((v, vt));
+            if self.arc_enabled() && v.is_pointer_value() && releasable {
+                arc_pending_free.push((v, vt));
             }
             // 按形参声明类型协调（int↔float、ptr↔i64 句柄等），保证与函数原型一致
-            let v = match sig.as_ref().and_then(|s| s.参数.get(i)) {
+            let v = match sig.as_ref().and_then(|s| s.params.get(i)) {
                 Some(pt) => self.coerce_to_type(v, vt, *pt)?,
                 None => v,
             };
-            args.push(v.into());
+            call_args.push(v.into());
         }
 
-        let ret = sig.as_ref().map(|s| s.返回).unwrap_or(QiType::整数);
+        let ret = sig.as_ref().map(|s| s.ret).unwrap_or(QiType::Int);
         let cs = self
             .builder
-            .build_call(f, &args, "call")
+            .build_call(f, &call_args, "call")
             .map_err(|e| e.to_string())?;
-        for (v, vt) in 弧待释放 {
+        for (v, vt) in arc_pending_free {
             self.arc_release_any(v, vt);
         }
         match cs.try_as_basic_value().basic() {
@@ -564,32 +566,30 @@ impl<'ctx> CodegenBackend<'ctx> {
             return Err(format!("{} 需要 1 个参数", callee));
         }
         let arg = &arguments[0];
-        let t = infer_expr_type(arg, &self.符号);
+        let t = infer_expr_type(arg, &self.symbol);
 
-        if callee == "__qi_html条件值" && t != QiType::布尔 {
+        if callee == "__qi_html条件值" && t != QiType::Bool {
             return Err(format!(
                 "HTML 条件属性 `如果` 只接受 布尔表达式，实际类型为 {}",
-                self.符号.type_display_name(t)
+                self.symbol.type_display_name(t)
             ));
         }
 
         if callee == "__qi_html键值" {
             let (value, value_owned) = match t {
-                QiType::字符串 => self.emit_concat_operand(arg)?,
-                QiType::整数 => {
-                    let converted = AstNode::函数调用表达式(
-                        crate::parser::ast::FunctionCallExpression {
-                            module_qualifier: None,
-                            callee: "整数转字符串".to_string(),
-                            type_arguments: vec![],
-                            arguments: vec![arg.clone()],
-                            span: Default::default(),
-                        },
-                    );
+                QiType::String => self.emit_concat_operand(arg)?,
+                QiType::Int => {
+                    let converted = AstNode::CallExpr(crate::parser::ast::FunctionCallExpression {
+                        module_qualifier: None,
+                        callee: "整数转字符串".to_string(),
+                        type_arguments: vec![],
+                        arguments: vec![arg.clone()],
+                        span: Default::default(),
+                    });
                     let (value, value_type) = self
                         .emit_expr(&converted)?
                         .ok_or_else(|| "HTML 键转换没有返回值".to_string())?;
-                    if value_type != QiType::字符串 {
+                    if value_type != QiType::String {
                         return Err("HTML 键转换结果不是字符串".to_string());
                     }
                     (value.into_pointer_value(), self.expr_owns_str(&converted))
@@ -598,32 +598,32 @@ impl<'ctx> CodegenBackend<'ctx> {
             };
             let marker = self.emit_immortal_string("__QI_HTML_S__", "html.key")?;
             let joined = self.concat_strings_with_release(marker, false, value, value_owned)?;
-            return Ok((joined, QiType::字符串));
+            return Ok((joined, QiType::String));
         }
 
-        if matches!(callee, "__qi_html属性值" | "__qi_html条件值") && t == QiType::布尔 {
+        if matches!(callee, "__qi_html属性值" | "__qi_html条件值") && t == QiType::Bool {
             let (v, _) = self
                 .emit_expr(arg)?
                 .ok_or_else(|| "HTML 布尔属性无值".to_string())?;
-            let 真 = self.emit_immortal_string("__QI_HTML_B1__", "html.bool.true")?;
-            let 假 = self.emit_immortal_string("__QI_HTML_B0__", "html.bool.false")?;
+            let true_val = self.emit_immortal_string("__QI_HTML_B1__", "html.bool.true")?;
+            let false_val = self.emit_immortal_string("__QI_HTML_B0__", "html.bool.false")?;
             let selected = self
                 .builder
-                .build_select(v.into_int_value(), 真, 假, "html.bool")
+                .build_select(v.into_int_value(), true_val, false_val, "html.bool")
                 .map_err(|e| e.to_string())?
                 .into_pointer_value();
-            return Ok((selected.into(), QiType::字符串));
+            return Ok((selected.into(), QiType::String));
         }
 
         let (prefix, value, value_owned) = if callee == "__qi_html正文值" {
-            if t == QiType::字符串 {
+            if t == QiType::String {
                 let (p, owned) = self.emit_concat_operand(arg)?;
                 ("__QI_HTML_T__", p, owned)
             } else if let Some(idx) = t.struct_index() {
                 let is_html = self
-                    .符号
+                    .symbol
                     .struct_info(idx)
-                    .map(|s| s.名字 == "HTML块" && s.包.as_deref() == Some("Web.HTML块"))
+                    .map(|s| s.name == "HTML块" && s.pkg.as_deref() == Some("Web.HTML块"))
                     .unwrap_or(false);
                 if !is_html {
                     return Err("HTML 正文洞只接受 字符串 或 HTML块".to_string());
@@ -632,42 +632,40 @@ impl<'ctx> CodegenBackend<'ctx> {
                 // 它返回一个「信封」把出身一并带进父模板的槽位，父帧才能只发子块里
                 // 变了的那几个槽位。没有出身的块由它退回 __QI_HTML_H__ + 整段 HTML，
                 // 所以这里的类型标记由被调方决定，前缀留空。
-                let render =
-                    AstNode::函数调用表达式(crate::parser::ast::FunctionCallExpression {
-                        module_qualifier: None,
-                        callee: "__qi_html子块值".to_string(),
-                        type_arguments: vec![],
-                        arguments: vec![arg.clone()],
-                        span: Default::default(),
-                    });
+                let render = AstNode::CallExpr(crate::parser::ast::FunctionCallExpression {
+                    module_qualifier: None,
+                    callee: "__qi_html子块值".to_string(),
+                    type_arguments: vec![],
+                    arguments: vec![arg.clone()],
+                    span: Default::default(),
+                });
                 let (v, vt) = self
                     .emit_expr(&render)?
                     .ok_or_else(|| "渲染 HTML块 未返回值".to_string())?;
-                if vt != QiType::字符串 {
+                if vt != QiType::String {
                     return Err("__qi_html子块值 返回类型不是字符串".to_string());
                 }
                 ("", v.into_pointer_value(), self.expr_owns_str(&render))
-            } else if let QiType::数组(super::super::types::ElemType::结构体(idx)) = t {
+            } else if let QiType::Array(super::super::types::ElemType::Struct(idx)) = t {
                 let is_html = self
-                    .符号
+                    .symbol
                     .struct_info(idx)
-                    .map(|s| s.名字 == "HTML块" && s.包.as_deref() == Some("Web.HTML块"))
+                    .map(|s| s.name == "HTML块" && s.pkg.as_deref() == Some("Web.HTML块"))
                     .unwrap_or(false);
                 if !is_html {
                     return Err("HTML 正文洞只接受 字符串、HTML块 或 数组<HTML块>".to_string());
                 }
-                let render =
-                    AstNode::函数调用表达式(crate::parser::ast::FunctionCallExpression {
-                        module_qualifier: None,
-                        callee: "__qi_html渲染块组".to_string(),
-                        type_arguments: vec![],
-                        arguments: vec![arg.clone()],
-                        span: Default::default(),
-                    });
+                let render = AstNode::CallExpr(crate::parser::ast::FunctionCallExpression {
+                    module_qualifier: None,
+                    callee: "__qi_html渲染块组".to_string(),
+                    type_arguments: vec![],
+                    arguments: vec![arg.clone()],
+                    span: Default::default(),
+                });
                 let (v, vt) = self
                     .emit_expr(&render)?
                     .ok_or_else(|| "渲染 HTML块数组未返回值".to_string())?;
-                if vt != QiType::字符串 {
+                if vt != QiType::String {
                     return Err("HTML块数组渲染结果不是字符串".to_string());
                 }
                 (
@@ -678,7 +676,7 @@ impl<'ctx> CodegenBackend<'ctx> {
             } else {
                 return Err("HTML 正文洞只接受 字符串、HTML块 或 数组<HTML块>".to_string());
             }
-        } else if t == QiType::字符串 {
+        } else if t == QiType::String {
             let (p, owned) = self.emit_concat_operand(arg)?;
             ("__QI_HTML_S__", p, owned)
         } else {
@@ -690,11 +688,11 @@ impl<'ctx> CodegenBackend<'ctx> {
         // 再拼一个空串只会白白多一次分配+拷贝。value_owned 为假时仍走拼接，
         // 那条路会产出一份自有拷贝。
         if prefix.is_empty() && value_owned {
-            return Ok((value.into(), QiType::字符串));
+            return Ok((value.into(), QiType::String));
         }
         let marker = self.emit_immortal_string(prefix, "html.kind")?;
         let joined = self.concat_strings_with_release(marker, false, value, value_owned)?;
-        Ok((joined, QiType::字符串))
+        Ok((joined, QiType::String))
     }
 
     /// `x 作为 T` 显式类型转换。语法上目标只允许基础类型关键字（见 grammar 的
@@ -707,51 +705,51 @@ impl<'ctx> CodegenBackend<'ctx> {
         &mut self,
         tc: &crate::parser::ast::TypeCastExpression,
     ) -> Result<(BasicValueEnum<'ctx>, QiType), String> {
-        let 目标 = self.符号.resolve_type(&tc.target_type);
+        let target = self.symbol.resolve_type(&tc.target_type);
         // 字符串目标/来源走内建转换函数（复用其运行时调用 + OWNED 实参释放）
-        let 源 = infer_expr_type(&tc.expression, &self.符号);
-        let 内建名 = match (源, 目标) {
-            (QiType::整数, QiType::字符串) => Some("整数转字符串"),
-            (QiType::浮点数, QiType::字符串) => Some("浮点数转字符串"),
-            (QiType::字符串, QiType::整数) => Some("字符串转整数"),
-            (QiType::字符串, QiType::浮点数) => Some("字符串转浮点数"),
+        let src = infer_expr_type(&tc.expression, &self.symbol);
+        let builtin_name = match (src, target) {
+            (QiType::Int, QiType::String) => Some("整数转字符串"),
+            (QiType::Float, QiType::String) => Some("浮点数转字符串"),
+            (QiType::String, QiType::Int) => Some("字符串转整数"),
+            (QiType::String, QiType::Float) => Some("字符串转浮点数"),
             _ => None,
         };
-        if let Some(名) = 内建名 {
+        if let Some(nm) = builtin_name {
             let args = [(*tc.expression).clone()];
             return self
-                .emit_builtin_call(名, &args)?
-                .ok_or_else(|| format!("内建转换 {} 未返回值", 名));
+                .emit_builtin_call(nm, &args)?
+                .ok_or_else(|| format!("内建转换 {} 未返回值", nm));
         }
 
-        let (v, 实际) = self
+        let (v, actual) = self
             .emit_expr(&tc.expression)?
             .ok_or_else(|| "作为 转换的源表达式无值".to_string())?;
         // 同类恒等（含 长整数/短整数/字节/字符 → 整数 的同表示直通）
-        if 实际 == 目标 {
-            return Ok((v, 目标));
+        if actual == target {
+            return Ok((v, target));
         }
-        match (实际, 目标) {
+        match (actual, target) {
             // 整数/布尔 → 浮点数
-            (QiType::整数 | QiType::布尔, QiType::浮点数) => {
-                let f = self.to_float(v, 实际)?;
-                Ok((f.into(), QiType::浮点数))
+            (QiType::Int | QiType::Bool, QiType::Float) => {
+                let f = self.to_float(v, actual)?;
+                Ok((f.into(), QiType::Float))
             }
             // 浮点数 → 整数（截断）
-            (QiType::浮点数, QiType::整数) => {
+            (QiType::Float, QiType::Int) => {
                 let iv = self
                     .builder
                     .build_float_to_signed_int(v.into_float_value(), self.ctx.i64_type(), "fptosi")
                     .map_err(|e| e.to_string())?;
-                Ok((iv.into(), QiType::整数))
+                Ok((iv.into(), QiType::Int))
             }
             // 布尔 → 整数（真=1 假=0）
-            (QiType::布尔, QiType::整数) => {
+            (QiType::Bool, QiType::Int) => {
                 let iv = self.widen_int_to_i64(v.into_int_value())?;
-                Ok((iv.into(), QiType::整数))
+                Ok((iv.into(), QiType::Int))
             }
             // 整数 → 布尔（非零为真）
-            (QiType::整数, QiType::布尔) => {
+            (QiType::Int, QiType::Bool) => {
                 let b = self
                     .builder
                     .build_int_compare(
@@ -761,21 +759,21 @@ impl<'ctx> CodegenBackend<'ctx> {
                         "i2b",
                     )
                     .map_err(|e| e.to_string())?;
-                Ok((b.into(), QiType::布尔))
+                Ok((b.into(), QiType::Bool))
             }
             // 布尔 → 字符串（"真"/"假" immortal 字面量，select 选择）
-            (QiType::布尔, QiType::字符串) => {
-                let 真 = self.emit_immortal_string("真", "qi.true")?;
-                let 假 = self.emit_immortal_string("假", "qi.false")?;
+            (QiType::Bool, QiType::String) => {
+                let true_val = self.emit_immortal_string("真", "qi.true")?;
+                let false_val = self.emit_immortal_string("假", "qi.false")?;
                 let s = self
                     .builder
-                    .build_select(v.into_int_value(), 真, 假, "b2s")
+                    .build_select(v.into_int_value(), true_val, false_val, "b2s")
                     .map_err(|e| e.to_string())?;
-                Ok((s, QiType::字符串))
+                Ok((s, QiType::String))
             }
             _ => Err(format!(
                 "不支持的类型转换：{:?} 作为 {:?}（支持 整数/浮点数/布尔/字符串 间的标量转换）",
-                实际, 目标
+                actual, target
             )),
         }
     }
@@ -812,7 +810,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                 }
                 other => other,
             };
-            return Ok(Some((res, QiType::浮点数)));
+            return Ok(Some((res, QiType::Float)));
         }
         if matches!(callee, "浮点数转整数" | "float_to_int") && arguments.len() == 1 {
             let (v, _t) = self
@@ -851,35 +849,35 @@ impl<'ctx> CodegenBackend<'ctx> {
                 }
                 other => other,
             };
-            return Ok(Some((res, QiType::整数)));
+            return Ok(Some((res, QiType::Int)));
         }
 
         let (rtname, ret) = match callee {
-            "整数转字符串" | "int_to_string" => ("qi_runtime_int_to_string", QiType::字符串),
+            "整数转字符串" | "int_to_string" => ("qi_runtime_int_to_string", QiType::String),
             "浮点数转字符串" | "float_to_string" => {
-                ("qi_runtime_float_to_string", QiType::字符串)
+                ("qi_runtime_float_to_string", QiType::String)
             }
-            "字符串转整数" | "string_to_int" => ("qi_runtime_string_to_int", QiType::整数),
+            "字符串转整数" | "string_to_int" => ("qi_runtime_string_to_int", QiType::Int),
             "字符串转浮点数" | "string_to_float" => {
-                ("qi_runtime_string_to_float", QiType::浮点数)
+                ("qi_runtime_string_to_float", QiType::Float)
             }
-            "整数转浮点数" | "int_to_float" => ("qi_runtime_int_to_float", QiType::浮点数),
-            "浮点数转整数" | "float_to_int" => ("qi_runtime_float_to_int", QiType::整数),
+            "整数转浮点数" | "int_to_float" => ("qi_runtime_int_to_float", QiType::Float),
+            "浮点数转整数" | "float_to_int" => ("qi_runtime_float_to_int", QiType::Int),
             _ => return Ok(None),
         };
         let f = self
             .module
             .get_function(rtname)
             .ok_or_else(|| format!("运行时函数未声明: {}", rtname))?;
-        let 形参 = f.get_type().get_param_types();
+        let formal_params = f.get_type().get_param_types();
         let mut args: Vec<BasicMetadataValueEnum> = Vec::new();
-        let mut 弧待释放: Vec<(BasicValueEnum, QiType, &AstNode)> = Vec::new();
-        for (下标, a) in arguments.iter().enumerate() {
+        let mut arc_pending_free: Vec<(BasicValueEnum, QiType, &AstNode)> = Vec::new();
+        for (index, a) in arguments.iter().enumerate() {
             let (v, t) = self
                 .emit_expr(a)?
                 .ok_or_else(|| "内建实参无值".to_string())?;
-            if t == QiType::字符串 {
-                弧待释放.push((v, t, a)); // 弧消费后释放 内部再判 OWNED
+            if t == QiType::String {
+                arc_pending_free.push((v, t, a)); // 弧消费后释放 内部再判 OWNED
             }
             // 比较表达式产出的是 **i1**，而 qi_runtime_int_to_string 这类要 i64。
             // 原来直接 push 进去，发出来的 IR 是
@@ -887,15 +885,15 @@ impl<'ctx> CodegenBackend<'ctx> {
             // LLVM 模块校验器当场拒绝，用户看到的是一坨 IR，完全看不出是自己
             // 写了 `整数转字符串(x >= 0)`。类型检查器认为 布尔 可以当整数用
             // （语言里到处拿 1/0 当真假），那 codegen 就有义务把它零扩展上去。
-            let v = match (形参.get(下标), v) {
-                (Some(BasicMetadataTypeEnum::IntType(形)), BasicValueEnum::IntValue(实))
-                    if 实.get_type().get_bit_width() < 形.get_bit_width() =>
-                {
-                    self.builder
-                        .build_int_z_extend(实, *形, "内建实参扩宽")
-                        .map_err(|e| e.to_string())?
-                        .into()
-                }
+            let v = match (formal_params.get(index), v) {
+                (
+                    Some(BasicMetadataTypeEnum::IntType(formal)),
+                    BasicValueEnum::IntValue(actual_val),
+                ) if actual_val.get_type().get_bit_width() < formal.get_bit_width() => self
+                    .builder
+                    .build_int_z_extend(actual_val, *formal, "内建实参扩宽")
+                    .map_err(|e| e.to_string())?
+                    .into(),
                 _ => v,
             };
             args.push(v.into());
@@ -905,7 +903,7 @@ impl<'ctx> CodegenBackend<'ctx> {
             .build_call(f, &args, "call")
             .map_err(|e| e.to_string())?;
         // ARC：如 字符串转整数(拼接结果) —— 转换读完即释 OWNED 实参
-        for (v, t, a) in 弧待释放 {
+        for (v, t, a) in arc_pending_free {
             self.arc_release_str_if_owned(v, t, a);
         }
         let v = cs
@@ -922,7 +920,7 @@ impl<'ctx> CodegenBackend<'ctx> {
         method: &str,
         arguments: &[AstNode],
     ) -> Result<Option<Option<(BasicValueEnum<'ctx>, QiType)>>, String> {
-        let 换行 = match method {
+        let newlines = match method {
             "打印行" | "println" => true,
             "打印" | "print" | "printf" => false,
             _ => return Ok(None),
@@ -934,9 +932,9 @@ impl<'ctx> CodegenBackend<'ctx> {
                 .emit_expr(a)?
                 .ok_or_else(|| "打印实参无值".to_string())?;
             // 字符按字符打印（类型格里它就是 整数，见 char_display.rs）
-            if is_char && v.is_int_value() && matches!(t, QiType::整数 | QiType::未知) {
+            if is_char && v.is_int_value() && matches!(t, QiType::Int | QiType::Unknown) {
                 let s = self.char_to_string(v.into_int_value())?;
-                let rtname = if 换行 {
+                let rtname = if newlines {
                     "qi_runtime_println"
                 } else {
                     "qi_runtime_print"
@@ -952,30 +950,30 @@ impl<'ctx> CodegenBackend<'ctx> {
                 continue;
             }
             let (rtname, arg): (&str, BasicMetadataValueEnum) = match t {
-                QiType::整数 | QiType::未知 => (
-                    if 换行 {
+                QiType::Int | QiType::Unknown => (
+                    if newlines {
                         "qi_runtime_println_int"
                     } else {
                         "qi_runtime_print_int"
                     },
                     v.into(),
                 ),
-                QiType::浮点数 => (
-                    if 换行 {
+                QiType::Float => (
+                    if newlines {
                         "qi_runtime_println_float"
                     } else {
                         "qi_runtime_print_float"
                     },
                     v.into(),
                 ),
-                QiType::布尔 => {
+                QiType::Bool => {
                     // 运行时 bool 版收 i32，i1 先扩展
                     let i32v = self
                         .builder
                         .build_int_z_extend(v.into_int_value(), self.ctx.i32_type(), "b2i")
                         .map_err(|e| e.to_string())?;
                     (
-                        if 换行 {
+                        if newlines {
                             "qi_runtime_println_bool"
                         } else {
                             "qi_runtime_print_bool"
@@ -983,8 +981,8 @@ impl<'ctx> CodegenBackend<'ctx> {
                         i32v.into(),
                     )
                 }
-                QiType::字符串 => (
-                    if 换行 {
+                QiType::String => (
+                    if newlines {
                         "qi_runtime_println"
                     } else {
                         "qi_runtime_print"
@@ -992,8 +990,8 @@ impl<'ctx> CodegenBackend<'ctx> {
                     v.into(),
                 ),
                 // 无载荷枚举 = i64 tag，直接按整数打印（变体序号）
-                QiType::枚举(_) => (
-                    if 换行 {
+                QiType::Enum(_) => (
+                    if newlines {
                         "qi_runtime_println_int"
                     } else {
                         "qi_runtime_print_int"
@@ -1001,13 +999,13 @@ impl<'ctx> CodegenBackend<'ctx> {
                     v.into(),
                 ),
                 // C 指针：按整数地址打印（ptr→i64），便于观察句柄是否为空/有效
-                QiType::指针 => {
+                QiType::Pointer => {
                     let iv = self
                         .builder
                         .build_ptr_to_int(v.into_pointer_value(), self.ctx.i64_type(), "p2i")
                         .map_err(|e| e.to_string())?;
                     (
-                        if 换行 {
+                        if newlines {
                             "qi_runtime_println_int"
                         } else {
                             "qi_runtime_print_int"
@@ -1015,16 +1013,16 @@ impl<'ctx> CodegenBackend<'ctx> {
                         iv.into(),
                     )
                 }
-                QiType::装箱枚举(_) => {
+                QiType::BoxedEnum(_) => {
                     return Err("不能直接打印带载荷枚举（用 匹配 解构后打印字段）".to_string())
                 }
-                QiType::结构体(_) => return Err("不能直接打印结构体".to_string()),
-                QiType::函数值(_) => return Err("不能直接打印函数值".to_string()),
-                QiType::数组(_) => return Err("不能直接打印数组".to_string()),
-                QiType::字典(_) => return Err("不能直接打印字典".to_string()),
-                QiType::通道(_) => return Err("不能直接打印通道".to_string()),
-                QiType::未来(_) => return Err("不能直接打印未来（先 等待）".to_string()),
-                QiType::空 => return Err("不能打印空值".to_string()),
+                QiType::Struct(_) => return Err("不能直接打印结构体".to_string()),
+                QiType::FnValue(_) => return Err("不能直接打印函数值".to_string()),
+                QiType::Array(_) => return Err("不能直接打印数组".to_string()),
+                QiType::Dict(_) => return Err("不能直接打印字典".to_string()),
+                QiType::Channel(_) => return Err("不能直接打印通道".to_string()),
+                QiType::Future(_) => return Err("不能直接打印未来（先 等待）".to_string()),
+                QiType::Void => return Err("不能打印空值".to_string()),
             };
             let f = self
                 .module

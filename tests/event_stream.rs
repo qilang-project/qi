@@ -45,9 +45,9 @@ fn start_sse(chunks: Vec<&'static [u8]>, gap: Duration) -> String {
                 b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
             );
             let _ = conn.flush();
-            for 片 in chunks {
+            for slice_val in chunks {
                 std::thread::sleep(gap);
-                if conn.write_all(片).is_err() {
+                if conn.write_all(slice_val).is_err() {
                     return;
                 }
                 let _ = conn.flush();

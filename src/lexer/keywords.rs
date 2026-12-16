@@ -22,63 +22,63 @@ impl KeywordTable {
         let mut keywords = HashMap::new();
 
         // 控制流
-        keywords.insert("如果".to_string(), TokenKind::如果);
-        keywords.insert("否则".to_string(), TokenKind::否则);
-        keywords.insert("当".to_string(), TokenKind::当);
-        keywords.insert("对于".to_string(), TokenKind::对于);
-        keywords.insert("在".to_string(), TokenKind::在);
-        keywords.insert("返回".to_string(), TokenKind::返回);
-        keywords.insert("跳出".to_string(), TokenKind::跳出);
-        keywords.insert("继续".to_string(), TokenKind::继续);
-        keywords.insert("匹配".to_string(), TokenKind::匹配);
+        keywords.insert("如果".to_string(), TokenKind::If);
+        keywords.insert("否则".to_string(), TokenKind::Else);
+        keywords.insert("当".to_string(), TokenKind::While);
+        keywords.insert("对于".to_string(), TokenKind::For);
+        keywords.insert("在".to_string(), TokenKind::In);
+        keywords.insert("返回".to_string(), TokenKind::Return);
+        keywords.insert("跳出".to_string(), TokenKind::Break);
+        keywords.insert("继续".to_string(), TokenKind::Continue);
+        keywords.insert("匹配".to_string(), TokenKind::Match);
 
         // 声明
-        keywords.insert("函数".to_string(), TokenKind::函数);
-        keywords.insert("变量".to_string(), TokenKind::变量);
-        keywords.insert("常量".to_string(), TokenKind::常量);
-        keywords.insert("类型".to_string(), TokenKind::类型);
-        keywords.insert("结构体".to_string(), TokenKind::结构体);
-        keywords.insert("枚举".to_string(), TokenKind::枚举);
-        keywords.insert("闭包".to_string(), TokenKind::闭包);
-        keywords.insert("新建".to_string(), TokenKind::新建);
+        keywords.insert("函数".to_string(), TokenKind::Function);
+        keywords.insert("变量".to_string(), TokenKind::Variable);
+        keywords.insert("常量".to_string(), TokenKind::Constant);
+        keywords.insert("类型".to_string(), TokenKind::Type);
+        keywords.insert("结构体".to_string(), TokenKind::Struct);
+        keywords.insert("枚举".to_string(), TokenKind::Enum);
+        keywords.insert("闭包".to_string(), TokenKind::Closure);
+        keywords.insert("新建".to_string(), TokenKind::New);
 
         // 模块
-        keywords.insert("包".to_string(), TokenKind::包);
-        keywords.insert("导入".to_string(), TokenKind::导入);
-        keywords.insert("导出".to_string(), TokenKind::导出);
-        keywords.insert("作为".to_string(), TokenKind::作为);
-        keywords.insert("公开".to_string(), TokenKind::公开);
+        keywords.insert("包".to_string(), TokenKind::Package);
+        keywords.insert("导入".to_string(), TokenKind::Import);
+        keywords.insert("导出".to_string(), TokenKind::Export);
+        keywords.insert("作为".to_string(), TokenKind::As);
+        keywords.insert("公开".to_string(), TokenKind::Public);
 
         // 逻辑运算（词形统一为 且/或/非 + 符号 &&/||/!）
-        keywords.insert("且".to_string(), TokenKind::与);
-        keywords.insert("或".to_string(), TokenKind::或);
-        keywords.insert("非".to_string(), TokenKind::非);
+        keywords.insert("且".to_string(), TokenKind::And);
+        keywords.insert("或".to_string(), TokenKind::Or);
+        keywords.insert("非".to_string(), TokenKind::Not);
 
         // 字面量
-        keywords.insert("真".to_string(), TokenKind::布尔字面量(true));
-        keywords.insert("假".to_string(), TokenKind::布尔字面量(false));
+        keywords.insert("真".to_string(), TokenKind::BoolLiteral(true));
+        keywords.insert("假".to_string(), TokenKind::BoolLiteral(false));
 
         // 基础类型
 
         // 容器 / 泛型类型
-        keywords.insert("数组".to_string(), TokenKind::数组);
+        keywords.insert("数组".to_string(), TokenKind::Array);
 
         // 并发
-        keywords.insert("启动".to_string(), TokenKind::启动);
-        keywords.insert("通道".to_string(), TokenKind::通道);
-        keywords.insert("选择".to_string(), TokenKind::选择);
-        keywords.insert("情况".to_string(), TokenKind::情况);
-        keywords.insert("异步".to_string(), TokenKind::异步);
-        keywords.insert("超时".to_string(), TokenKind::超时);
+        keywords.insert("启动".to_string(), TokenKind::Spawn);
+        keywords.insert("通道".to_string(), TokenKind::Channel);
+        keywords.insert("选择".to_string(), TokenKind::Select);
+        keywords.insert("情况".to_string(), TokenKind::Case);
+        keywords.insert("异步".to_string(), TokenKind::Async);
+        keywords.insert("超时".to_string(), TokenKind::Timeout);
 
         // 错误处理
-        keywords.insert("尝试".to_string(), TokenKind::尝试);
-        keywords.insert("捕获".to_string(), TokenKind::捕获);
-        keywords.insert("抛出".to_string(), TokenKind::抛出);
-        keywords.insert("最终".to_string(), TokenKind::最终);
+        keywords.insert("尝试".to_string(), TokenKind::Try);
+        keywords.insert("捕获".to_string(), TokenKind::Catch);
+        keywords.insert("抛出".to_string(), TokenKind::Throw);
+        keywords.insert("最终".to_string(), TokenKind::Finally);
 
         // 其他
-        keywords.insert("弱".to_string(), TokenKind::弱);
+        keywords.insert("弱".to_string(), TokenKind::Weak);
 
         Self { keywords }
     }

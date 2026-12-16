@@ -72,8 +72,8 @@ fn test_public_function() {
 
     assert_eq!(program.statements.len(), 1);
     match &program.statements[0] {
-        AstNode::函数声明(func) => {
-            assert_eq!(func.visibility, Visibility::公开);
+        AstNode::FnDecl(func) => {
+            assert_eq!(func.visibility, Visibility::Public);
             assert_eq!(func.name, "公开函数");
         }
         _ => panic!("Expected function declaration"),
@@ -95,8 +95,8 @@ fn test_private_function_default() {
 
     assert_eq!(program.statements.len(), 1);
     match &program.statements[0] {
-        AstNode::函数声明(func) => {
-            assert_eq!(func.visibility, Visibility::私有);
+        AstNode::FnDecl(func) => {
+            assert_eq!(func.visibility, Visibility::Private);
             assert_eq!(func.name, "私有函数");
         }
         _ => panic!("Expected function declaration"),
@@ -118,12 +118,12 @@ fn test_public_struct() {
     let program = parser.parse_source(&source.to_string()).unwrap();
 
     match &program.statements[0] {
-        AstNode::结构体声明(struct_decl) => {
-            assert_eq!(struct_decl.visibility, Visibility::公开);
+        AstNode::StructDecl(struct_decl) => {
+            assert_eq!(struct_decl.visibility, Visibility::Public);
             assert_eq!(struct_decl.name, "用户");
             assert_eq!(struct_decl.fields.len(), 2);
-            assert_eq!(struct_decl.fields[0].visibility, Visibility::公开);
-            assert_eq!(struct_decl.fields[1].visibility, Visibility::私有);
+            assert_eq!(struct_decl.fields[0].visibility, Visibility::Public);
+            assert_eq!(struct_decl.fields[1].visibility, Visibility::Private);
         }
         _ => panic!("Expected struct declaration"),
     }

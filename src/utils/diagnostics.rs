@@ -5,9 +5,9 @@ use std::path::PathBuf;
 /// Diagnostic level
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiagnosticLevel {
-    错误, // Error
-    警告, // Warning
-    信息, // Info
+    Error, // Error
+    Warn,  // Warning
+    Info,  // Info
 }
 
 /// Diagnostic message
@@ -48,7 +48,7 @@ impl DiagnosticManager {
         suggestion: Option<&str>,
     ) {
         self.add_diagnostic(Diagnostic {
-            level: DiagnosticLevel::错误,
+            level: DiagnosticLevel::Error,
             code: "E001".to_string(),
             message: format!("语法错误: 期望 '{}', 找到 '{}'", expected, found),
             english_message: format!("Syntax error: expected '{}', found '{}'", expected, found),
@@ -68,7 +68,7 @@ impl DiagnosticManager {
         suggestion: Option<&str>,
     ) {
         self.add_diagnostic(Diagnostic {
-            level: DiagnosticLevel::错误,
+            level: DiagnosticLevel::Error,
             code: "E002".to_string(),
             message: format!("类型不匹配: 期望 '{}', 实际 '{}'", expected, found),
             english_message: format!("Type mismatch: expected '{}', found '{}'", expected, found),
@@ -87,7 +87,7 @@ impl DiagnosticManager {
         suggestion: Option<&str>,
     ) {
         self.add_diagnostic(Diagnostic {
-            level: DiagnosticLevel::错误,
+            level: DiagnosticLevel::Error,
             code: "E003".to_string(),
             message: format!("未定义的变量: '{}'", var_name),
             english_message: format!("Undefined variable: '{}'", var_name),
@@ -106,7 +106,7 @@ impl DiagnosticManager {
         suggestion: Option<&str>,
     ) {
         self.add_diagnostic(Diagnostic {
-            level: DiagnosticLevel::错误,
+            level: DiagnosticLevel::Error,
             code: "E004".to_string(),
             message: format!("函数调用错误: {}", message),
             english_message: format!("Function call error: {}", message),
@@ -126,7 +126,7 @@ impl DiagnosticManager {
         suggestion: Option<&str>,
     ) {
         self.add_diagnostic(Diagnostic {
-            level: DiagnosticLevel::错误,
+            level: DiagnosticLevel::Error,
             code: "E005".to_string(),
             message: format!("无效操作: '{}' 对于类型 '{}'", operation, type_name),
             english_message: format!(
@@ -149,7 +149,7 @@ impl DiagnosticManager {
         suggestion: Option<&str>,
     ) {
         self.add_diagnostic(Diagnostic {
-            level: DiagnosticLevel::错误,
+            level: DiagnosticLevel::Error,
             code: "E006".to_string(),
             message: format!("结构体 '{}' 没有字段 '{}'", struct_name, field_name),
             english_message: format!("Struct '{}' has no field '{}'", struct_name, field_name),
@@ -168,7 +168,7 @@ impl DiagnosticManager {
         suggestion: Option<&str>,
     ) {
         self.add_diagnostic(Diagnostic {
-            level: DiagnosticLevel::错误,
+            level: DiagnosticLevel::Error,
             code: "E007".to_string(),
             message: format!("数组访问错误: {}", message),
             english_message: format!("Array access error: {}", message),
@@ -182,7 +182,7 @@ impl DiagnosticManager {
     /// Add general warning with suggestion
     pub fn warning(&mut self, code: &str, message: &str, suggestion: Option<&str>) {
         self.add_diagnostic(Diagnostic {
-            level: DiagnosticLevel::警告,
+            level: DiagnosticLevel::Warn,
             code: code.to_string(),
             message: message.to_string(),
             english_message: message.to_string(),
@@ -196,7 +196,7 @@ impl DiagnosticManager {
     /// Add unused variable warning
     pub fn unused_variable_warning(&mut self, span: crate::lexer::Span, var_name: &str) {
         self.add_diagnostic(Diagnostic {
-            level: DiagnosticLevel::警告,
+            level: DiagnosticLevel::Warn,
             code: "W001".to_string(),
             message: format!("未使用的变量: '{}'", var_name),
             english_message: format!("Unused variable: '{}'", var_name),
@@ -212,7 +212,7 @@ impl DiagnosticManager {
     /// Add unreachable code warning
     pub fn unreachable_code_warning(&mut self, span: crate::lexer::Span) {
         self.add_diagnostic(Diagnostic {
-            level: DiagnosticLevel::警告,
+            level: DiagnosticLevel::Warn,
             code: "W002".to_string(),
             message: "不可达的代码".to_string(),
             english_message: "Unreachable code".to_string(),
@@ -228,7 +228,7 @@ impl DiagnosticManager {
     /// Add missing semicolon error
     pub fn missing_semicolon_error(&mut self, span: crate::lexer::Span, suggestion: Option<&str>) {
         self.add_diagnostic(Diagnostic {
-            level: DiagnosticLevel::错误,
+            level: DiagnosticLevel::Error,
             code: "E008".to_string(),
             message: "缺少分号".to_string(),
             english_message: "Missing semicolon".to_string(),
@@ -242,7 +242,7 @@ impl DiagnosticManager {
     /// Add missing closing brace error
     pub fn missing_closing_brace_error(&mut self, span: crate::lexer::Span, expected_brace: &str) {
         self.add_diagnostic(Diagnostic {
-            level: DiagnosticLevel::错误,
+            level: DiagnosticLevel::Error,
             code: "E009".to_string(),
             message: format!("缺少闭合的 '{}'", expected_brace),
             english_message: format!("Missing closing '{}'", expected_brace),
@@ -261,7 +261,7 @@ impl DiagnosticManager {
         closing: char,
     ) {
         self.add_diagnostic(Diagnostic {
-            level: DiagnosticLevel::错误,
+            level: DiagnosticLevel::Error,
             code: "E010".to_string(),
             message: format!("括号不匹配: '{}' 与 '{}' 不匹配", opening, closing),
             english_message: format!(
@@ -278,7 +278,7 @@ impl DiagnosticManager {
     /// Add invalid character error
     pub fn invalid_character_error(&mut self, span: crate::lexer::Span, char: char) {
         self.add_diagnostic(Diagnostic {
-            level: DiagnosticLevel::错误,
+            level: DiagnosticLevel::Error,
             code: "E011".to_string(),
             message: format!("无效的字符: '{}'", char),
             english_message: format!("Invalid character: '{}'", char),
@@ -292,7 +292,7 @@ impl DiagnosticManager {
     /// Add unclosed string error
     pub fn unclosed_string_error(&mut self, span: crate::lexer::Span) {
         self.add_diagnostic(Diagnostic {
-            level: DiagnosticLevel::错误,
+            level: DiagnosticLevel::Error,
             code: "E012".to_string(),
             message: "未闭合的字符串".to_string(),
             english_message: "Unclosed string".to_string(),
@@ -306,7 +306,7 @@ impl DiagnosticManager {
     /// Add invalid escape sequence error
     pub fn invalid_escape_sequence_error(&mut self, span: crate::lexer::Span, sequence: &str) {
         self.add_diagnostic(Diagnostic {
-            level: DiagnosticLevel::错误,
+            level: DiagnosticLevel::Error,
             code: "E013".to_string(),
             message: format!("无效的转义序列: '{}'", sequence),
             english_message: format!("Invalid escape sequence: '{}'", sequence),
@@ -327,7 +327,7 @@ impl DiagnosticManager {
         original_span: crate::lexer::Span,
     ) {
         self.add_diagnostic(Diagnostic {
-            level: DiagnosticLevel::错误,
+            level: DiagnosticLevel::Error,
             code: "E014".to_string(),
             message: format!("变量重复声明: '{}'", var_name),
             english_message: format!("Variable redeclaration: '{}'", var_name),
@@ -344,7 +344,7 @@ impl DiagnosticManager {
     /// Add constant reassignment error
     pub fn constant_reassignment_error(&mut self, span: crate::lexer::Span, const_name: &str) {
         self.add_diagnostic(Diagnostic {
-            level: DiagnosticLevel::错误,
+            level: DiagnosticLevel::Error,
             code: "E015".to_string(),
             message: format!("常量不能重新赋值: '{}'", const_name),
             english_message: format!("Cannot reassign constant: '{}'", const_name),
@@ -363,7 +363,7 @@ impl DiagnosticManager {
         suggestion: Option<&str>,
     ) {
         self.add_diagnostic(Diagnostic {
-            level: DiagnosticLevel::错误,
+            level: DiagnosticLevel::Error,
             code: "E016".to_string(),
             message: format!("未定义的函数: '{}'", func_name),
             english_message: format!("Undefined function: '{}'", func_name),
@@ -383,7 +383,7 @@ impl DiagnosticManager {
         found: usize,
     ) {
         self.add_diagnostic(Diagnostic {
-            level: DiagnosticLevel::错误,
+            level: DiagnosticLevel::Error,
             code: "E017".to_string(),
             message: format!(
                 "函数 '{}' 参数数量不匹配: 期望 {} 个参数, 实际 {} 个",
@@ -410,7 +410,7 @@ impl DiagnosticManager {
         found: &str,
     ) {
         self.add_diagnostic(Diagnostic {
-            level: DiagnosticLevel::错误,
+            level: DiagnosticLevel::Error,
             code: "E018".to_string(),
             message: format!(
                 "函��� '{}' 第 {} 个参数类型不匹配: 期望 '{}', 实际 '{}'",
@@ -442,7 +442,7 @@ impl DiagnosticManager {
         found: &str,
     ) {
         self.add_diagnostic(Diagnostic {
-            level: DiagnosticLevel::错误,
+            level: DiagnosticLevel::Error,
             code: "E019".to_string(),
             message: format!(
                 "函数 '{}' 返回类型不匹配: 期望 '{}', 实际 '{}'",
@@ -462,7 +462,7 @@ impl DiagnosticManager {
     /// Add missing return statement error
     pub fn missing_return_statement_error(&mut self, span: crate::lexer::Span, func_name: &str) {
         self.add_diagnostic(Diagnostic {
-            level: DiagnosticLevel::错误,
+            level: DiagnosticLevel::Error,
             code: "E020".to_string(),
             message: format!("函数 '{}' 缺少返回语句", func_name),
             english_message: format!("Function '{}' missing return statement", func_name),
@@ -481,7 +481,7 @@ impl DiagnosticManager {
         found: &str,
     ) {
         self.add_diagnostic(Diagnostic {
-            level: DiagnosticLevel::错误,
+            level: DiagnosticLevel::Error,
             code: "E021".to_string(),
             message: format!("数组索引类型错误: 期望 '{}', 实际 '{}'", expected, found),
             english_message: format!(
@@ -503,7 +503,7 @@ impl DiagnosticManager {
         index: isize,
     ) {
         self.add_diagnostic(Diagnostic {
-            level: DiagnosticLevel::错误,
+            level: DiagnosticLevel::Error,
             code: "E022".to_string(),
             message: format!("数组越界访问: 数组长度 {}, 访问索引 {}", array_size, index),
             english_message: format!(
@@ -525,7 +525,7 @@ impl DiagnosticManager {
         context: &str,
     ) {
         self.add_diagnostic(Diagnostic {
-            level: DiagnosticLevel::错误,
+            level: DiagnosticLevel::Error,
             code: "E023".to_string(),
             message: format!(
                 "{} 条件必须是布尔类型, 实际是 '{}'",
@@ -547,7 +547,7 @@ impl DiagnosticManager {
     /// Add division by zero error
     pub fn division_by_zero_error(&mut self, span: crate::lexer::Span) {
         self.add_diagnostic(Diagnostic {
-            level: DiagnosticLevel::错误,
+            level: DiagnosticLevel::Error,
             code: "R001".to_string(),
             message: "除零错误".to_string(),
             english_message: "Division by zero".to_string(),
@@ -561,7 +561,7 @@ impl DiagnosticManager {
     /// Add stack overflow error
     pub fn stack_overflow_error(&mut self, span: crate::lexer::Span) {
         self.add_diagnostic(Diagnostic {
-            level: DiagnosticLevel::错误,
+            level: DiagnosticLevel::Error,
             code: "R002".to_string(),
             message: "栈溢出".to_string(),
             english_message: "Stack overflow".to_string(),
@@ -575,7 +575,7 @@ impl DiagnosticManager {
     /// Add out of memory error
     pub fn out_of_memory_error(&mut self, span: crate::lexer::Span) {
         self.add_diagnostic(Diagnostic {
-            level: DiagnosticLevel::错误,
+            level: DiagnosticLevel::Error,
             code: "R003".to_string(),
             message: "内存不足".to_string(),
             english_message: "Out of memory".to_string(),
@@ -589,7 +589,7 @@ impl DiagnosticManager {
     /// Add null pointer dereference error
     pub fn null_pointer_dereference_error(&mut self, span: crate::lexer::Span) {
         self.add_diagnostic(Diagnostic {
-            level: DiagnosticLevel::错误,
+            level: DiagnosticLevel::Error,
             code: "R004".to_string(),
             message: "空指针解引用".to_string(),
             english_message: "Null pointer dereference".to_string(),
@@ -603,7 +603,7 @@ impl DiagnosticManager {
     /// Add integer overflow error
     pub fn integer_overflow_error(&mut self, span: crate::lexer::Span, operation: &str) {
         self.add_diagnostic(Diagnostic {
-            level: DiagnosticLevel::错误,
+            level: DiagnosticLevel::Error,
             code: "R005".to_string(),
             message: format!("整数溢出: {}", operation),
             english_message: format!("Integer overflow: {}", operation),
@@ -617,7 +617,7 @@ impl DiagnosticManager {
     /// Add type conversion error
     pub fn type_conversion_error(&mut self, span: crate::lexer::Span, from: &str, to: &str) {
         self.add_diagnostic(Diagnostic {
-            level: DiagnosticLevel::错误,
+            level: DiagnosticLevel::Error,
             code: "R006".to_string(),
             message: format!("类型转换错误: 无法将 '{}' 转换为 '{}'", from, to),
             english_message: format!(
@@ -634,7 +634,7 @@ impl DiagnosticManager {
     /// Add file not found error
     pub fn file_not_found_error(&mut self, span: crate::lexer::Span, file_path: &str) {
         self.add_diagnostic(Diagnostic {
-            level: DiagnosticLevel::错误,
+            level: DiagnosticLevel::Error,
             code: "R007".to_string(),
             message: format!("文件未找到: '{}'", file_path),
             english_message: format!("File not found: '{}'", file_path),
@@ -648,7 +648,7 @@ impl DiagnosticManager {
     /// Add permission denied error
     pub fn permission_denied_error(&mut self, span: crate::lexer::Span, resource: &str) {
         self.add_diagnostic(Diagnostic {
-            level: DiagnosticLevel::错误,
+            level: DiagnosticLevel::Error,
             code: "R008".to_string(),
             message: format!("权限被拒绝: 访问 '{}'", resource),
             english_message: format!("Permission denied: accessing '{}'", resource),
@@ -664,7 +664,7 @@ impl DiagnosticManager {
     /// Add dead code warning
     pub fn dead_code_warning(&mut self, span: crate::lexer::Span) {
         self.add_diagnostic(Diagnostic {
-            level: DiagnosticLevel::警告,
+            level: DiagnosticLevel::Warn,
             code: "W003".to_string(),
             message: "死代码: 这段代码永远不会执行".to_string(),
             english_message: "Dead code: this code will never execute".to_string(),
@@ -683,7 +683,7 @@ impl DiagnosticManager {
         func_name: &str,
     ) {
         self.add_diagnostic(Diagnostic {
-            level: DiagnosticLevel::警告,
+            level: DiagnosticLevel::Warn,
             code: "W004".to_string(),
             message: format!("未使用的函数参数: '{}' 在函数 '{}'", param_name, func_name),
             english_message: format!(
@@ -705,7 +705,7 @@ impl DiagnosticManager {
         original_span: crate::lexer::Span,
     ) {
         self.add_diagnostic(Diagnostic {
-            level: DiagnosticLevel::警告,
+            level: DiagnosticLevel::Warn,
             code: "W005".to_string(),
             message: format!("变量遮蔽: '{}' 遮蔽了外层作用域的同名变量", var_name),
             english_message: format!(
@@ -736,7 +736,7 @@ impl DiagnosticManager {
         };
 
         self.add_diagnostic(Diagnostic {
-            level: DiagnosticLevel::警告,
+            level: DiagnosticLevel::Warn,
             code: "W006".to_string(),
             message: format!("函数名冲突: '{}' 与现有函数冲突", func_name),
             english_message: format!(
@@ -753,7 +753,7 @@ impl DiagnosticManager {
     /// Add implicit conversion warning
     pub fn implicit_conversion_warning(&mut self, span: crate::lexer::Span, from: &str, to: &str) {
         self.add_diagnostic(Diagnostic {
-            level: DiagnosticLevel::警告,
+            level: DiagnosticLevel::Warn,
             code: "W007".to_string(),
             message: format!("隐式类型转换: 从 '{}' 到 '{}'", from, to),
             english_message: format!("Implicit type conversion: from '{}' to '{}'", from, to),
@@ -770,7 +770,7 @@ impl DiagnosticManager {
 
     pub fn add_error(&mut self, code: &str, message: &str, english_message: &str) {
         self.add_diagnostic(Diagnostic {
-            level: DiagnosticLevel::错误,
+            level: DiagnosticLevel::Error,
             code: code.to_string(),
             message: message.to_string(),
             english_message: english_message.to_string(),
@@ -783,7 +783,7 @@ impl DiagnosticManager {
 
     pub fn add_warning(&mut self, code: &str, message: &str, english_message: &str) {
         self.add_diagnostic(Diagnostic {
-            level: DiagnosticLevel::警告,
+            level: DiagnosticLevel::Warn,
             code: code.to_string(),
             message: message.to_string(),
             english_message: english_message.to_string(),
@@ -796,7 +796,7 @@ impl DiagnosticManager {
 
     pub fn add_info(&mut self, code: &str, message: &str, english_message: &str) {
         self.add_diagnostic(Diagnostic {
-            level: DiagnosticLevel::信息,
+            level: DiagnosticLevel::Info,
             code: code.to_string(),
             message: message.to_string(),
             english_message: english_message.to_string(),
@@ -814,14 +814,14 @@ impl DiagnosticManager {
     pub fn get_errors(&self) -> Vec<&Diagnostic> {
         self.diagnostics
             .iter()
-            .filter(|d| d.level == DiagnosticLevel::错误)
+            .filter(|d| d.level == DiagnosticLevel::Error)
             .collect()
     }
 
     pub fn get_warnings(&self) -> Vec<&Diagnostic> {
         self.diagnostics
             .iter()
-            .filter(|d| d.level == DiagnosticLevel::警告)
+            .filter(|d| d.level == DiagnosticLevel::Warn)
             .collect()
     }
 
@@ -832,20 +832,20 @@ impl DiagnosticManager {
     pub fn has_errors(&self) -> bool {
         self.diagnostics
             .iter()
-            .any(|d| d.level == DiagnosticLevel::错误)
+            .any(|d| d.level == DiagnosticLevel::Error)
     }
 
     pub fn error_count(&self) -> usize {
         self.diagnostics
             .iter()
-            .filter(|d| d.level == DiagnosticLevel::错误)
+            .filter(|d| d.level == DiagnosticLevel::Error)
             .count()
     }
 
     pub fn warning_count(&self) -> usize {
         self.diagnostics
             .iter()
-            .filter(|d| d.level == DiagnosticLevel::警告)
+            .filter(|d| d.level == DiagnosticLevel::Warn)
             .count()
     }
 
@@ -863,9 +863,9 @@ impl DiagnosticManager {
 
     pub fn format_diagnostic(&self, diagnostic: &Diagnostic) -> String {
         let level_str = match diagnostic.level {
-            DiagnosticLevel::错误 => "错误",
-            DiagnosticLevel::警告 => "警告",
-            DiagnosticLevel::信息 => "信息",
+            DiagnosticLevel::Error => "错误",
+            DiagnosticLevel::Warn => "警告",
+            DiagnosticLevel::Info => "信息",
         };
 
         let mut result = format!("{}: {}", level_str, diagnostic.message);

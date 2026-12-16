@@ -261,10 +261,10 @@ fn build_unexpected_token_hint<T: std::fmt::Display>(
     // —— 那就该报漏分号，不是报「`变量` 是保留字」。
     // expected 里的标识符是 LALRPOP 的原始正则（`r#"[\u4e00-\u9fff]..."#`），
     // 不是渲染后的 `<标识符>` —— 按 u4e00 认，跟上面渲染函数同一个判据。
-    let 想要标识符 = expected_strs
+    let want_ident = expected_strs
         .iter()
         .any(|s| s.contains("u4e00") || s.contains("\\u4e00"));
-    if 想要标识符 {
+    if want_ident {
         if let Some(hint) = reserved_word_hint(tok) {
             return hint;
         }
@@ -1106,7 +1106,7 @@ impl Parser {
         //   · 洞里的字符串字面量里又有 `${…}` —— 洞会交给 ExprParser 解析，那里的
         //     字面量不再插值，写了也只会原样输出 `${…}` 几个字，同样按嵌套报错
         fn check_interp_hole_content(hole: &[char], line: usize) -> Result<(), String> {
-            let 嵌套错 = || {
+            let nested_err = || {
                 format!(
                     "字符串插值暂不支持嵌套：第 {line} 行的 ${{…}} 里又出现了 ${{…}}，请把内层表达式先存到变量再插值"
                 )
@@ -1129,7 +1129,7 @@ impl Parser {
                                 continue;
                             }
                             if hole[k] == '$' && k + 1 < n && hole[k + 1] == '{' {
-                                return Err(嵌套错());
+                                return Err(nested_err());
                             }
                             k += 1;
                         }
@@ -1137,7 +1137,7 @@ impl Parser {
                     }
                     '`' => k = raw_string_end(hole, k),
                     '\'' => k = char_literal_end(hole, k),
-                    '$' if k + 1 < n && hole[k + 1] == '{' => return Err(嵌套错()),
+                    '$' if k + 1 < n && hole[k + 1] == '{' => return Err(nested_err()),
                     _ => k += 1,
                 }
             }
@@ -1175,14 +1175,14 @@ impl Parser {
                     // 扫描配对花括号，定位洞尾。洞内字符串字面量整段跳过（其中的
                     // {}/引号不参与平衡）；洞内再出现 `${` → 嵌套，v1 明确报错。
                     let hole_start = i + 2;
-                    let 配对 = interpolation_hole_close(content, hole_start);
-                    let 闭合 = 配对.is_some();
+                    let pair = interpolation_hole_close(content, hole_start);
+                    let closed_ok = pair.is_some();
                     // j 指向配对的 `}`（下面沿用原来的写法）
-                    let j = 配对.unwrap_or(n);
-                    if 闭合 {
+                    let j = pair.unwrap_or(n);
+                    if closed_ok {
                         check_interp_hole_content(&content[hole_start..j], line)?;
                     }
-                    if !闭合 {
+                    if !closed_ok {
                         return Err(format!(
                             "字符串插值未闭合：第 {line} 行的 ${{ 缺少配对的 }}"
                         ));
@@ -1274,40 +1274,40 @@ impl Parser {
                     '"' => {
                         // 已带 f 前缀（含 模板→f 归一化后的）= 格式串，跳过插值改写，
                         // 整串原样复制交给已有 f-string 机制。
-                        let 是格式串 = out.chars().last() == Some('f');
+                        let is_fmt_str = out.chars().last() == Some('f');
                         // 串尾用共用扫描器找：洞里的字面量（"${取(表, "甲")}"）不截断外层串
-                        let 闭引号 = quoted_string_close(&chars, i);
-                        let 有闭引号 = 闭引号.is_some();
+                        let close_quote = quoted_string_close(&chars, i);
+                        let has_close_quote = close_quote.is_some();
                         let content_start = i + 1;
-                        let content_end = 闭引号.unwrap_or(n);
-                        let 串尾 = 闭引号.map_or(n, |k| k + 1);
+                        let content_end = close_quote.unwrap_or(n);
+                        let str_end = close_quote.map_or(n, |k| k + 1);
                         let content = &chars[content_start..content_end];
                         // 报错行号取串**起始**那一行：洞没闭合时串会一路读到文件尾，
                         // 按结束行报就指到了文件最后一行，离出错的地方十万八千里
-                        let 起行 = line;
+                        let start_line = line;
                         line += content.iter().filter(|&&c| c == '\n').count();
-                        i = 串尾;
-                        if 是格式串 {
+                        i = str_end;
+                        if is_fmt_str {
                             out.push('"');
                             out.extend(content.iter());
-                            if 有闭引号 {
+                            if has_close_quote {
                                 out.push('"');
                             }
                             continue;
                         }
-                        match rewrite_interp_body(content, 起行)? {
-                            Some(体) => {
+                        match rewrite_interp_body(content, start_line)? {
+                            Some(body) => {
                                 out.push('f');
                                 out.push('"');
-                                out.push_str(&体);
-                                if 有闭引号 {
+                                out.push_str(&body);
+                                if has_close_quote {
                                     out.push('"');
                                 }
                             }
                             None => {
                                 out.push('"');
                                 out.extend(content.iter());
-                                if 有闭引号 {
+                                if has_close_quote {
                                     out.push('"');
                                 }
                             }
@@ -1400,9 +1400,9 @@ impl Parser {
     pub fn parse_with_source(
         &self,
         tokens: Vec<crate::lexer::Token>,
-        原文: &str,
+        orig_text: &str,
     ) -> Result<Program, ParseError> {
-        let 原字节 = 原文.as_bytes();
+        let orig_bytes = orig_text.as_bytes();
         let mut source = String::new();
 
         for token in &tokens {
@@ -1411,7 +1411,7 @@ impl Parser {
                 for i in cur..token.span.start {
                     // 越界只可能是 token 文本被词法归一化改长过（parse 里也
                     // 有同样的注解），那种情况顺排即可，用空格垫。
-                    match 原字节.get(i) {
+                    match orig_bytes.get(i) {
                         // 换行保留（\r\n 两个都留，字节数才对得上）
                         Some(b'\n') => source.push('\n'),
                         Some(b'\r') => source.push('\r'),

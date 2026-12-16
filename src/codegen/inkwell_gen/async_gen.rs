@@ -88,9 +88,9 @@ impl<'ctx> CodegenBackend<'ctx> {
         v: BasicValueEnum<'ctx>,
         vt: QiType,
     ) -> Result<BasicValueEnum<'ctx>, String> {
-        let 元素 = ElemType::from_scalar(vt);
-        let (ffi, arg): (&str, Vec<inkwell::values::BasicMetadataValueEnum>) = match 元素 {
-            ElemType::浮点数 => {
+        let elem = ElemType::from_scalar(vt);
+        let (ffi, arg): (&str, Vec<inkwell::values::BasicMetadataValueEnum>) = match elem {
+            ElemType::Float => {
                 let fv = if vt.is_float() {
                     v
                 } else {
@@ -101,20 +101,20 @@ impl<'ctx> CodegenBackend<'ctx> {
                 };
                 ("qi_future_ready_f64", vec![fv.into()])
             }
-            ElemType::布尔 => {
+            ElemType::Bool => {
                 let b = self
                     .builder
                     .build_int_z_extend(v.into_int_value(), self.ctx.i32_type(), "b2i32")
                     .map_err(|e| e.to_string())?;
                 ("qi_future_ready_bool", vec![b.into()])
             }
-            ElemType::指针
-            | ElemType::结构体(_)
+            ElemType::Pointer
+            | ElemType::Struct(_)
             | ElemType::Nested(_)
             | ElemType::Dict(_)
-            | ElemType::函数值(_) => {
+            | ElemType::FnValue(_) => {
                 // 字符串走 ready_string(ptr,len)；其它指针（含结构体）走 ready_ptr
-                if vt == QiType::字符串 {
+                if vt == QiType::String {
                     let len = self.compute_string_len(v)?;
                     ("qi_future_ready_string", vec![v.into(), len.into()])
                 } else {
@@ -133,7 +133,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                     ("qi_future_ready_ptr", vec![p.into()])
                 }
             }
-            ElemType::整数 => ("qi_future_ready_i64", vec![v.into()]),
+            ElemType::Int => ("qi_future_ready_i64", vec![v.into()]),
         };
         let f = self
             .module
@@ -166,7 +166,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                 if self.arc_enabled()
                     && matches!(
                         vt,
-                        QiType::结构体(_) | QiType::数组(_) | QiType::字典(_) | QiType::函数值(_)
+                        QiType::Struct(_) | QiType::Array(_) | QiType::Dict(_) | QiType::FnValue(_)
                     )
                     && !self.expr_owns_rc(&arguments[0], vt)
                 {
@@ -176,7 +176,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                 // ARC：ready_string 已把字节拷进 future —— OWNED 字符串源释放
                 // （结构体/数组已转移进 future，不释放）
                 self.arc_release_str_if_owned(v, vt, &arguments[0]);
-                Ok(Some((fut, QiType::未来(ElemType::from_scalar(vt)))))
+                Ok(Some((fut, QiType::Future(ElemType::from_scalar(vt)))))
             }
             "失败" | "failed" => {
                 let (v, vt) = self
@@ -197,7 +197,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                 // ARC：qi_future_failed 已拷贝错误消息 —— OWNED 字符串源释放
                 self.arc_release_str_if_owned(v, vt, &arguments[0]);
                 // 失败 future 的内部类型未知，按整数占位（await 时按目标类型定）
-                Ok(Some((fut, QiType::未来(ElemType::整数))))
+                Ok(Some((fut, QiType::Future(ElemType::Int))))
             }
             _ => Ok(None),
         }
@@ -211,7 +211,7 @@ impl<'ctx> CodegenBackend<'ctx> {
     ) -> Result<(BasicValueEnum<'ctx>, QiType), String> {
         // QI_CORO：协程体内 `等待 让出()` / `等待 异步睡眠(ms)` = 真挂起点（交回 executor）。
         // 非挂起原语的 等待（如 等待 某 future）在协程内仍走下方 eager 路径。
-        if self.协程当前.is_some() {
+        if self.coro_curr.is_some() {
             if let Some(r) = self.try_coro_suspend(expr)? {
                 return Ok(r);
             }
@@ -219,7 +219,7 @@ impl<'ctx> CodegenBackend<'ctx> {
         let (v, t) = self
             .emit_expr(expr)?
             .ok_or_else(|| "等待操作数无值".to_string())?;
-        let 内部 = t.future_inner().unwrap_or(ElemType::整数);
+        let internal = t.future_inner().unwrap_or(ElemType::Int);
         let fut = if v.is_pointer_value() {
             v
         } else {
@@ -235,25 +235,25 @@ impl<'ctx> CodegenBackend<'ctx> {
         // R4：协程体内 `等待 <future>` → 协作式轮询（poll 未就绪则 让出+挂起，resume 再 poll）。
         // 就绪后再走下方取值（此刻已就绪，await FFI 立即返回不阻塞、协程 future 也不再
         // re-entrant 驱动）。① 协程内 await 另一协程不崩；② await 异步 IO 让出 → 真 IO 上车。
-        if self.协程当前.is_some() {
+        if self.coro_curr.is_some() {
             self.coro_await_poll(fut)?;
         }
         // 结构体 future 单独走「延迟解码」路径：payload 可能是
         // - 结构体指针（普通 eager future）→ 原样返回；
         // - 原始回复字符串（异步询问::<T> 的在飞 future）→ 调 __异步询问收$T
         //   （JSON 解码 + 建 T）。运行时按 RC header magic 区分（qi_rc_is_string）。
-        if let ElemType::结构体(i) = 内部 {
+        if let ElemType::Struct(i) = internal {
             return self.emit_struct_await(fut, i);
         }
-        let (ffi, ret) = match 内部 {
-            ElemType::浮点数 => ("qi_future_await_f64", QiType::浮点数),
-            ElemType::布尔 => ("qi_future_await_bool", QiType::布尔),
-            ElemType::指针 => ("qi_future_await_ptr", QiType::字符串),
-            ElemType::Nested(_) | ElemType::Dict(_) | ElemType::函数值(_) => {
-                ("qi_future_await_ptr", 内部.scalar())
+        let (ffi, ret) = match internal {
+            ElemType::Float => ("qi_future_await_f64", QiType::Float),
+            ElemType::Bool => ("qi_future_await_bool", QiType::Bool),
+            ElemType::Pointer => ("qi_future_await_ptr", QiType::String),
+            ElemType::Nested(_) | ElemType::Dict(_) | ElemType::FnValue(_) => {
+                ("qi_future_await_ptr", internal.scalar())
             }
-            ElemType::结构体(_) => unreachable!("结构体 future 已在上方分流"),
-            ElemType::整数 => ("qi_future_await_i64", QiType::整数),
+            ElemType::Struct(_) => unreachable!("结构体 future 已在上方分流"),
+            ElemType::Int => ("qi_future_await_i64", QiType::Int),
         };
         let f = self
             .module
@@ -267,7 +267,7 @@ impl<'ctx> CodegenBackend<'ctx> {
             .basic()
             .ok_or_else(|| "await 未返回".to_string())?;
         // await_bool 回来是 i32，截回 i1
-        if ret == QiType::布尔 {
+        if ret == QiType::Bool {
             val = self
                 .builder
                 .build_int_truncate(val.into_int_value(), self.ctx.bool_type(), "b2i1")
@@ -337,7 +337,7 @@ impl<'ctx> CodegenBackend<'ctx> {
             .basic()
             .ok_or_else(|| "qi_coro_await_poll 无返回".to_string())?
             .into_int_value();
-        let 就绪 = self
+        let ready = self
             .builder
             .build_int_compare(
                 inkwell::IntPredicate::NE,
@@ -347,7 +347,7 @@ impl<'ctx> CodegenBackend<'ctx> {
             )
             .map_err(|e| e.to_string())?;
         self.builder
-            .build_conditional_branch(就绪, ready_bb, wait_bb)
+            .build_conditional_branch(ready, ready_bb, wait_bb)
             .map_err(|e| e.to_string())?;
 
         self.builder.position_at_end(wait_bb);
@@ -423,53 +423,53 @@ impl<'ctx> CodegenBackend<'ctx> {
             )
             .map_err(|e| e.to_string())?;
 
-        let 当前函数 = self
+        let curr_fn = self
             .builder
             .get_insert_block()
             .and_then(|b| b.get_parent())
             .ok_or_else(|| "等待：无当前函数".to_string())?;
-        let 直通块 = self
+        let passthrough_bb = self
             .builder
             .get_insert_block()
             .ok_or_else(|| "等待：无当前块".to_string())?;
-        let 解码块 = self.ctx.append_basic_block(当前函数, "await_decode");
-        let 汇合块 = self.ctx.append_basic_block(当前函数, "await_merge");
+        let decode_bb = self.ctx.append_basic_block(curr_fn, "await_decode");
+        let merge_bb = self.ctx.append_basic_block(curr_fn, "await_merge");
         self.builder
-            .build_conditional_branch(cond, 解码块, 汇合块)
+            .build_conditional_branch(cond, decode_bb, merge_bb)
             .map_err(|e| e.to_string())?;
 
         // 解码块：直接 IR 调 __异步询问收$T(p)（param 借用字符串，返回 owned T）。
         // 不落 变量表 / 不建条件块内 alloca —— 避免 ARC 作用域清理的支配性问题。
-        self.builder.position_at_end(解码块);
-        let 收名 = self.register_async_ask_recv(idx)?;
-        let (收f, _) = self
-            .try_resolve_user_fn(&收名, 1)
-            .ok_or_else(|| format!("异步询问收未声明: {}", 收名))?;
+        self.builder.position_at_end(decode_bb);
+        let recv_name = self.register_async_ask_recv(idx)?;
+        let (recv_f, _) = self
+            .try_resolve_user_fn(&recv_name, 1)
+            .ok_or_else(|| format!("异步询问收未声明: {}", recv_name))?;
         let sv = self
             .builder
-            .build_call(收f, &[p.into()], "aw_decode")
+            .build_call(recv_f, &[p.into()], "aw_decode")
             .map_err(|e| e.to_string())?
             .try_as_basic_value()
             .basic()
             .ok_or_else(|| "异步询问收：无返回值".to_string())?;
         // 回复串消费完毕（await_ptr 交出的 +1）—— ARC 门控释放
         self.arc_release_str(p);
-        let 解码尾块 = self
+        let decode_tail_bb = self
             .builder
             .get_insert_block()
             .ok_or_else(|| "等待：解码块丢失".to_string())?;
         self.builder
-            .build_unconditional_branch(汇合块)
+            .build_unconditional_branch(merge_bb)
             .map_err(|e| e.to_string())?;
 
         // 汇合：两路都是 T 结构体指针（owned +1 交调用方）
-        self.builder.position_at_end(汇合块);
+        self.builder.position_at_end(merge_bb);
         let phi = self
             .builder
             .build_phi(ptrt, "await_s")
             .map_err(|e| e.to_string())?;
-        phi.add_incoming(&[(&p, 直通块), (&sv, 解码尾块)]);
-        Ok((phi.as_basic_value(), QiType::结构体(idx)))
+        phi.add_incoming(&[(&p, passthrough_bb), (&sv, decode_tail_bb)]);
+        Ok((phi.as_basic_value(), QiType::Struct(idx)))
     }
 
     /// 计算一个字符串值（i8* 或整数句柄）的字节长度 —— 调 qi_runtime_string_length。
