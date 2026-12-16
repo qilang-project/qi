@@ -350,12 +350,12 @@ mod error_format_tests {
                    变量 丙 = 2E+10;\n    变量 丁 = 1_000e1_0;\n    变量 戊 = 0xE3;\n}\n";
         let program = Parser::new().parse_source(src).expect("科学计数法应能解析");
         let floats: Vec<f64> = format!("{:?}", program.statements)
-            .split("浮点数(")
+            .split("Float(")
             .skip(1)
             .filter_map(|rest| rest.split(')').next()?.parse().ok())
             .collect();
         assert_eq!(floats, vec![1e3, 1.5e-3, 2e10, 1000e10], "{floats:?}");
-        assert!(format!("{:?}", program.statements).contains("整数(227)"));
+        assert!(format!("{:?}", program.statements).contains("Int(227)"));
     }
 
     #[test]
