@@ -29,38 +29,38 @@
 //!   - 通道/未来/函数值字段 **不建边**（通道/未来非 RC 拥有语义；函数值→闭包 env
 //!     捕获类型在此阶段拿不到，见局限说明）。
 
-use super::super::type_check::符号表;
-use super::super::types::{Qi类型, 元素类型};
+use super::super::type_check::SymbolTable;
+use super::super::types::{ElemType, QiType};
 use std::collections::{HashMap, HashSet, VecDeque};
 
 /// Linter 模式（由 QI_LINT 环境变量决定）。
-enum 模式 {
+enum LintMode {
     关闭,
     警告,
     严格,
 }
 
-fn 读模式() -> 模式 {
+fn read_lint_mode() -> LintMode {
     match std::env::var("QI_LINT") {
         Ok(v) if v == "0" || v.eq_ignore_ascii_case("false") || v.eq_ignore_ascii_case("off") => {
-            模式::关闭
+            LintMode::关闭
         }
         Ok(v) if v.eq_ignore_ascii_case("strict") || v.eq_ignore_ascii_case("error") => {
-            模式::严格
+            LintMode::严格
         }
-        _ => 模式::警告,
+        _ => LintMode::警告,
     }
 }
 
 /// RC 强引用图。节点按连续下标编号；`名字[i]` 为节点 i 的人类可读类型名。
-struct 引用图 {
+struct RefGraph {
     邻接: Vec<Vec<usize>>,
     名字: Vec<String>,
 }
 
 /// 结构体/装箱枚举 在图里的键（用于去重建节点）。
 #[derive(PartialEq, Eq, Hash, Clone, Copy)]
-enum 键 {
+enum NodeKey {
     结构体(u32),
     枚举(u32),
 }
@@ -69,33 +69,35 @@ enum 键 {
 /// 枚举一律查注册表的 `装箱` 标志判定 RC —— 因为自引用枚举的载荷类型在
 /// `解析枚举变体` 阶段可能记成 `枚举(i)`（彼时 i 的装箱标志尚未回填），
 /// 不能只信类型 tag 的 枚举/装箱枚举 之分。
-fn 出边目标(t: Qi类型, 符号: &符号表) -> Option<键> {
+fn out_edge_target(t: QiType, 符号: &SymbolTable) -> Option<NodeKey> {
     match t {
-        Qi类型::结构体(i) => Some(键::结构体(i)),
-        Qi类型::枚举(i) | Qi类型::装箱枚举(i) => {
+        QiType::结构体(i) => Some(NodeKey::结构体(i)),
+        QiType::枚举(i) | QiType::装箱枚举(i) => {
             if 符号.枚举.get(i as usize).map(|e| e.装箱).unwrap_or(false) {
-                Some(键::枚举(i))
+                Some(NodeKey::枚举(i))
             } else {
                 None // 无载荷枚举 = 纯 i64 tag，非 RC
             }
         }
         // 数组<结构体>：自引用容器（树/图节点的经典环）要报。
         // 数组<指针语义元素>（装箱枚举/字符串/函数值）元素类型已丢索引，不建边。
-        Qi类型::数组(元素类型::结构体(i)) => Some(键::结构体(i)),
+        QiType::数组(ElemType::结构体(i)) => Some(NodeKey::结构体(i)),
         _ => None,
     }
 }
 
 /// 类型名的人类可读渲染：去掉 `结构体N_` 内部前缀、把 `模板$实参` 还原成 `模板<实参>`。
 /// 如 `选项$结构体0_节点` → `选项<节点>`，`对$整数` → `对<整数>`，`账户` → `账户`。
-fn 显示名(名: &str) -> String {
+fn display_type_name(名: &str) -> String {
     match 名.split_once('$') {
-        Some((模板, 实参)) => format!("{}<{}>", 清理段(模板), 显示名(实参)),
-        None => 清理段(名),
+        Some((模板, 实参)) => {
+            format!("{}<{}>", clean_type_segment(模板), display_type_name(实参))
+        }
+        None => clean_type_segment(名),
     }
 }
 
-fn 清理段(段: &str) -> String {
+fn clean_type_segment(段: &str) -> String {
     // 结构体实例名片段形如 `结构体{N}_{原名}`（见 符号表::类型名）；还原为原名。
     if let Some(rest) = 段.strip_prefix("结构体") {
         if let Some(us) = rest.find('_') {
@@ -106,25 +108,26 @@ fn 清理段(段: &str) -> String {
 }
 
 /// 从符号表构建 RC 强引用有向图。
-fn 构建图(符号: &符号表) -> 引用图 {
+fn build_ref_graph(符号: &SymbolTable) -> RefGraph {
     // 1) 建节点：所有结构体 + 所有「装箱」枚举（无载荷枚举非 RC，跳过）。
-    let mut 键到号: HashMap<键, usize> = HashMap::new();
+    let mut 键到号: HashMap<NodeKey, usize> = HashMap::new();
     let mut 名字: Vec<String> = Vec::new();
 
     for (i, s) in 符号.结构体.iter().enumerate() {
-        键到号.insert(键::结构体(i as u32), 名字.len());
-        名字.push(显示名(&s.名字));
+        键到号.insert(NodeKey::结构体(i as u32), 名字.len());
+        名字.push(display_type_name(&s.名字));
     }
     for (j, e) in 符号.枚举.iter().enumerate() {
         if e.装箱 {
-            键到号.insert(键::枚举(j as u32), 名字.len());
-            名字.push(显示名(&e.名字));
+            键到号.insert(NodeKey::枚举(j as u32), 名字.len());
+            名字.push(display_type_name(&e.名字));
         }
     }
 
     let mut 邻接: Vec<Vec<usize>> = vec![Vec::new(); 名字.len()];
-    let 加边 = |邻接: &mut Vec<Vec<usize>>, 源键: 键, 类型: Qi类型| {
-        if let (Some(&u), Some(目标)) = (键到号.get(&源键), 出边目标(类型, 符号)) {
+    let 加边 = |邻接: &mut Vec<Vec<usize>>, 源键: NodeKey, 类型: QiType| {
+        if let (Some(&u), Some(目标)) = (键到号.get(&源键), out_edge_target(类型, 符号))
+        {
             if let Some(&v) = 键到号.get(&目标) {
                 if !邻接[u].contains(&v) {
                     邻接[u].push(v);
@@ -139,7 +142,7 @@ fn 构建图(符号: &符号表) -> 引用图 {
             if s.字段弱.get(fi).copied().unwrap_or(false) {
                 continue;
             }
-            加边(&mut 邻接, 键::结构体(i as u32), ft);
+            加边(&mut 邻接, NodeKey::结构体(i as u32), ft);
         }
     }
     // 3) 装箱枚举载荷边（含 选项/结果/用户泛型枚举的具体实例）
@@ -149,16 +152,16 @@ fn 构建图(符号: &符号表) -> 引用图 {
         }
         for 变体 in &e.变体 {
             for &pt in &变体.载荷 {
-                加边(&mut 邻接, 键::枚举(j as u32), pt);
+                加边(&mut 邻接, NodeKey::枚举(j as u32), pt);
             }
         }
     }
 
-    引用图 { 邻接, 名字 }
+    RefGraph { 邻接, 名字 }
 }
 
 /// Tarjan 求强连通分量。返回每个 SCC 的节点下标列表。
-fn 求scc(图: &引用图) -> Vec<Vec<usize>> {
+fn compute_sccs(图: &RefGraph) -> Vec<Vec<usize>> {
     let n = 图.邻接.len();
     let mut 序号 = vec![usize::MAX; n];
     let mut 低链 = vec![0usize; n];
@@ -214,7 +217,7 @@ fn 求scc(图: &引用图) -> Vec<Vec<usize>> {
 }
 
 /// 一个 SCC 是否真的成环：多节点必成环；单节点仅当带自环才算。
-fn 是环(图: &引用图, 簇: &[usize]) -> bool {
+fn is_cycle_scc(图: &RefGraph, 簇: &[usize]) -> bool {
     if 簇.len() > 1 {
         return true;
     }
@@ -224,7 +227,7 @@ fn 是环(图: &引用图, 簇: &[usize]) -> bool {
 
 /// 在一个成环 SCC 内找一条规范化的简单环路径（从字典序最小的节点名起）。
 /// 返回节点下标序列 `[起, …, 终]`，环即 起→…→终→起。
-fn 环路径(图: &引用图, 簇: &[usize]) -> Vec<usize> {
+fn find_cycle_path(图: &RefGraph, 簇: &[usize]) -> Vec<usize> {
     let 簇集: HashSet<usize> = 簇.iter().copied().collect();
     // 起点：SCC 内类型名字典序最小者（路径规范化，同一环只报一种链）
     let 起 = *簇
@@ -275,7 +278,7 @@ fn 环路径(图: &引用图, 簇: &[usize]) -> Vec<usize> {
 }
 
 /// 把一条环路径渲染成 `账户 → 交易 → 账户` 形式（结尾回到起点，直观呈现闭环）。
-fn 渲染环(图: &引用图, 路径: &[usize]) -> String {
+fn render_cycle_chain(图: &RefGraph, 路径: &[usize]) -> String {
     let mut 链: Vec<&str> = 路径.iter().map(|&i| 图.名字[i].as_str()).collect();
     链.push(图.名字[路径[0]].as_str()); // 回到起点
     链.join(" → ")
@@ -285,15 +288,15 @@ fn 渲染环(图: &引用图, 路径: &[usize]) -> String {
 /// 环链列表（如 `["账户 → 交易 → 账户"]`），既不打 stderr 也不受 QI_LINT 开关影响。
 /// 无环时返回空 Vec。与 `检测循环引用` 共用底层 `构建图/求scc/是环/环路径/渲染环`，
 /// 保证 doctor 报告与编译期警告口径一致。
-pub(in crate::codegen::inkwell_gen) fn 收集循环引用环(符号: &符号表) -> Vec<String> {
-    let 图 = 构建图(符号);
-    let sccs = 求scc(&图);
+pub(in crate::codegen::inkwell_gen) fn collect_ref_cycles(符号: &SymbolTable) -> Vec<String> {
+    let 图 = build_ref_graph(符号);
+    let sccs = compute_sccs(&图);
 
     let mut 环链: Vec<String> = Vec::new();
     for 簇 in &sccs {
-        if 是环(&图, 簇) {
-            let 路径 = 环路径(&图, 簇);
-            环链.push(渲染环(&图, &路径));
+        if is_cycle_scc(&图, 簇) {
+            let 路径 = find_cycle_path(&图, 簇);
+            环链.push(render_cycle_chain(&图, &路径));
         }
     }
     环链.sort();
@@ -303,22 +306,22 @@ pub(in crate::codegen::inkwell_gen) fn 收集循环引用环(符号: &符号表)
 
 /// 主入口：检测循环引用。按 QI_LINT 模式打警告 / 报错 / 静默。
 /// 在 mod.rs 里类型全部登记后、codegen 主体前调用一次。
-pub(in crate::codegen::inkwell_gen) fn 检测循环引用(
-    符号: &符号表
+pub(in crate::codegen::inkwell_gen) fn detect_ref_cycles(
+    符号: &SymbolTable
 ) -> Result<(), String> {
-    let 模式 = match 读模式() {
-        模式::关闭 => return Ok(()),
+    let lint_mode = match read_lint_mode() {
+        LintMode::关闭 => return Ok(()),
         m => m,
     };
 
-    let 图 = 构建图(符号);
-    let sccs = 求scc(&图);
+    let 图 = build_ref_graph(符号);
+    let sccs = compute_sccs(&图);
 
     let mut 环链: Vec<String> = Vec::new();
     for 簇 in &sccs {
-        if 是环(&图, 簇) {
-            let 路径 = 环路径(&图, 簇);
-            环链.push(渲染环(&图, &路径));
+        if is_cycle_scc(&图, 簇) {
+            let 路径 = find_cycle_path(&图, 簇);
+            环链.push(render_cycle_chain(&图, &路径));
         }
     }
     if 环链.is_empty() {
@@ -329,8 +332,8 @@ pub(in crate::codegen::inkwell_gen) fn 检测循环引用(
     环链.sort();
     环链.dedup();
 
-    let 前缀 = match 模式 {
-        模式::严格 => "[环检测] 错误",
+    let 前缀 = match lint_mode {
+        LintMode::严格 => "[环检测] 错误",
         _ => "[环检测] 警告",
     };
     let mut 报告 = String::new();
@@ -344,8 +347,8 @@ pub(in crate::codegen::inkwell_gen) fn 检测循环引用(
         "  提示: Qi 使用纯引用计数（ARC）回收，无环收集器，引用环上的对象计数永不归零会永久泄漏。\n         考虑把环上回指字段改为弱引用（例如 `弱 父节点: 类型名`），或用整数 id 间接引用打破环。",
     );
 
-    match 模式 {
-        模式::严格 => Err(报告),
+    match lint_mode {
+        LintMode::严格 => Err(报告),
         _ => {
             // 经构建缓存的录制器打出：命中缓存时这条警告会原样重放
             crate::build_cache::emit_warning(&报告);

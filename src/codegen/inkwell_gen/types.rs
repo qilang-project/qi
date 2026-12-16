@@ -3,7 +3,7 @@
 //! 这里是「类型化 IR」的地基：编译期确定每个值的 Qi 语义类型（`Qi类型`），
 //! 再由它派生出唯一确定的 LLVM 基础类型。杜绝旧后端「统统当 i64/ptr」的猜测。
 
-use super::后端;
+use super::CodegenBackend;
 use crate::parser::ast::{BasicType, TypeNode};
 use inkwell::types::BasicTypeEnum;
 use inkwell::AddressSpace;
@@ -11,7 +11,7 @@ use inkwell::AddressSpace;
 /// Qi 的语义类型。类型检查器在各表达式/变量上标注它；
 /// 降级时据它选择正确的 LLVM 指令（int vs float、i1 vs i64…）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Qi类型 {
+pub enum QiType {
     整数,   // i64
     浮点数, // double
     布尔,   // i1
@@ -30,22 +30,22 @@ pub enum Qi类型 {
     /// 函数值 / 函数指针。u32 是签名在 函数值签名 注册表中的索引。按指针传递。
     函数值(u32),
     /// 数组（连续堆分配，按指针传递）。参数是元素类型。
-    数组(元素类型),
+    数组(ElemType),
     /// 泛型字典 `字典<K, V>`（RC 对象指针）。u32 是 (键元素类型, 值元素类型) 在驻留表中的编号。
     字典(u32),
     /// 通道<T>（运行时通道句柄指针）。参数是元素类型 —— 收发两端据它做
     /// i64 位模式装/还原（浮点 bitcast、字符串/结构体 ptr↔int、布尔 zext/trunc）。
     /// 非 RC（句柄本体不回收，与旧行为一致）。
-    通道(元素类型),
+    通道(ElemType),
     /// 未来<T>（eager future 指针）。参数是内部值类型。按指针传递。
-    未来(元素类型),
+    未来(ElemType),
     /// 尚未确定 / 不关心的类型（如指针语义的复合值）。默认按 i64 处理。
     未知,
 }
 
 /// 数组元素类型（基础标量 + 结构体；嵌套数组/函数值按 指针 处理）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum 元素类型 {
+pub enum ElemType {
     整数,
     浮点数,
     布尔,
@@ -67,35 +67,35 @@ pub enum 元素类型 {
 
 /// 嵌套数组的内层元素类型驻留表（进程级，只增不减；同一元素类型永远同一编号）。
 /// 编号不进任何符号名，跨模块/并行 codegen 不需要稳定。
-fn nested_element_table() -> &'static std::sync::Mutex<Vec<元素类型>> {
-    static TABLE: std::sync::OnceLock<std::sync::Mutex<Vec<元素类型>>> = std::sync::OnceLock::new();
+fn nested_element_table() -> &'static std::sync::Mutex<Vec<ElemType>> {
+    static TABLE: std::sync::OnceLock<std::sync::Mutex<Vec<ElemType>>> = std::sync::OnceLock::new();
     TABLE.get_or_init(|| std::sync::Mutex::new(Vec::new()))
 }
 
 /// 泛型字典 `(键元素类型, 值元素类型)` 驻留表，保持 `Qi类型`/`元素类型` 为 `Copy`。
-fn dict_type_table() -> &'static std::sync::Mutex<Vec<(元素类型, 元素类型)>> {
-    static TABLE: std::sync::OnceLock<std::sync::Mutex<Vec<(元素类型, 元素类型)>>> =
+fn dict_type_table() -> &'static std::sync::Mutex<Vec<(ElemType, ElemType)>> {
+    static TABLE: std::sync::OnceLock<std::sync::Mutex<Vec<(ElemType, ElemType)>>> =
         std::sync::OnceLock::new();
     TABLE.get_or_init(|| std::sync::Mutex::new(Vec::new()))
 }
 
-impl 元素类型 {
+impl ElemType {
     /// 元素的标量 Qi 类型（用于 数组访问 返回类型）。
-    pub fn 标量(self) -> Qi类型 {
+    pub fn scalar(self) -> QiType {
         match self {
-            元素类型::整数 => Qi类型::整数,
-            元素类型::浮点数 => Qi类型::浮点数,
-            元素类型::布尔 => Qi类型::布尔,
-            元素类型::指针 => Qi类型::字符串,
-            元素类型::结构体(i) => Qi类型::结构体(i),
-            元素类型::Nested(inner) => Qi类型::数组(元素类型::inner_of(inner)),
-            元素类型::Dict(id) => Qi类型::字典(id),
-            元素类型::函数值(id) => Qi类型::函数值(id),
+            ElemType::整数 => QiType::整数,
+            ElemType::浮点数 => QiType::浮点数,
+            ElemType::布尔 => QiType::布尔,
+            ElemType::指针 => QiType::字符串,
+            ElemType::结构体(i) => QiType::结构体(i),
+            ElemType::Nested(inner) => QiType::数组(ElemType::inner_of(inner)),
+            ElemType::Dict(id) => QiType::字典(id),
+            ElemType::函数值(id) => QiType::函数值(id),
         }
     }
 
     /// 内层数组的元素类型 → 嵌套数组元素（驻留编号）。
-    pub fn nested(inner: 元素类型) -> 元素类型 {
+    pub fn nested(inner: ElemType) -> ElemType {
         let mut table = nested_element_table()
             .lock()
             .unwrap_or_else(|e| e.into_inner());
@@ -106,91 +106,91 @@ impl 元素类型 {
                 table.len() - 1
             }
         };
-        元素类型::Nested(id as u32)
+        ElemType::Nested(id as u32)
     }
 
     /// 驻留编号 → 内层元素类型（查不到按 整数，只可能是编号伪造）。
-    pub fn inner_of(id: u32) -> 元素类型 {
+    pub fn inner_of(id: u32) -> ElemType {
         let table = nested_element_table()
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        table.get(id as usize).copied().unwrap_or(元素类型::整数)
+        table.get(id as usize).copied().unwrap_or(ElemType::整数)
     }
 
     /// 由标量 Qi 类型推元素类型。
-    pub fn 从标量(t: Qi类型) -> 元素类型 {
+    pub fn from_scalar(t: QiType) -> ElemType {
         match t {
-            Qi类型::浮点数 => 元素类型::浮点数,
-            Qi类型::布尔 => 元素类型::布尔,
-            Qi类型::结构体(i) => 元素类型::结构体(i),
-            Qi类型::字符串 => 元素类型::指针,
-            Qi类型::函数值(id) => 元素类型::函数值(id),
-            Qi类型::数组(inner) => 元素类型::nested(inner),
-            Qi类型::字典(id) => 元素类型::Dict(id),
-            _ => 元素类型::整数,
+            QiType::浮点数 => ElemType::浮点数,
+            QiType::布尔 => ElemType::布尔,
+            QiType::结构体(i) => ElemType::结构体(i),
+            QiType::字符串 => ElemType::指针,
+            QiType::函数值(id) => ElemType::函数值(id),
+            QiType::数组(inner) => ElemType::nested(inner),
+            QiType::字典(id) => ElemType::Dict(id),
+            _ => ElemType::整数,
         }
     }
 }
 
-impl Qi类型 {
+impl QiType {
     /// 从类型注解节点推断 Qi 类型（不解析自定义类型 —— 那要注册表）。
     /// 自定义/结构体类型返回 未知，由 符号表::解析类型 补全为 结构体(idx)。
-    pub fn 从注解(t: &TypeNode) -> Qi类型 {
+    pub fn from_annotation(t: &TypeNode) -> QiType {
         match t {
             TypeNode::基础类型(BasicType::整数)
             | TypeNode::基础类型(BasicType::长整数)
             | TypeNode::基础类型(BasicType::短整数)
-            | TypeNode::基础类型(BasicType::字节) => Qi类型::整数,
-            TypeNode::基础类型(BasicType::浮点数) => Qi类型::浮点数,
-            TypeNode::基础类型(BasicType::布尔) => Qi类型::布尔,
-            TypeNode::基础类型(BasicType::字符串) => Qi类型::字符串,
-            TypeNode::基础类型(BasicType::空) => Qi类型::空,
+            | TypeNode::基础类型(BasicType::字节) => QiType::整数,
+            TypeNode::基础类型(BasicType::浮点数) => QiType::浮点数,
+            TypeNode::基础类型(BasicType::布尔) => QiType::布尔,
+            TypeNode::基础类型(BasicType::字符串) => QiType::字符串,
+            TypeNode::基础类型(BasicType::空) => QiType::空,
             // 不透明 C 指针：裸 `指针`（BasicType::指针）与 `指针<T>` 都当 void* 句柄。
-            TypeNode::基础类型(BasicType::指针) => Qi类型::指针,
-            TypeNode::指针类型(_) => Qi类型::指针,
-            _ => Qi类型::未知,
+            TypeNode::基础类型(BasicType::指针) => QiType::指针,
+            TypeNode::指针类型(_) => QiType::指针,
+            _ => QiType::未知,
         }
     }
 
     /// 是否浮点，用于选择 f-指令还是 i-指令。
-    pub fn 是浮点(&self) -> bool {
-        matches!(self, Qi类型::浮点数)
+    pub fn is_float(&self) -> bool {
+        matches!(self, QiType::浮点数)
     }
 
     /// 是否结构体（指针语义）。
-    pub fn 结构体索引(&self) -> Option<u32> {
+    pub fn struct_index(&self) -> Option<u32> {
         match self {
-            Qi类型::结构体(i) => Some(*i),
+            QiType::结构体(i) => Some(*i),
             _ => None,
         }
     }
 
     /// 是否枚举（无载荷或装箱），返回其枚举注册表索引。
-    pub fn 枚举索引(&self) -> Option<u32> {
+    pub fn enum_index(&self) -> Option<u32> {
         match self {
-            Qi类型::枚举(i) | Qi类型::装箱枚举(i) => Some(*i),
+            QiType::枚举(i) | QiType::装箱枚举(i) => Some(*i),
             _ => None,
         }
     }
 
     /// 是否函数值，返回其签名索引。
-    pub fn 函数值索引(&self) -> Option<u32> {
+    pub fn fn_value_index(&self) -> Option<u32> {
         match self {
-            Qi类型::函数值(i) => Some(*i),
+            QiType::函数值(i) => Some(*i),
             _ => None,
         }
     }
 
     /// 是否数组，返回其元素类型。
-    pub fn 数组元素(&self) -> Option<元素类型> {
+    pub fn array_elem(&self) -> Option<ElemType> {
         match self {
-            Qi类型::数组(e) => Some(*e),
+            QiType::数组(e) => Some(*e),
             _ => None,
         }
     }
 
     /// 驻留并构造 `Qi类型::字典(id)`。
-    pub fn 字典类型(key: 元素类型, val: 元素类型) -> Qi类型 {
+    pub fn dict_type(key: ElemType, val: ElemType) -> QiType {
         let mut table = dict_type_table().lock().unwrap_or_else(|e| e.into_inner());
         let id = match table.iter().position(|existing| *existing == (key, val)) {
             Some(i) => i,
@@ -199,13 +199,13 @@ impl Qi类型 {
                 table.len() - 1
             }
         };
-        Qi类型::字典(id as u32)
+        QiType::字典(id as u32)
     }
 
     /// 是否泛型字典，返回其 `(键元素类型, 值元素类型)`。
-    pub fn 字典键值(&self) -> Option<(元素类型, 元素类型)> {
+    pub fn dict_key_val(&self) -> Option<(ElemType, ElemType)> {
         match self {
-            Qi类型::字典(id) => {
+            QiType::字典(id) => {
                 let table = dict_type_table().lock().unwrap_or_else(|e| e.into_inner());
                 table.get(*id as usize).copied()
             }
@@ -214,42 +214,42 @@ impl Qi类型 {
     }
 
     /// 是否未来，返回其内部值类型。
-    pub fn 未来内部(&self) -> Option<元素类型> {
+    pub fn future_inner(&self) -> Option<ElemType> {
         match self {
-            Qi类型::未来(e) => Some(*e),
+            QiType::未来(e) => Some(*e),
             _ => None,
         }
     }
 
     /// 是否通道，返回其元素类型。
-    pub fn 通道元素(&self) -> Option<元素类型> {
+    pub fn channel_elem(&self) -> Option<ElemType> {
         match self {
-            Qi类型::通道(e) => Some(*e),
+            QiType::通道(e) => Some(*e),
             _ => None,
         }
     }
 }
 
-impl<'ctx> 后端<'ctx> {
+impl<'ctx> CodegenBackend<'ctx> {
     /// Qi 类型 → LLVM 基础类型。`空` 无基础类型，返回 None。
     /// 结构体按指针传递（不透明 ptr）。
-    pub(super) fn llvm基础类型(&self, t: Qi类型) -> Option<BasicTypeEnum<'ctx>> {
+    pub(super) fn llvm_basic_type(&self, t: QiType) -> Option<BasicTypeEnum<'ctx>> {
         Some(match t {
             // 无载荷枚举 = i64 tag
-            Qi类型::整数 | Qi类型::未知 | Qi类型::枚举(_) => self.ctx.i64_type().into(),
-            Qi类型::浮点数 => self.ctx.f64_type().into(),
-            Qi类型::布尔 => self.ctx.bool_type().into(),
+            QiType::整数 | QiType::未知 | QiType::枚举(_) => self.ctx.i64_type().into(),
+            QiType::浮点数 => self.ctx.f64_type().into(),
+            QiType::布尔 => self.ctx.bool_type().into(),
             // 装箱枚举 = 堆指针；通道 = 运行时句柄指针
-            Qi类型::字符串
-            | Qi类型::指针
-            | Qi类型::结构体(_)
-            | Qi类型::装箱枚举(_)
-            | Qi类型::函数值(_)
-            | Qi类型::数组(_)
-            | Qi类型::字典(_)
-            | Qi类型::通道(_)
-            | Qi类型::未来(_) => self.ctx.ptr_type(AddressSpace::default()).into(),
-            Qi类型::空 => return None,
+            QiType::字符串
+            | QiType::指针
+            | QiType::结构体(_)
+            | QiType::装箱枚举(_)
+            | QiType::函数值(_)
+            | QiType::数组(_)
+            | QiType::字典(_)
+            | QiType::通道(_)
+            | QiType::未来(_) => self.ctx.ptr_type(AddressSpace::default()).into(),
+            QiType::空 => return None,
         })
     }
 }

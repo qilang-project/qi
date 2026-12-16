@@ -5,20 +5,20 @@
 //! LLVM 侧用具名 struct 类型 + typed GEP 定位字段，读写用 load/store，
 //! 类型完全由类型检查器提供 —— 不再有旧后端的字节偏移 + i64 猜测。
 
-use super::type_check::结构体信息;
-use super::types::Qi类型;
-use super::后端;
+use super::type_check::StructInfo;
+use super::types::QiType;
+use super::CodegenBackend;
 use crate::parser::ast::{AstNode, Program, StructLiteralExpression};
 use inkwell::types::BasicTypeEnum;
 use inkwell::values::{BasicValueEnum, PointerValue};
 use inkwell::AddressSpace;
 
-impl<'ctx> 后端<'ctx> {
+impl<'ctx> CodegenBackend<'ctx> {
     /// 登记所有结构体：填符号表布局 + 建 LLVM 具名 struct 类型。
     /// 第一趟：只登记结构体名字（占索引），字段类型暂空。
     /// 必须先跑完所有模块的名字登记，字段里跨模块/前向引用的结构体才能解析成 结构体(idx)。
     /// 按 (当前包, 名字) 登记 —— 跨包同名结构体各占独立索引（调用前须 设当前包）。
-    pub(super) fn 登记结构体名字(&mut self, program: &Program) -> Result<(), String> {
+    pub(super) fn register_struct_names(&mut self, program: &Program) -> Result<(), String> {
         for stmt in &program.statements {
             if let AstNode::结构体声明(sd) = stmt {
                 // 泛型结构体（带 <T>）：模板入注册表（字段 TypeNode 原样存），
@@ -47,9 +47,9 @@ impl<'ctx> 后端<'ctx> {
                             tp.replace(':', ": ")
                         ));
                     }
-                    self.符号.泛型结构体模板.insert(
+                    self.符号.generic_struct_templates.insert(
                         sd.name.clone(),
-                        super::type_check::泛型结构体模板 {
+                        super::type_check::GenericStructTemplate {
                             类型参数: sd.type_params.clone(),
                             字段: sd
                                 .fields
@@ -62,13 +62,13 @@ impl<'ctx> 后端<'ctx> {
                 }
                 let 字段名: Vec<String> = sd.fields.iter().map(|f| f.name.clone()).collect();
                 // 字段类型先占位（整数），第二趟再解析
-                let 占位: Vec<Qi类型> = sd.fields.iter().map(|_| Qi类型::整数).collect();
+                let 占位: Vec<QiType> = sd.fields.iter().map(|_| QiType::整数).collect();
                 // 字段默认值：v1 只允许常量字面量（整数/浮点/字符串/布尔），其余表达式明确报错。
                 let mut 字段默认: Vec<Option<AstNode>> = Vec::with_capacity(sd.fields.len());
                 for f in &sd.fields {
                     match &f.default {
                         None => 字段默认.push(None),
-                        Some(表达式) if 是常量字面量默认(表达式) => {
+                        Some(表达式) if is_const_literal_default(表达式) => {
                             字段默认.push(Some((**表达式).clone()))
                         }
                         Some(_) => {
@@ -93,7 +93,7 @@ impl<'ctx> 后端<'ctx> {
                 }
                 let 字段弱: Vec<bool> = sd.fields.iter().map(|f| f.is_weak).collect();
                 // 登记结构体 按 (包, 名字) 幂等
-                self.符号.登记结构体(结构体信息 {
+                self.符号.register_struct(StructInfo {
                     名字: sd.name.clone(),
                     包: self.当前包.clone(),
                     字段名,
@@ -111,7 +111,7 @@ impl<'ctx> 后端<'ctx> {
     /// 第二趟：所有名字登记后，解析字段真实类型（跨模块结构体已可解析）。
     /// 只写**本包**登记的那条（绝不覆写别包同名结构体的布局）；同包重复定义且
     /// 字段不一致 → 编译报错（否则 字段名/字段类型 错位 → 字段读错内存）。
-    pub(super) fn 解析结构体字段(&mut self, program: &Program) -> Result<(), String> {
+    pub(super) fn resolve_struct_fields(&mut self, program: &Program) -> Result<(), String> {
         for stmt in &program.statements {
             if let AstNode::结构体声明(sd) = stmt {
                 if !sd.type_params.is_empty() {
@@ -119,7 +119,7 @@ impl<'ctx> 后端<'ctx> {
                 }
                 let idx = self
                     .符号
-                    .本包结构体索引(&sd.name)
+                    .cur_pkg_struct_index(&sd.name)
                     .ok_or_else(|| format!("内部错误：结构体 {} 未在第一趟登记", sd.name))?;
                 let 名字们: Vec<String> = sd.fields.iter().map(|f| f.name.clone()).collect();
                 if self.符号.结构体[idx as usize].字段名 != 名字们 {
@@ -129,13 +129,13 @@ impl<'ctx> 后端<'ctx> {
                         self.当前包.as_deref().unwrap_or("(无包)")
                     ));
                 }
-                let 字段类型: Vec<Qi类型> = sd
+                let 字段类型: Vec<QiType> = sd
                     .fields
                     .iter()
-                    .map(|f| self.符号.解析类型(&f.type_annotation))
+                    .map(|f| self.符号.resolve_type(&f.type_annotation))
                     .collect();
                 for (f, &ft) in sd.fields.iter().zip(字段类型.iter()) {
-                    if f.is_weak && matches!(ft, Qi类型::装箱枚举(_)) {
+                    if f.is_weak && matches!(ft, QiType::装箱枚举(_)) {
                         return Err(format!(
                             "结构体 {} 的弱引用字段 `{}` 不能声明为装箱枚举（如 `选项<T>`），请直接声明为目标结构体/容器类型（如 `弱 {}: 目标类型`）",
                             sd.name, f.name, f.name
@@ -149,43 +149,43 @@ impl<'ctx> 后端<'ctx> {
     }
 
     /// 第三趟：据最终字段类型建所有 LLVM struct 类型（顺序与索引一致）。
-    pub(super) fn 建结构体llvm类型(&mut self) -> Result<(), String> {
+    pub(super) fn build_struct_llvm_types(&mut self) -> Result<(), String> {
         self.结构体llvm.clear();
-        self.确保结构体llvm齐全();
+        self.ensure_struct_llvm_types();
         Ok(())
     }
 
     /// 补建 结构体llvm 缺口（泛型结构体实例在函数体生成期间迟到登记，
     /// LLVM 类型在首次使用时惰性补齐）。幂等。
-    pub(super) fn 确保结构体llvm齐全(&mut self) {
+    pub(super) fn ensure_struct_llvm_types(&mut self) {
         for i in self.结构体llvm.len()..self.符号.结构体.len() {
             let 字段类型 = self.符号.结构体[i].字段类型.clone();
             let 名字 = self.符号.结构体[i].名字.clone();
             let llvm字段: Vec<BasicTypeEnum> = 字段类型
                 .iter()
                 .map(|t| {
-                    self.llvm基础类型(*t)
+                    self.llvm_basic_type(*t)
                         .unwrap_or_else(|| self.ctx.i64_type().into())
                 })
                 .collect();
             // LLVM 类型名带包名 —— 跨包同名结构体不靠 LLVM 自动改名（.0 后缀）区分
-            let 类型名 = match &self.符号.结构体[i].包 {
+            let type_name = match &self.符号.结构体[i].包 {
                 Some(p) => format!("struct.{}.{}", p, 名字),
                 None => format!("struct.{}", 名字),
             };
-            let st = self.ctx.opaque_struct_type(&类型名);
+            let st = self.ctx.opaque_struct_type(&type_name);
             st.set_body(&llvm字段, false);
             self.结构体llvm.push(st);
         }
     }
 
     /// 按索引取结构体 LLVM 类型（缺则惰性补建 —— 泛型实例迟到登记的关键）。
-    pub(super) fn 取结构体llvm(
+    pub(super) fn get_struct_llvm(
         &mut self,
         idx: u32,
     ) -> Result<inkwell::types::StructType<'ctx>, String> {
         if idx as usize >= self.结构体llvm.len() {
-            self.确保结构体llvm齐全();
+            self.ensure_struct_llvm_types();
         }
         self.结构体llvm
             .get(idx as usize)
@@ -195,47 +195,52 @@ impl<'ctx> 后端<'ctx> {
 
     /// 结构体字面量 → 堆分配指针 + 逐字段 store。
     /// 泛型字面量（对<整数> { … }）先按 (模板, 实参) 单态实例化取具体索引。
-    pub(super) fn 生成结构体字面量(
+    pub(super) fn emit_struct_literal(
         &mut self,
         lit: &StructLiteralExpression,
-    ) -> Result<(BasicValueEnum<'ctx>, Qi类型), String> {
+    ) -> Result<(BasicValueEnum<'ctx>, QiType), String> {
         let idx = if !lit.type_arguments.is_empty() {
-            let 实参: Vec<Qi类型> = lit
+            let 实参: Vec<QiType> = lit
                 .type_arguments
                 .iter()
-                .map(|t| self.符号.解析类型(t))
+                .map(|t| self.符号.resolve_type(t))
                 .collect();
-            if 实参.contains(&Qi类型::未知) {
+            if 实参.contains(&QiType::未知) {
                 return Err(format!(
                     "泛型结构体字面量 {} 的类型实参无法解析（未定义的类型？）",
                     lit.struct_name
                 ));
             }
-            self.符号.实例化参数结构体(&lit.struct_name, &实参)?
-        } else if let Some(idx) = self.符号.结构体索引(&lit.struct_name) {
+            self.符号
+                .instantiate_param_struct(&lit.struct_name, &实参)?
+        } else if let Some(idx) = self.符号.struct_index(&lit.struct_name) {
             idx
-        } else if self.符号.泛型结构体模板.contains_key(&lit.struct_name) {
+        } else if self
+            .符号
+            .generic_struct_templates
+            .contains_key(&lit.struct_name)
+        {
             return Err(format!(
                 "{} 是泛型结构体，字面量需要带类型实参，例如 新建 {}<整数> {{ … }}",
                 lit.struct_name, lit.struct_name
             ));
         } else {
-            return Err(self.符号.结构体解析错误(&lit.struct_name));
+            return Err(self.符号.struct_resolve_error(&lit.struct_name));
         };
-        let st = self.取结构体llvm(idx)?;
+        let st = self.get_struct_llvm(idx)?;
 
         // 堆分配：size = LLVM 结构体大小（用 target-independent 常量占位不可靠，
         // 直接用 store 之前的 GEP 定位；分配大小取字段数*8 的保守上界，够放所有字段，
         // 与旧后端一致，指针可 GC 追踪）。这里用精确布局大小更稳：字段数*8。
         let 字段数 = self
             .符号
-            .结构体信息(idx)
+            .struct_info(idx)
             .map(|s| s.字段名.len())
             .unwrap_or(0);
         let size = self.ctx.i64_type().const_int((字段数 as u64) * 8, false);
         // QI_ARC=1：走 RC 对象分配器（ptr-24 header + refcount=1 + 零初始化，
         // 且绕开 memory_manager 的全局 RwLock）；关闭时保持 qi_runtime_alloc 不变。
-        let alloc名 = if self.弧开() {
+        let alloc名 = if self.arc_enabled() {
             "qi_obj_alloc"
         } else {
             "qi_runtime_alloc"
@@ -256,18 +261,18 @@ impl<'ctx> 后端<'ctx> {
 
         // ARC：先把「字面量没覆盖到的字符串字段」置 null（qi_runtime_alloc 不清零，
         // 否则后续字段赋值的旧值 release 会读到垃圾指针）。
-        if self.弧开() {
+        if self.arc_enabled() {
             let 信息 = self
                 .符号
-                .结构体信息(idx)
+                .struct_info(idx)
                 .map(|s| (s.字段名.clone(), s.字段类型.clone()));
             if let Some((字段名, 字段类型)) = 信息 {
                 let ptrt = self.ctx.ptr_type(AddressSpace::default());
                 // zip 迭代：字段名/字段类型 结构上不可能越界（长度不一致只会少迭代，
                 // 且第二趟已强制两者一致）
                 for (fi, (名, ft)) in 字段名.iter().zip(字段类型.iter()).enumerate() {
-                    if *ft == Qi类型::字符串 && !lit.fields.iter().any(|fv| &fv.name == 名) {
-                        let fptr = self.字段指针(base, st, fi as u32, 名)?;
+                    if *ft == QiType::字符串 && !lit.fields.iter().any(|fv| &fv.name == 名) {
+                        let fptr = self.field_ptr(base, st, fi as u32, 名)?;
                         self.builder
                             .build_store(fptr, ptrt.const_null())
                             .map_err(|e| e.to_string())?;
@@ -280,25 +285,25 @@ impl<'ctx> 后端<'ctx> {
         for fv in &lit.fields {
             let (fidx, ftype, is_weak) = self
                 .符号
-                .结构体信息(idx)
+                .struct_info(idx)
                 .and_then(|s| {
-                    let (fi, ft) = s.查字段(&fv.name)?;
+                    let (fi, ft) = s.lookup_field(&fv.name)?;
                     let weak = s.字段弱.get(fi as usize).copied().unwrap_or(false);
                     Some((fi, ft, weak))
                 })
                 .ok_or_else(|| format!("结构体 {} 无字段 {}", lit.struct_name, fv.name))?;
             let (mut v, vt) = self
-                .生成表达式(&fv.value)?
+                .emit_expr(&fv.value)?
                 .ok_or_else(|| format!("字段 {} 初值无值", fv.name))?;
-            if ftype.是浮点() && !vt.是浮点() {
-                v = self.整数转浮点值(v)?;
+            if ftype.is_float() && !vt.is_float() {
+                v = self.int_to_float_val(v)?;
             }
             // ARC：RC 值（字符串/结构体/数组）存进强字段 —— BORROWED retain /
             // OWNED 转移（字段持有一份）。弱字段不增引用计数，打破循环引用。
-            if !is_weak && self.弧开() && v.is_pointer_value() {
-                self.弧存入槽2(v, &fv.value, ftype);
+            if !is_weak && self.arc_enabled() && v.is_pointer_value() {
+                self.arc_store_rc_slot(v, &fv.value, ftype);
             }
-            let fptr = self.字段指针(base, st, fidx, &fv.name)?;
+            let fptr = self.field_ptr(base, st, fidx, &fv.name)?;
             self.builder
                 .build_store(fptr, v)
                 .map_err(|e| e.to_string())?;
@@ -312,19 +317,19 @@ impl<'ctx> 后端<'ctx> {
         if let Some(base_node) = &lit.spread_base {
             // 基值求值 + 类型校验：..基 必须与本结构体同类型。
             let (base_val, base_type) = self
-                .生成表达式(base_node)?
+                .emit_expr(base_node)?
                 .ok_or_else(|| "展开语法 .. 的基值无值".to_string())?;
-            if base_type != Qi类型::结构体(idx) {
+            if base_type != QiType::结构体(idx) {
                 return Err(format!(
                     "展开语法 ..基 的类型必须与 {} 一致，实际是 {}",
                     lit.struct_name,
-                    self.符号.类型名(base_type)
+                    self.符号.type_name(base_type)
                 ));
             }
             let base_ptr = base_val.into_pointer_value();
             let (字段名, 字段类型, 字段弱) = self
                 .符号
-                .结构体信息(idx)
+                .struct_info(idx)
                 .map(|s| (s.字段名.clone(), s.字段类型.clone(), s.字段弱.clone()))
                 .ok_or_else(|| format!("结构体 {} 信息缺失", lit.struct_name))?;
             for (fi, (名, ft)) in 字段名.iter().zip(字段类型.iter()).enumerate() {
@@ -333,9 +338,9 @@ impl<'ctx> 后端<'ctx> {
                 }
                 let is_weak = 字段弱.get(fi).copied().unwrap_or(false);
                 // load base.名 → （强 RC 则 retain）→ store 到新对象同名槽
-                let src = self.字段指针(base_ptr, st, fi as u32, 名)?;
+                let src = self.field_ptr(base_ptr, st, fi as u32, 名)?;
                 let llvmt = self
-                    .llvm基础类型(*ft)
+                    .llvm_basic_type(*ft)
                     .ok_or_else(|| format!("字段 {} 类型无效", 名))?;
                 let v = self
                     .builder
@@ -343,25 +348,25 @@ impl<'ctx> 后端<'ctx> {
                     .map_err(|e| e.to_string())?;
                 // ARC 关键：从基值 load 出的强 RC 字段是 BORROWED，新对象多持一份引用
                 // → 必须 retain；弱字段不增引用计数。
-                if !is_weak && self.弧开() {
-                    self.弧retain任意(v, *ft);
+                if !is_weak && self.arc_enabled() {
+                    self.arc_retain_any(v, *ft);
                 }
-                let dst = self.字段指针(base, st, fi as u32, 名)?;
+                let dst = self.field_ptr(base, st, fi as u32, 名)?;
                 self.builder
                     .build_store(dst, v)
                     .map_err(|e| e.to_string())?;
             }
             // 基值若 OWNED（如内联 新建）拷完即释放：已 retain 的拷贝字段净额 +1 存活，
             // 被覆写/未拷贝字段随基值释放回收，收支平衡。BORROWED（变量）则 no-op。
-            if self.弧开() {
-                self.弧消费后释放2(base_val, base_type, base_node);
+            if self.arc_enabled() {
+                self.arc_release_if_owned(base_val, base_type, base_node);
             }
         } else {
             // 无 spread：用字段默认值填「未显式提供且声明了默认值」的字段；
             // 未提供且无默认 → 保持零/空初值（沿用既有语义，不报错）。
             let (字段名, 字段类型, 字段默认) = self
                 .符号
-                .结构体信息(idx)
+                .struct_info(idx)
                 .map(|s| (s.字段名.clone(), s.字段类型.clone(), s.字段默认.clone()))
                 .ok_or_else(|| format!("结构体 {} 信息缺失", lit.struct_name))?;
             for (fi, 名) in 字段名.iter().enumerate() {
@@ -374,42 +379,42 @@ impl<'ctx> 后端<'ctx> {
                 };
                 let ft = 字段类型[fi];
                 let (mut v, vt) = self
-                    .生成表达式(&def_node)?
+                    .emit_expr(&def_node)?
                     .ok_or_else(|| format!("字段 {} 默认值无值", 名))?;
-                if ft.是浮点() && !vt.是浮点() {
-                    v = self.整数转浮点值(v)?;
+                if ft.is_float() && !vt.is_float() {
+                    v = self.int_to_float_val(v)?;
                 }
                 // 默认值是常量字面量：字符串字面量 immortal，retain/release no-op，
                 // 与显式字符串字面量字段走同一 弧存入槽2 判定，语义一致。
-                if self.弧开() && v.is_pointer_value() {
-                    self.弧存入槽2(v, &def_node, ft);
+                if self.arc_enabled() && v.is_pointer_value() {
+                    self.arc_store_rc_slot(v, &def_node, ft);
                 }
-                let dst = self.字段指针(base, st, fi as u32, 名)?;
+                let dst = self.field_ptr(base, st, fi as u32, 名)?;
                 self.builder
                     .build_store(dst, v)
                     .map_err(|e| e.to_string())?;
             }
         }
 
-        Ok((base.into(), Qi类型::结构体(idx)))
+        Ok((base.into(), QiType::结构体(idx)))
     }
 
     /// 字段访问 x.字段 → GEP + load，返回 (值, 字段类型)。
-    pub(super) fn 生成字段访问(
+    pub(super) fn emit_field_access(
         &mut self,
         object: &AstNode,
         field: &str,
-    ) -> Result<(BasicValueEnum<'ctx>, Qi类型), String> {
-        let (base, idx) = self.求结构体指针(object)?;
-        let st = self.取结构体llvm(idx)?;
+    ) -> Result<(BasicValueEnum<'ctx>, QiType), String> {
+        let (base, idx) = self.eval_struct_ptr(object)?;
+        let st = self.get_struct_llvm(idx)?;
         let (fidx, ftype) = self
             .符号
-            .结构体信息(idx)
-            .and_then(|s| s.查字段(field))
+            .struct_info(idx)
+            .and_then(|s| s.lookup_field(field))
             .ok_or_else(|| format!("结构体无字段 {}", field))?;
-        let fptr = self.字段指针(base, st, fidx, field)?;
+        let fptr = self.field_ptr(base, st, fidx, field)?;
         let llvmt = self
-            .llvm基础类型(ftype)
+            .llvm_basic_type(ftype)
             .ok_or_else(|| format!("字段 {} 类型无效", field))?;
         let v = self
             .builder
@@ -421,42 +426,42 @@ impl<'ctx> 后端<'ctx> {
         // 逐字段级联回收 → 手里这个刚 load 的字段指针立刻悬垂。
         // retain 后该字段访问的结果变成 OWNED，判定侧 表达式拥有字符串 /
         // 表达式拥有对象 的 字段访问表达式 分支引用的是同一个 字段基是临时。
-        if self.弧开() && self.字段基是临时(object) {
-            self.弧retain任意(v, ftype);
-            self.弧release任意(base.into(), Qi类型::结构体(idx));
+        if self.arc_enabled() && self.field_base_is_temp(object) {
+            self.arc_retain_any(v, ftype);
+            self.arc_release_any(base.into(), QiType::结构体(idx));
         }
         Ok((v, ftype))
     }
 
     /// 字段赋值 x.字段 = 值 → GEP + store。
-    pub(super) fn 生成字段赋值(
+    pub(super) fn emit_field_assign(
         &mut self,
         object: &AstNode,
         field: &str,
         value: &AstNode,
-    ) -> Result<(BasicValueEnum<'ctx>, Qi类型), String> {
-        let (base, idx) = self.求结构体指针(object)?;
-        let st = self.取结构体llvm(idx)?;
+    ) -> Result<(BasicValueEnum<'ctx>, QiType), String> {
+        let (base, idx) = self.eval_struct_ptr(object)?;
+        let st = self.get_struct_llvm(idx)?;
         let (fidx, ftype, is_weak) = self
             .符号
-            .结构体信息(idx)
+            .struct_info(idx)
             .and_then(|s| {
-                let (fi, ft) = s.查字段(field)?;
+                let (fi, ft) = s.lookup_field(field)?;
                 let weak = s.字段弱.get(fi as usize).copied().unwrap_or(false);
                 Some((fi, ft, weak))
             })
             .ok_or_else(|| format!("结构体无字段 {}", field))?;
         let (mut v, vt) = self
-            .生成表达式(value)?
+            .emit_expr(value)?
             .ok_or_else(|| "字段赋值右值无值".to_string())?;
-        if ftype.是浮点() && !vt.是浮点() {
-            v = self.整数转浮点值(v)?;
+        if ftype.is_float() && !vt.is_float() {
+            v = self.int_to_float_val(v)?;
         }
-        let fptr = self.字段指针(base, st, fidx, field)?;
+        let fptr = self.field_ptr(base, st, fidx, field)?;
         // ARC：强 RC 字段覆写 —— 先 retain 新值，再释放旧值。弱字段不增不减引用计数。
-        if !is_weak && self.弧开() && v.is_pointer_value() {
-            self.弧存入槽2(v, value, ftype);
-            self.弧释放槽旧值2(fptr, ftype)?;
+        if !is_weak && self.arc_enabled() && v.is_pointer_value() {
+            self.arc_store_rc_slot(v, value, ftype);
+            self.arc_release_old_rc_slot(fptr, ftype)?;
         }
         self.builder
             .build_store(fptr, v)
@@ -465,21 +470,21 @@ impl<'ctx> 后端<'ctx> {
     }
 
     /// 求某表达式的结构体指针 + 结构体索引。表达式类型必须是结构体。
-    pub(super) fn 求结构体指针(
+    pub(super) fn eval_struct_ptr(
         &mut self,
         object: &AstNode,
     ) -> Result<(PointerValue<'ctx>, u32), String> {
         let (v, t) = self
-            .生成表达式(object)?
+            .emit_expr(object)?
             .ok_or_else(|| "结构体表达式无值".to_string())?;
         let idx = t
-            .结构体索引()
+            .struct_index()
             .ok_or_else(|| "该表达式不是结构体，无法访问字段/方法".to_string())?;
         Ok((v.into_pointer_value(), idx))
     }
 
     /// 计算字段的 typed GEP 指针。
-    pub(super) fn 字段指针(
+    pub(super) fn field_ptr(
         &self,
         base: PointerValue<'ctx>,
         st: inkwell::types::StructType<'ctx>,
@@ -492,7 +497,7 @@ impl<'ctx> 后端<'ctx> {
     }
 
     /// 整数值 sitofp → double（结构体字段/字面量隐式提升用）。
-    fn 整数转浮点值(&self, v: BasicValueEnum<'ctx>) -> Result<BasicValueEnum<'ctx>, String> {
+    fn int_to_float_val(&self, v: BasicValueEnum<'ctx>) -> Result<BasicValueEnum<'ctx>, String> {
         Ok(self
             .builder
             .build_signed_int_to_float(v.into_int_value(), self.ctx.f64_type(), "sitofp")
@@ -502,7 +507,7 @@ impl<'ctx> 后端<'ctx> {
 
     /// 便捷：不透明指针类型。
     #[allow(dead_code)]
-    fn ptr类型(&self) -> inkwell::types::PointerType<'ctx> {
+    fn ptr_type(&self) -> inkwell::types::PointerType<'ctx> {
         self.ctx.ptr_type(AddressSpace::default())
     }
 }
@@ -510,7 +515,7 @@ impl<'ctx> 后端<'ctx> {
 /// 字段默认值是否为受支持的常量字面量（整数/浮点/字符串/布尔/字符）。
 /// v1 只放行字面量节点；`-5`（一元表达式）、函数调用、标识符等一律不算 —— 交由
 /// 登记结构体名字 报清晰编译错误。
-fn 是常量字面量默认(node: &AstNode) -> bool {
+fn is_const_literal_default(node: &AstNode) -> bool {
     use crate::parser::ast::LiteralValue;
     matches!(
         node,

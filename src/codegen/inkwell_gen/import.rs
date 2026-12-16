@@ -6,15 +6,15 @@
 //!
 //! 导入别名：`导入 标准库.输入输出 作为 IO` 让 `IO` 解析到模块「输入输出」。
 
-use super::types::Qi类型;
-use super::后端;
+use super::types::QiType;
+use super::CodegenBackend;
 use crate::codegen::module_registry::ModuleFunction;
 use crate::parser::ast::{AstNode, Program};
 use inkwell::types::{BasicMetadataTypeEnum, BasicType, BasicTypeEnum};
 use inkwell::values::{BasicMetadataValueEnum, BasicValueEnum};
 use inkwell::AddressSpace;
 
-impl<'ctx> 后端<'ctx> {
+impl<'ctx> CodegenBackend<'ctx> {
     /// 从一个模块的导入语句收集标准库别名（alias/末段名 → 中文模块名）。
     ///
     /// 顺带校验「标准库.X」里的 X 真的存在。以前不校验，后果比想象的隐蔽：
@@ -23,7 +23,7 @@ impl<'ctx> 后端<'ctx> {
     /// 「时间」模块 —— **编译通过、运行正常**。换个别名（`作为 钟`）才会在 codegen
     /// 阶段报「模块没有这个函数」，而错误信息指着一个压根不存在的模块名，
     /// 让人以为是函数少了。在导入这一行就拦住，错在哪一目了然。
-    pub(super) fn 收集导入别名(&mut self, program: &Program) -> Result<(), String> {
+    pub(super) fn collect_import_aliases(&mut self, program: &Program) -> Result<(), String> {
         for imp in &program.imports {
             let is_stdlib = imp.module_path.first().map(|s| s.as_str()) == Some("标准库");
             if !is_stdlib {
@@ -52,7 +52,7 @@ impl<'ctx> 后端<'ctx> {
                 return Err(format!(
                     "标准库里没有模块「{}」{}",
                     module_name,
-                    相近模块提示(&self.注册表, &module_name)
+                    similar_module_hint(&self.注册表, &module_name)
                 ));
             }
             if 有qi实现 {
@@ -80,7 +80,7 @@ impl<'ctx> 后端<'ctx> {
     /// `导入 Web::{应用, 创建应用}` → 本模块里裸名 `应用`/`创建应用` 优先解析到 Web 包。
     /// 项目里跨包同名符号（Web::应用 vs CLI::应用）靠这个消歧；
     /// 同一模块从多个来源导入同名符号 → 记歧义（解析时报编译错误）。
-    pub(super) fn 收集符号导入(&mut self, program: &Program) {
+    pub(super) fn collect_symbol_imports(&mut self, program: &Program) {
         let 使用方 = program.package_name.clone();
         for imp in &program.imports {
             let 首段 = match imp.module_path.first() {
@@ -101,7 +101,8 @@ impl<'ctx> 后端<'ctx> {
             // 逐个试出来 —— 只有真的注册了该符号的候选会命中。
             let 来源 = imp.module_path.join(".");
             for item in items {
-                self.符号.登记符号导入(使用方.clone(), item, &来源);
+                self.符号
+                    .register_symbol_import(使用方.clone(), item, &来源);
             }
         }
     }
@@ -115,7 +116,7 @@ impl<'ctx> 后端<'ctx> {
     /// 判定刻意保守：只要这个名字在**整个编译单元**里作为函数/结构体/枚举/枚举变体
     /// 存在，就放行 —— 包再导出（`公开 导入 X;`）会让符号的实际归属包与导入路径
     /// 不一致，按来源包严格比对必然误报。真正拦的是「整个程序里根本没有这个名字」。
-    pub(super) fn 检查导入存在(&self, program: &Program) -> Result<(), String> {
+    pub(super) fn check_imports_exist(&self, program: &Program) -> Result<(), String> {
         for imp in &program.imports {
             let 首段 = match imp.module_path.first() {
                 Some(s) => s.as_str(),
@@ -130,7 +131,7 @@ impl<'ctx> 后端<'ctx> {
                 _ => continue,
             };
             for item in items {
-                if self.符号.名字存在于任意包(item) {
+                if self.符号.name_exists_in_any_pkg(item) {
                     continue;
                 }
                 return Err(format!(
@@ -153,7 +154,7 @@ impl<'ctx> 后端<'ctx> {
     /// （qi-harness 的 `评估.运行` vs `代理.运行` 就踩过这个坑）。这里编译期直接拦下。
     ///
     /// 必须在 登记函数 之后调用（依赖 符号.函数按包 判定导入项是否为函数）。
-    pub(super) fn 检查导入遮蔽(&self, program: &Program) -> Result<(), String> {
+    pub(super) fn check_import_shadowing(&self, program: &Program) -> Result<(), String> {
         use std::collections::HashSet;
         let mut 本地函数: HashSet<&str> = HashSet::new();
         for stmt in &program.statements {
@@ -205,12 +206,12 @@ impl<'ctx> 后端<'ctx> {
 
     /// 把「接收者(标识符) + 方法名」当作标准库调用尝试解析。
     /// 返回 Ok(None)：不是标准库调用；Ok(Some(...))：已生成调用（可能 void→None）。
-    pub(super) fn 尝试标准库调用(
+    pub(super) fn try_stdlib_call(
         &mut self,
         object: &AstNode,
         method: &str,
         arguments: &[AstNode],
-    ) -> Result<Option<Option<(BasicValueEnum<'ctx>, Qi类型)>>, String> {
+    ) -> Result<Option<Option<(BasicValueEnum<'ctx>, QiType)>>, String> {
         // 接收者必须是裸标识符（模块名或别名），且不是局部变量。
         let ident = match object {
             AstNode::标识符表达式(id) => &id.name,
@@ -300,7 +301,7 @@ impl<'ctx> 后端<'ctx> {
             }
         };
 
-        self.发射标准库调用(&mf, arguments).map(Some)
+        self.emit_stdlib_call(&mf, arguments).map(Some)
     }
 
     /// 无模块限定的标准库调用：`MD5哈希(x)`、`创建等待组()` 等（导入了名字但不带模块前缀）。
@@ -311,11 +312,11 @@ impl<'ctx> 后端<'ctx> {
     /// 迭代序取首命中 —— 同一份源码每次编译分发目标都可能不同。现在：
     /// 歧义 → 直接报编译错误，要求写模块限定（时间.解析(x) 等）；
     /// 唯一 → 正常发射（多数无限定调用，如 MD5哈希）。
-    pub(super) fn 尝试无限定标准库(
+    pub(super) fn try_unqualified_stdlib(
         &mut self,
         name: &str,
         arguments: &[AstNode],
-    ) -> Result<Option<Option<(BasicValueEnum<'ctx>, Qi类型)>>, String> {
+    ) -> Result<Option<Option<(BasicValueEnum<'ctx>, QiType)>>, String> {
         let name = name.trim_start_matches(':');
         // 收集全部候选（模块名排序保证确定性；"X" 与 "标准库.X" 是同一模块的
         // 双注册，按 runtime 符号去重后不构成歧义）
@@ -333,7 +334,7 @@ impl<'ctx> 后端<'ctx> {
         }
         match 候选.len() {
             0 => Ok(None),
-            1 => self.发射标准库调用(&候选[0].1, arguments).map(Some),
+            1 => self.emit_stdlib_call(&候选[0].1, arguments).map(Some),
             _ => {
                 let 模块们: Vec<String> = 候选
                     .iter()
@@ -354,7 +355,7 @@ impl<'ctx> 后端<'ctx> {
     /// 在所有已注册模块里找一个同名函数（用于无限定 stdlib 调用），返回其 clone。
     /// 模块路径**排序后**遍历 —— HashMap 迭代序随机，否则同名函数（如 解析）
     /// 每次编译命中的模块都可能不同（bug ②：同源码随机行为）。
-    pub(super) fn 查任意模块函数(&self, name: &str) -> Option<ModuleFunction> {
+    pub(super) fn lookup_any_module_fn(&self, name: &str) -> Option<ModuleFunction> {
         let mut paths = self.注册表.module_paths();
         paths.sort();
         for path in paths {
@@ -370,28 +371,28 @@ impl<'ctx> 后端<'ctx> {
     /// 按（注册表模块名, 方法名）精确发射一次标准库调用 —— 供内建分发
     /// （如 `长度(字符串)` → 字符串.字符数量）等编译器内部改写用，
     /// 不经过任何按名跨模块查找。
-    pub(super) fn 发射指定模块函数(
+    pub(super) fn emit_module_fn_call(
         &mut self,
         模块: &str,
         方法: &str,
         arguments: &[AstNode],
-    ) -> Result<Option<(BasicValueEnum<'ctx>, Qi类型)>, String> {
+    ) -> Result<Option<(BasicValueEnum<'ctx>, QiType)>, String> {
         let mf = self
             .注册表
             .get_function(模块, 方法)
             .or_else(|| self.注册表.get_function(&format!("标准库.{}", 模块), 方法))
             .cloned()
             .ok_or_else(|| format!("标准库注册表缺 {}.{}", 模块, 方法))?;
-        self.发射标准库调用(&mf, arguments)
+        self.emit_stdlib_call(&mf, arguments)
     }
 
     /// 据 ModuleFunction 签名 declare（一次）+ call。
-    fn 发射标准库调用(
+    fn emit_stdlib_call(
         &mut self,
         mf: &ModuleFunction,
         arguments: &[AstNode],
-    ) -> Result<Option<(BasicValueEnum<'ctx>, Qi类型)>, String> {
-        let 返回 = 注册表类型转qi(&mf.return_type);
+    ) -> Result<Option<(BasicValueEnum<'ctx>, QiType)>, String> {
+        let 返回 = registry_type_to_qi(&mf.return_type);
 
         // 雷 B：实参个数必须与注册签名严格相等。少传 → 被调原生 FFI 读到未初始化
         // 寄存器（常是野指针）→ `CStr::from_ptr(garbage)` → **内容相关的偶发段错误**
@@ -421,19 +422,19 @@ impl<'ctx> 后端<'ctx> {
                 let 参数llvm: Vec<BasicMetadataTypeEnum> = mf
                     .param_types
                     .iter()
-                    .map(|t| self.注册表参数llvm类型(t))
+                    .map(|t| self.registry_param_llvm_type(t))
                     .collect();
                 let fn_type = if mf.return_type == "i32" {
                     // 同形参：Rust 返回 i32 就按 i32 声明，call 后再 sext 成 整数
                     self.ctx.i32_type().fn_type(&参数llvm, false)
-                } else if 注册表返回是裸指针句柄(&mf.return_type) {
+                } else if registry_ret_is_raw_handle(&mf.return_type) {
                     // 未来<..> 等：Rust 返回裸指针、qi 侧当整数句柄用。wasm32 上指针 4 字节，
                     // 按 i64 声明是签名不匹配；按 ptr 声明、call 后 ptrtoint 两边都对。
                     self.ctx
                         .ptr_type(AddressSpace::default())
                         .fn_type(&参数llvm, false)
                 } else {
-                    match self.注册表llvm返回(返回) {
+                    match self.registry_llvm_ret(返回) {
                         Some(rt) => rt.fn_type(&参数llvm, false),
                         None => self.ctx.void_type().fn_type(&参数llvm, false),
                     }
@@ -449,44 +450,44 @@ impl<'ctx> 后端<'ctx> {
         let mut 弧待释放: Vec<BasicValueEnum> = Vec::new();
         // ARC：借用读 FFI（向量.* 等）的 OWNED 对象临时（数组字面量直传实参）
         // 同理调用结束后按类型释放。
-        let mut 弧待释放对象: Vec<(BasicValueEnum, Qi类型)> = Vec::new();
-        let 借用读对象 = super::ownership::借用读对象FFI(&mf.runtime_name);
+        let mut 弧待释放对象: Vec<(BasicValueEnum, QiType)> = Vec::new();
+        let 借用读对象 = super::ownership::is_borrowed_read_obj_ffi(&mf.runtime_name);
         for (i, a) in arguments.iter().enumerate() {
             let (v, vt) = self
-                .生成表达式(a)?
+                .emit_expr(a)?
                 .ok_or_else(|| "标准库实参无值".to_string())?;
-            if self.弧开()
-                && vt == Qi类型::字符串
+            if self.arc_enabled()
+                && vt == QiType::字符串
                 && v.is_pointer_value()
-                && self.表达式拥有字符串(a)
+                && self.expr_owns_str(a)
             {
                 弧待释放.push(v);
             }
-            if self.弧开()
+            if self.arc_enabled()
                 && matches!(
                     vt,
-                    Qi类型::结构体(_) | Qi类型::数组(_) | Qi类型::字典(_) | Qi类型::函数值(_)
+                    QiType::结构体(_) | QiType::数组(_) | QiType::字典(_) | QiType::函数值(_)
                 )
                 && v.is_pointer_value()
             {
                 if 借用读对象 {
                     // 借用读 FFI（内部只拷贝数据，不私藏指针）：BORROWED 原样借出；
                     // OWNED 临时（如 向量.点积([1.0], [2.0]) 的字面量）调用后释放。
-                    if self.表达式拥有RC(a, vt) {
+                    if self.expr_owns_rc(a, vt) {
                         弧待释放对象.push((v, vt));
                     }
-                } else if !self.表达式拥有RC(a, vt) {
+                } else if !self.expr_owns_rc(a, vt) {
                     // ARC：结构体/数组/闭包指针进 runtime FFI（列表::设置指针 / 网络::
                     // 异步服务 / 回调注册等可能**私藏**指针）→ 发送即转移：BORROWED 先
                     // retain（对应引用随藏点泄漏，宁泄漏不悬垂）；OWNED 直接转移，
                     // 不 retain 也不释放。
-                    self.弧retain任意(v, vt);
+                    self.arc_retain_any(v, vt);
                 }
             }
             let 原始 = mf.param_types.get(i).map(|s| s.as_str()).unwrap_or("整数");
             // 指针/ptr/数组 形参：实参统一按 ptr 传（fat obj 指针、句柄、字符串指针、
             // Qi 数组本体指针都可）
-            if 注册表类型是指针形参(原始) {
+            if registry_type_is_ptr_param(原始) {
                 let pv = if v.is_pointer_value() {
                     v.into_pointer_value()
                 } else {
@@ -501,8 +502,8 @@ impl<'ctx> 后端<'ctx> {
                 args.push(pv.into());
                 continue;
             }
-            let 期望 = 注册表参数类型转qi(原始);
-            let cv = self.适配实参(v, vt, 期望, &mf.name, i)?;
+            let 期望 = registry_param_type_to_qi(原始);
+            let cv = self.adapt_call_arg(v, vt, 期望, &mf.name, i)?;
             if 原始 == "i32" {
                 if let BasicMetadataValueEnum::IntValue(iv) = cv {
                     if iv.get_type().get_bit_width() != 32 {
@@ -521,7 +522,7 @@ impl<'ctx> 后端<'ctx> {
         // 热路径内联：ARC 开启时，Qi 字符串在 ptr-24 处有 QI_STR_MAGIC、ptr-8 处有精确
         // 字节长度。`字符串::字节长度(s)` 直接 O(1) 读 header，免跨 FFI 调 strlen + UTF-8 重验；
         // null 返回 0，非 RC 外部 C 串回退调用 `qi_string_byte_length`。
-        if self.弧开()
+        if self.arc_enabled()
             && mf.runtime_name == "qi_string_byte_length"
             && args.len() == 1
             && args[0].is_pointer_value()
@@ -623,10 +624,10 @@ impl<'ctx> 后端<'ctx> {
             let zero = i64t.const_zero();
             phi.add_incoming(&[(&zero, null_bb), (&fast_len, fast_bb), (&slow_len, slow_bb)]);
             for v in 弧待释放 {
-                self.弧release(v);
+                self.arc_release_str(v);
             }
             for (v, t) in 弧待释放对象 {
-                self.弧release任意(v, t);
+                self.arc_release_any(v, t);
             }
             return Ok(Some((phi.as_basic_value(), 返回)));
         }
@@ -636,10 +637,10 @@ impl<'ctx> 后端<'ctx> {
             .build_call(func, &args, "stdcall")
             .map_err(|e| e.to_string())?;
         for v in 弧待释放 {
-            self.弧release(v);
+            self.arc_release_str(v);
         }
         for (v, t) in 弧待释放对象 {
-            self.弧release任意(v, t);
+            self.arc_release_any(v, t);
         }
         match cs.try_as_basic_value().basic() {
             Some(v) => {
@@ -650,7 +651,7 @@ impl<'ctx> 后端<'ctx> {
                         .map_err(|e| e.to_string())?;
                     return Ok(Some((w.into(), 返回)));
                 }
-                if 注册表返回是裸指针句柄(&mf.return_type) && v.is_pointer_value() {
+                if registry_ret_is_raw_handle(&mf.return_type) && v.is_pointer_value() {
                     let iv = self
                         .builder
                         .build_ptr_to_int(v.into_pointer_value(), self.ctx.i64_type(), "p2i")
@@ -664,24 +665,23 @@ impl<'ctx> 后端<'ctx> {
     }
 
     /// 实参适配：布尔→i32、整数↔浮点、指针句柄→i64、其它原样。
-    fn 适配实参(
+    fn adapt_call_arg(
         &self,
         v: BasicValueEnum<'ctx>,
-        实际: Qi类型,
-        期望: Qi类型,
+        实际: QiType,
+        期望: QiType,
         函数名: &str,
         第几个: usize,
     ) -> Result<BasicMetadataValueEnum<'ctx>, String> {
         // 布尔实参进 i64 整数参数：扩展
-        if 实际 == Qi类型::布尔 && (期望 == Qi类型::整数 || 期望 == Qi类型::未知)
-        {
+        if 实际 == QiType::布尔 && (期望 == QiType::整数 || 期望 == QiType::未知) {
             let ext = self
                 .builder
                 .build_int_z_extend(v.into_int_value(), self.ctx.i64_type(), "b2i")
                 .map_err(|e| e.to_string())?;
             return Ok(ext.into());
         }
-        if 期望.是浮点() && !实际.是浮点() && 实际 != Qi类型::字符串 {
+        if 期望.is_float() && !实际.is_float() && 实际 != QiType::字符串 {
             let f = self
                 .builder
                 .build_signed_int_to_float(v.into_int_value(), self.ctx.f64_type(), "sitofp")
@@ -689,7 +689,7 @@ impl<'ctx> 后端<'ctx> {
             return Ok(f.into());
         }
         // 期望整数(i64 句柄) 但实参是指针语义值（函数值/结构体/字符串误判）：ptr→int
-        if 期望 == Qi类型::整数 && v.is_pointer_value() {
+        if 期望 == QiType::整数 && v.is_pointer_value() {
             let iv = self
                 .builder
                 .build_ptr_to_int(v.into_pointer_value(), self.ctx.i64_type(), "p2i")
@@ -706,7 +706,7 @@ impl<'ctx> 后端<'ctx> {
         //
         // 实际踩到的：HTTP.获取状态码 收的是 URL 字符串，我按「句柄」传了个整数
         // 进去，编译一声不吭，运行直接崩。
-        if 期望 == Qi类型::字符串 && v.is_int_value() {
+        if 期望 == QiType::字符串 && v.is_int_value() {
             return Err(format!(
                 "标准库函数「{}」第 {} 个参数要 字符串，实际传的是 整数。\n\
                  整数当字符串指针传进原生函数会被 CStr::from_ptr 解引用 —— 段错误，\n\
@@ -719,9 +719,9 @@ impl<'ctx> 后端<'ctx> {
     }
 
     /// 注册表参数类型字符串 → LLVM 元参数类型。
-    fn 注册表参数llvm类型(&self, t: &str) -> BasicMetadataTypeEnum<'ctx> {
+    fn registry_param_llvm_type(&self, t: &str) -> BasicMetadataTypeEnum<'ctx> {
         // 指针/ptr/数组 形参声明为 ptr（吃 fat obj 指针 / 字符串指针 / 句柄 / Qi 数组本体）
-        if 注册表类型是指针形参(t) {
+        if registry_type_is_ptr_param(t) {
             return self.ctx.ptr_type(AddressSpace::default()).into();
         }
         // 注册表写 i32 的形参：Rust 侧真的是 i32。以前一律按 i64 声明 —— x86_64 上
@@ -730,20 +730,20 @@ impl<'ctx> 后端<'ctx> {
         if t == "i32" {
             return self.ctx.i32_type().into();
         }
-        match 注册表参数类型转qi(t) {
-            Qi类型::浮点数 => self.ctx.f64_type().into(),
-            Qi类型::字符串 => self.ctx.ptr_type(AddressSpace::default()).into(),
+        match registry_param_type_to_qi(t) {
+            QiType::浮点数 => self.ctx.f64_type().into(),
+            QiType::字符串 => self.ctx.ptr_type(AddressSpace::default()).into(),
             // 整数 / 句柄 / 布尔（运行时多收 i32/i64，这里统一按 i64 收，call 前已扩展）
             _ => self.ctx.i64_type().into(),
         }
     }
 
     /// 返回 Qi 类型 → LLVM 基础类型（用于 fn_type 返回）。
-    fn 注册表llvm返回(&self, 返回: Qi类型) -> Option<BasicTypeEnum<'ctx>> {
+    fn registry_llvm_ret(&self, 返回: QiType) -> Option<BasicTypeEnum<'ctx>> {
         match 返回 {
-            Qi类型::空 => None,
-            Qi类型::浮点数 => Some(self.ctx.f64_type().into()),
-            Qi类型::字符串 | Qi类型::数组(_) => {
+            QiType::空 => None,
+            QiType::浮点数 => Some(self.ctx.f64_type().into()),
+            QiType::字符串 | QiType::数组(_) => {
                 Some(self.ctx.ptr_type(AddressSpace::default()).into())
             }
             _ => Some(self.ctx.i64_type().into()),
@@ -753,7 +753,7 @@ impl<'ctx> 后端<'ctx> {
 
 /// 注册表里按 ptr 收的形参：指针 / ptr / 各种 Qi 数组本体（都是 Rust 侧的裸指针）。
 /// wasm32 上指针 4 字节、i64 8 字节，这些位置按 i64 声明就是签名不匹配。
-pub(super) fn 注册表类型是指针形参(t: &str) -> bool {
+pub(super) fn registry_type_is_ptr_param(t: &str) -> bool {
     matches!(
         t,
         "指针" | "ptr" | "数组" | "浮点数组" | "整数数组" | "字符串数组"
@@ -761,7 +761,7 @@ pub(super) fn 注册表类型是指针形参(t: &str) -> bool {
 }
 
 /// 注册表写成 未来<..> 的返回：Rust 返回 `*mut Future`，qi 侧当整数句柄。
-pub(super) fn 注册表返回是裸指针句柄(t: &str) -> bool {
+pub(super) fn registry_ret_is_raw_handle(t: &str) -> bool {
     t.starts_with("未来<")
 }
 
@@ -769,34 +769,34 @@ pub(super) fn 注册表返回是裸指针句柄(t: &str) -> bool {
 /// 关键（3-G）：裸 `ptr`/`指针` 在 registry 里几乎都表示**返回字符串**
 /// （qi_db_query / qi_path_* / qi_random_uuid / qi_compress_gzip_string / 部分大模型/MCP），
 /// 故返回侧把 ptr/指针 当字符串处理，后续拼接/字节长度/JSON.解码 类型才对。
-pub(super) fn 注册表类型转qi(t: &str) -> Qi类型 {
+pub(super) fn registry_type_to_qi(t: &str) -> QiType {
     match t {
-        "字符串" | "ptr" | "指针" => Qi类型::字符串,
-        "浮点数" | "double" => Qi类型::浮点数,
-        "布尔" => Qi类型::布尔,
-        "空" | "void" => Qi类型::空,
+        "字符串" | "ptr" | "指针" => QiType::字符串,
+        "浮点数" | "double" => QiType::浮点数,
+        "布尔" => QiType::布尔,
+        "空" | "void" => QiType::空,
         // 浮点数组：FFI 按 Qi 数组布局新分配（qi_obj_alloc，rc=1 交出）的
         // f64 元素数组（向量.加/归一化/数乘）
-        "浮点数组" => Qi类型::数组(super::types::元素类型::浮点数),
+        "浮点数组" => QiType::数组(super::types::ElemType::浮点数),
         // 字符串数组：FFI 按 Qi 数组布局新分配（qi_obj_alloc 本体 + 每元素 rc=1 串）的
         // 字符串元素数组（反射.函数列表/结构体列表 等）。元素按指针存 → 访问返回字符串。
-        "字符串数组" => Qi类型::数组(super::types::元素类型::指针),
+        "字符串数组" => QiType::数组(super::types::ElemType::指针),
         // 整数数组：同布局，i64 元素（JSON.字段整数数组 等）
-        "整数数组" => Qi类型::数组(super::types::元素类型::整数),
+        "整数数组" => QiType::数组(super::types::ElemType::整数),
         // 整数/i32/i64/未来<..> 一律按整数处理
-        _ => Qi类型::整数,
+        _ => QiType::整数,
     }
 }
 
 /// 注册表**参数**类型字符串 → Qi 类型。参数侧的 ptr/指针 多是句柄整数或 fat obj 指针，
 /// 在 64 位平台按 i64 收发等价 —— 故参数侧仍把 ptr/指针 当整数，避免把句柄误当字符串。
-pub(super) fn 注册表参数类型转qi(t: &str) -> Qi类型 {
+pub(super) fn registry_param_type_to_qi(t: &str) -> QiType {
     match t {
-        "字符串" => Qi类型::字符串,
-        "浮点数" | "double" => Qi类型::浮点数,
-        "布尔" => Qi类型::布尔,
-        "空" | "void" => Qi类型::空,
-        _ => Qi类型::整数,
+        "字符串" => QiType::字符串,
+        "浮点数" | "double" => QiType::浮点数,
+        "布尔" => QiType::布尔,
+        "空" | "void" => QiType::空,
+        _ => QiType::整数,
     }
 }
 
@@ -804,7 +804,7 @@ pub(super) fn 注册表参数类型转qi(t: &str) -> Qi类型 {
 ///
 /// 模块名都不长且是中文，编辑距离在这儿不如「包含关系」好使 ——
 /// 实际的错法基本都是 日期时间/时间、IO/输入输出、集合/列表 这种多字少字。
-fn 相近模块提示(
+fn similar_module_hint(
     注册表: &crate::codegen::module_registry::ModuleRegistry,
     写的: &str,
 ) -> String {

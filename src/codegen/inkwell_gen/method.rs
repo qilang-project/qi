@@ -5,9 +5,9 @@
 //! `x` 的结构体类型，再找对应方法函数，传 (x指针, args…) 调用。
 //! 链式 `a().b().c()` 天然成立：接收者是任意表达式，其结果类型已知。
 
-use super::type_check::函数签名;
-use super::types::Qi类型;
-use super::后端;
+use super::type_check::FnSignature;
+use super::types::QiType;
+use super::CodegenBackend;
 use crate::parser::ast::{AstNode, MethodDeclaration, Program};
 use inkwell::types::{BasicMetadataTypeEnum, BasicType};
 use inkwell::values::{BasicMetadataValueEnum, BasicValueEnum, FunctionValue};
@@ -15,7 +15,7 @@ use inkwell::values::{BasicMetadataValueEnum, BasicValueEnum, FunctionValue};
 /// 方法符号名：接收者结构体的声明包 + 类型名 + 方法名 + 元数，走统一 mangle。
 /// 带包 —— 跨包同名结构体（Web::应用 vs CLI::应用）的同名方法符号不冲突；
 /// 带元数 —— 同一接收器上同名方法按参数个数重载时符号不撞（与 包内符号名 一致）。
-pub(super) fn 方法符号(
+pub(super) fn method_symbol(
     pkg: Option<&str>,
     receiver_type: &str,
     method: &str,
@@ -29,77 +29,80 @@ pub(super) fn 方法符号(
     }
 }
 
-impl<'ctx> 后端<'ctx> {
+impl<'ctx> CodegenBackend<'ctx> {
     /// 登记所有方法签名 + LLVM 原型（顶层 方法声明 + 结构体内嵌方法）。
-    pub(super) fn 登记方法(&mut self, program: &Program) -> Result<(), String> {
-        let 方法们 = 收集方法(program, &self.符号);
+    pub(super) fn register_methods(&mut self, program: &Program) -> Result<(), String> {
+        let 方法们 = collect_methods(program, &self.符号);
         for m in &方法们 {
-            self.声明方法原型(m)?;
+            self.declare_method_proto(m)?;
         }
         Ok(())
     }
 
     /// 生成所有方法体。
-    pub(super) fn 生成所有方法体(&mut self, program: &Program) -> Result<(), String> {
-        let 方法们 = 收集方法(program, &self.符号);
+    pub(super) fn emit_all_method_bodies(&mut self, program: &Program) -> Result<(), String> {
+        let 方法们 = collect_methods(program, &self.符号);
         for m in &方法们 {
-            self.生成方法体(m)?;
+            self.emit_method_body(m)?;
         }
         Ok(())
     }
 
     /// 解析方法接收者结构体：索引 + 声明包（符号名用）。解析不到 → 编译报错。
-    pub(super) fn 解析方法接收者(
+    pub(super) fn resolve_method_receiver(
         &self,
         m: &MethodDeclaration,
     ) -> Result<(u32, Option<String>), String> {
-        let idx = self.符号.结构体索引(&m.receiver_type).ok_or_else(|| {
+        let idx = self.符号.struct_index(&m.receiver_type).ok_or_else(|| {
             format!(
                 "方法 {} 的接收者类型解析失败：{}",
                 m.method_name,
-                self.符号.结构体解析错误(&m.receiver_type)
+                self.符号.struct_resolve_error(&m.receiver_type)
             )
         })?;
-        let 包 = self.符号.结构体信息(idx).and_then(|s| s.包.clone());
+        let 包 = self.符号.struct_info(idx).and_then(|s| s.包.clone());
         Ok((idx, 包))
     }
 
     /// 声明单个方法的 LLVM 原型，并把签名（不含接收者）存入符号表。
-    fn 声明方法原型(&mut self, m: &MethodDeclaration) -> Result<FunctionValue<'ctx>, String> {
-        let (recv_idx, recv_pkg) = self.解析方法接收者(m)?;
-        let 参数类型: Vec<Qi类型> = m
+    fn declare_method_proto(
+        &mut self,
+        m: &MethodDeclaration,
+    ) -> Result<FunctionValue<'ctx>, String> {
+        let (recv_idx, recv_pkg) = self.resolve_method_receiver(m)?;
+        let 参数类型: Vec<QiType> = m
             .parameters
             .iter()
             .map(|p| {
                 p.type_annotation
                     .as_ref()
-                    .map(|t| self.符号.解析类型(t))
-                    .unwrap_or(Qi类型::整数)
+                    .map(|t| self.符号.resolve_type(t))
+                    .unwrap_or(QiType::整数)
             })
             .collect();
         let 返回类型 = m
             .return_type
             .as_ref()
-            .map(|t| self.符号.解析类型(t))
-            .unwrap_or(Qi类型::空);
+            .map(|t| self.符号.resolve_type(t))
+            .unwrap_or(QiType::空);
 
         // LLVM 参数：第一个是接收者指针，其余是方法形参
         let mut 参数llvm: Vec<BasicMetadataTypeEnum> =
             vec![self.ctx.ptr_type(inkwell::AddressSpace::default()).into()];
         for t in &参数类型 {
             参数llvm.push(
-                self.llvm基础类型(*t)
+                self.llvm_basic_type(*t)
                     .map(|b| b.into())
                     .unwrap_or_else(|| self.ctx.i64_type().into()),
             );
         }
 
-        let fn_type = match self.llvm基础类型(返回类型) {
+        let fn_type = match self.llvm_basic_type(返回类型) {
             Some(rt) => rt.fn_type(&参数llvm, false),
             None => self.ctx.void_type().fn_type(&参数llvm, false),
         };
 
-        let sym = 方法符号(
+        let sym = method_symbol(
             recv_pkg.as_deref(),
             &m.receiver_type,
             &m.method_name,
@@ -109,7 +112,7 @@ impl<'ctx> 后端<'ctx> {
 
         self.符号.方法.insert(
             (recv_idx, m.method_name.clone(), m.parameters.len()),
-            函数签名 {
+            FnSignature {
                 参数: 参数类型,
                 返回: 返回类型,
             },
@@ -118,16 +121,16 @@ impl<'ctx> 后端<'ctx> {
     }
 
     /// 生成方法体：接收者 `自身` 作为结构体指针局部变量。
-    fn 生成方法体(&mut self, m: &MethodDeclaration) -> Result<(), String> {
-        let (recv_idx, recv_pkg) = self.解析方法接收者(m)?;
-        let sym = 方法符号(
+    fn emit_method_body(&mut self, m: &MethodDeclaration) -> Result<(), String> {
+        let (recv_idx, recv_pkg) = self.resolve_method_receiver(m)?;
+        let sym = method_symbol(
             recv_pkg.as_deref(),
             &m.receiver_type,
             &m.method_name,
             m.parameters.len(),
         );
         if self.协程函数集.contains(&sym) {
-            return self.生成协程方法体(m);
+            return self.emit_coro_method_body(m);
         }
         let func = self
             .module
@@ -140,14 +143,14 @@ impl<'ctx> 后端<'ctx> {
             .cloned()
             .ok_or_else(|| format!("方法签名缺失: {}", m.method_name))?;
 
-        let 接收者类型 = Qi类型::结构体(recv_idx);
+        let 接收者类型 = QiType::结构体(recv_idx);
 
         self.变量表.clear();
         self.作用域遮蔽栈.clear();
         self.弧隐藏引用计数槽.clear();
         self.defer_stack.clear();
         self.in_defer = false;
-        self.符号.进入作用域();
+        self.符号.enter_scope();
         self.当前返回类型 = sig.返回;
         self.try深度 = 0; // E4
         self.本函数用过尝试 = false;
@@ -161,8 +164,8 @@ impl<'ctx> 后端<'ctx> {
         // 参数序号才跟 create_parameter_variable 的 1-based 对得上。
         let mut 调试参数 = vec![接收者类型];
         调试参数.extend_from_slice(&sig.参数);
-        self.调试_进入函数(func, &剖析显示名, &sym, m.span, &调试参数, sig.返回);
-        self.剖析入口(&剖析显示名)?;
+        self.dbg_enter_fn(func, &剖析显示名, &sym, m.span, &调试参数, sig.返回);
+        self.prof_enter(&剖析显示名)?;
 
         // 接收者 自身：alloca 存指针
         let ptrt = self.ctx.ptr_type(inkwell::AddressSpace::default());
@@ -178,17 +181,17 @@ impl<'ctx> 后端<'ctx> {
             .map_err(|e| e.to_string())?;
         // ARC：接收者（结构体指针，对调用方是借用）落地进局部槽 → retain 一次，
         // 与出口「释放 RC 局部」平衡
-        self.弧retain任意(recv_arg, 接收者类型);
-        self.调试_局部变量(&m.receiver_name, 接收者类型, recv_ptr, m.span, Some(1));
+        self.arc_retain_any(recv_arg, 接收者类型);
+        self.dbg_local_var(&m.receiver_name, 接收者类型, recv_ptr, m.span, Some(1));
         self.变量表
             .insert(m.receiver_name.clone(), (recv_ptr, 接收者类型));
-        self.符号.声明变量(&m.receiver_name, 接收者类型);
+        self.符号.declare_var(&m.receiver_name, 接收者类型);
 
         // 其余形参
         for (i, p) in m.parameters.iter().enumerate() {
-            let t = sig.参数.get(i).copied().unwrap_or(Qi类型::整数);
+            let t = sig.参数.get(i).copied().unwrap_or(QiType::整数);
             let llvmt = self
-                .llvm基础类型(t)
+                .llvm_basic_type(t)
                 .ok_or_else(|| format!("参数 {} 类型无效", p.name))?;
             let ptr = self
                 .builder
@@ -201,35 +204,35 @@ impl<'ctx> 后端<'ctx> {
                 .build_store(ptr, arg)
                 .map_err(|e| e.to_string())?;
             // ARC：RC 参数（借用）落地进局部槽 → retain 一次，与出口统一释放平衡
-            self.弧retain任意(arg, t);
+            self.arc_retain_any(arg, t);
             // 形参序号从 2 起：1 号是接收者 自身
-            self.调试_局部变量(&p.name, t, ptr, p.span, Some(i as u32 + 2));
+            self.dbg_local_var(&p.name, t, ptr, p.span, Some(i as u32 + 2));
             if super::char_display::is_char_annotation(p.type_annotation.as_ref()) {
                 self.mark_char_slot(ptr);
             }
             self.变量表.insert(p.name.clone(), (ptr, t));
-            self.符号.声明变量(&p.name, t);
+            self.符号.declare_var(&p.name, t);
         }
 
         for stmt in &m.body {
-            self.生成语句(stmt, func)?;
-            if self.当前块已终结() {
+            self.emit_stmt(stmt, func)?;
+            if self.cur_block_terminated() {
                 break;
             }
         }
 
-        if !self.当前块已终结() {
+        if !self.cur_block_terminated() {
             self.emit_defers(func)?;
-            self.剖析出口()?; // 剖析：落底出口计时
-            self.弧释放局部()?; // ARC：落底默认返回前释放字符串局部
-            if sig.返回.未来内部().is_some() {
+            self.prof_exit()?; // 剖析：落底出口计时
+            self.arc_release_locals()?; // ARC：落底默认返回前释放字符串局部
+            if sig.返回.future_inner().is_some() {
                 let fut =
-                    self.包装ready(self.ctx.i64_type().const_zero().into(), Qi类型::整数)?;
+                    self.wrap_ready_future(self.ctx.i64_type().const_zero().into(), QiType::整数)?;
                 self.builder
                     .build_return(Some(&fut))
                     .map_err(|e| e.to_string())?;
             } else {
-                match self.llvm基础类型(sig.返回) {
+                match self.llvm_basic_type(sig.返回) {
                     Some(rt) => {
                         let zero = rt.const_zero();
                         self.builder
@@ -244,49 +247,58 @@ impl<'ctx> 后端<'ctx> {
         }
 
         if self.本函数用过尝试 {
-            self.保护setjmp局部(func);
+            self.protect_setjmp_locals(func);
         }
-        self.调试_离开函数(); // 位置粘性，见 调试信息.rs 模块头
-        self.符号.退出作用域();
+        self.dbg_leave_fn(); // 位置粘性，见 调试信息.rs 模块头
+        self.符号.exit_scope();
         Ok(())
     }
 
     /// 方法调用 x.方法(args)。返回 None 表示不是结构体方法（交回上层做打印等归一）。
-    pub(super) fn 生成方法调用(
+    pub(super) fn emit_method_call(
         &mut self,
         object: &AstNode,
         method: &str,
         arguments: &[AstNode],
-    ) -> Result<Option<Option<(BasicValueEnum<'ctx>, Qi类型)>>, String> {
+    ) -> Result<Option<Option<(BasicValueEnum<'ctx>, QiType)>>, String> {
         // 先求接收者的类型；不是结构体则不是方法调用。
-        let recv_type = super::type_check::推断表达式类型(object, &self.符号);
-        let idx = match recv_type.结构体索引() {
+        let recv_type = super::type_check::infer_expr_type(object, &self.符号);
+        let idx = match recv_type.struct_index() {
             Some(i) => i,
             None => return Ok(None),
         };
         let (结构体名, 结构体包) = self
             .符号
-            .结构体信息(idx)
+            .struct_info(idx)
             .map(|s| (s.名字.clone(), s.包.clone()))
             .ok_or_else(|| "结构体信息缺失".to_string())?;
 
-        let sig = match self.符号.方法查(idx, method, arguments.len()).cloned() {
+        let sig = match self
+            .符号
+            .lookup_method(idx, method, arguments.len())
+            .cloned()
+        {
             Some(s) => s,
             None => {
                 // 函数值字段以方法语法调用：`命令值.持久前置执行函数(ctx)` ——
                 // 结构体没有这个方法、但有同名 函数(..) 类型字段 → load 字段 + fat 调用。
-                if let Some((_, Qi类型::函数值(fidx))) =
-                    self.符号.结构体信息(idx).and_then(|s| s.查字段(method))
+                if let Some((_, QiType::函数值(fidx))) = self
+                    .符号
+                    .struct_info(idx)
+                    .and_then(|s| s.lookup_field(method))
                 {
                     let fsig = self
                         .符号
-                        .函数值签名(fidx)
+                        .fn_value_sig(fidx)
                         .cloned()
                         .ok_or_else(|| format!("函数值字段签名缺失: {}", method))?;
-                    let (fv, ft) = self.生成字段访问(object, method)?;
-                    let r = self.发射fat调用(fv.into_pointer_value(), &fsig, arguments)?;
-                    if self.弧开() && fv.is_pointer_value() && self.字段基是临时(object) {
-                        self.弧release任意(fv, ft);
+                    let (fv, ft) = self.emit_field_access(object, method)?;
+                    let r = self.emit_fat_call(fv.into_pointer_value(), &fsig, arguments)?;
+                    if self.arc_enabled()
+                        && fv.is_pointer_value()
+                        && self.field_base_is_temp(object)
+                    {
+                        self.arc_release_any(fv, ft);
                     }
                     return Ok(Some(r));
                 }
@@ -299,47 +311,47 @@ impl<'ctx> 后端<'ctx> {
 
         // 求接收者指针值（可能是链式的上一个方法调用结果）
         let (recv_val, _t) = self
-            .生成表达式(object)?
+            .emit_expr(object)?
             .ok_or_else(|| "方法接收者无值".to_string())?;
 
-        let sym = 方法符号(结构体包.as_deref(), &结构体名, method, sig.参数.len());
+        let sym = method_symbol(结构体包.as_deref(), &结构体名, method, sig.参数.len());
         let func = self
             .module
             .get_function(&sym)
             .ok_or_else(|| format!("方法未定义: {}", sym))?;
 
         let mut args: Vec<BasicMetadataValueEnum> = vec![recv_val.into()];
-        let mut 弧待释放: Vec<(BasicValueEnum, Qi类型)> = Vec::new();
+        let mut 弧待释放: Vec<(BasicValueEnum, QiType)> = Vec::new();
         // ARC：链式调用的 OWNED 临时接收者（如 f(x).方法()）—— 方法自会对
         // 自身 retain/release，调用结束后释放这份 +1。
-        if self.弧开() && recv_val.is_pointer_value() && self.表达式拥有RC(object, recv_type)
+        if self.arc_enabled() && recv_val.is_pointer_value() && self.expr_owns_rc(object, recv_type)
         {
             弧待释放.push((recv_val, recv_type));
         }
         for (i, a) in arguments.iter().enumerate() {
             let (mut v, vt) = self
-                .生成表达式(a)?
+                .emit_expr(a)?
                 .ok_or_else(|| "方法实参无值".to_string())?;
             // ARC：实参借用传递，OWNED RC 临时调用后释放。结构体/数组要求
             // 形参声明类型也是 RC（否则被调方不套 retain 纪律 —— 保守不释放）。
             let 形参rc = sig
                 .参数
                 .get(i)
-                .map(|pt| super::ownership::是RC类型(*pt))
+                .map(|pt| super::ownership::is_rc_type(*pt))
                 .unwrap_or(false);
             let 可释放 = match vt {
-                Qi类型::字符串 => self.表达式拥有字符串(a),
-                Qi类型::结构体(_) | Qi类型::数组(_) | Qi类型::字典(_) | Qi类型::函数值(_) => {
-                    形参rc && self.表达式拥有RC(a, vt)
+                QiType::字符串 => self.expr_owns_str(a),
+                QiType::结构体(_) | QiType::数组(_) | QiType::字典(_) | QiType::函数值(_) => {
+                    形参rc && self.expr_owns_rc(a, vt)
                 }
                 _ => false,
             };
-            if self.弧开() && v.is_pointer_value() && 可释放 {
+            if self.arc_enabled() && v.is_pointer_value() && 可释放 {
                 弧待释放.push((v, vt));
             }
             if let Some(pt) = sig.参数.get(i) {
-                if pt.是浮点() && !vt.是浮点() {
-                    v = self.实参转浮点(v)?;
+                if pt.is_float() && !vt.is_float() {
+                    v = self.arg_to_float(v)?;
                 }
             }
             args.push(v.into());
@@ -350,12 +362,12 @@ impl<'ctx> 后端<'ctx> {
             .build_call(func, &args, "mcall")
             .map_err(|e| e.to_string())?;
         for (v, vt) in 弧待释放 {
-            self.弧release任意(v, vt);
+            self.arc_release_any(v, vt);
         }
         match cs.try_as_basic_value().basic() {
             Some(v) => {
-                if self.是协程函数(func) {
-                    let w = self.协程包装spawn(v)?;
+                if self.is_coro_fn(func) {
+                    let w = self.coro_wrap_spawn(v)?;
                     Ok(Some(Some((w, sig.返回))))
                 } else {
                     Ok(Some(Some((v, sig.返回))))
@@ -366,7 +378,7 @@ impl<'ctx> 后端<'ctx> {
     }
 
     /// 整数实参 sitofp → double。
-    fn 实参转浮点(&self, v: BasicValueEnum<'ctx>) -> Result<BasicValueEnum<'ctx>, String> {
+    fn arg_to_float(&self, v: BasicValueEnum<'ctx>) -> Result<BasicValueEnum<'ctx>, String> {
         Ok(self
             .builder
             .build_signed_int_to_float(v.into_int_value(), self.ctx.f64_type(), "sitofp")
@@ -377,9 +389,9 @@ impl<'ctx> 后端<'ctx> {
 
 /// 收集所有方法声明：顶层 方法声明 + 结构体内嵌 methods + 实现块方法
 /// （含特性默认方法的按类型合成）。
-pub(super) fn 收集方法(
+pub(super) fn collect_methods(
     program: &Program,
-    符号: &super::type_check::符号表,
+    符号: &super::type_check::SymbolTable,
 ) -> Vec<MethodDeclaration> {
     let mut out = Vec::new();
     for stmt in &program.statements {

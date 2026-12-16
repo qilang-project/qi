@@ -56,7 +56,7 @@ impl Cli {
         // ━━ 静态段：解析模块集 → 环检测收集版 + 工程概况 ━━
         let compiler = crate::QiCompiler::with_config(config.clone());
         let programs = compiler.collect_programs(&file)?;
-        let 静态 = crate::codegen::inkwell_gen::静态分析(&programs)
+        let 静态 = crate::codegen::inkwell_gen::static_analyze(&programs)
             .map_err(|e| CliError::Compilation(crate::CompilerError::Codegen(e)))?;
 
         // ━━ 动态段：编译（按需插桩）+ 运行，捕获 profiler / RC 报告 ━━
@@ -284,7 +284,7 @@ const 分隔: &str = "━━━━━━━━━━━━━━━━━━━�
 #[allow(clippy::too_many_arguments)]
 fn 打印文本(
     file: &std::path::Path,
-    静态: &crate::codegen::inkwell_gen::静态诊断,
+    静态: &crate::codegen::inkwell_gen::StaticDiag,
     热点: &[热点行],
     内存: Option<内存计数>,
     测cpu: bool,
@@ -407,7 +407,7 @@ fn 顶级热点(热点: &[热点行]) -> Option<&热点行> {
 
 /// 一句话总评。
 fn 生成结论(
-    静态: &crate::codegen::inkwell_gen::静态诊断,
+    静态: &crate::codegen::inkwell_gen::StaticDiag,
     热点: &[热点行],
     内存: Option<内存计数>,
     测cpu: bool,
@@ -477,7 +477,7 @@ fn 生成结论(
 #[allow(clippy::too_many_arguments)]
 fn 打印json(
     file: &std::path::Path,
-    静态: &crate::codegen::inkwell_gen::静态诊断,
+    静态: &crate::codegen::inkwell_gen::StaticDiag,
     热点: &[热点行],
     内存: Option<内存计数>,
     测cpu: bool,

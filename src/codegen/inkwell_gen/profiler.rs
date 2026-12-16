@@ -13,14 +13,14 @@
 //! 异常路径：setjmp/longjmp 跳过正常出口时 exit 不执行，被提前退出的函数计时不准
 //! （已在运行时文档注明），此处不为它加清理。
 
-use super::后端;
+use super::CodegenBackend;
 
-impl<'ctx> 后端<'ctx> {
+impl<'ctx> CodegenBackend<'ctx> {
     /// 函数序言注入：`qi_prof_enter(显示名) -> i64` 存入 entry 块 alloca 槽。
     ///
     /// 调用点：各函数/方法/闭包/入口 body 生成的最开头（已 position_at_end(entry)）。
     /// 每次进函数体都先清空 剖析名/剖析槽，再按需重设，避免跨函数串用。
-    pub(super) fn 剖析入口(&mut self, 显示名: &str) -> Result<(), String> {
+    pub(super) fn prof_enter(&mut self, 显示名: &str) -> Result<(), String> {
         self.剖析名 = None;
         self.剖析槽 = None;
         if !self.剖析 {
@@ -55,7 +55,7 @@ impl<'ctx> 后端<'ctx> {
     /// 出口注入：`qi_prof_exit(显示名, load(槽))`。每个 return / 落地出口前调一次。
     ///
     /// 关或未设名/槽（如剖析未开启的函数）时空操作。
-    pub(super) fn 剖析出口(&mut self) -> Result<(), String> {
+    pub(super) fn prof_exit(&mut self) -> Result<(), String> {
         if !self.剖析 {
             return Ok(());
         }

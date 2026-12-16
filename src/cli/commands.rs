@@ -1528,7 +1528,7 @@ impl Cli {
             // 平时毫无症状，只在某些 intrinsic 签名跨版本改了时才炸（踩过
             // llvm.coro.end：21 返回 i1、22 返回 void），排查时第一件想知道的
             // 就是这一行。
-            let (major, minor, patch) = crate::codegen::inkwell_gen::llvm版本();
+            let (major, minor, patch) = crate::codegen::inkwell_gen::llvm_version();
             println!("LLVM: {}.{}.{}", major, minor, patch);
             println!("作者: Qi Language Team <team@qilang.org>");
             println!();

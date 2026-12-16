@@ -16,8 +16,8 @@
 //!   - 运行时初始化：emit 一个 @llvm.global_ctors 项，库加载时自动 qi_runtime_initialize()，
 //!     使导出函数首次被 C 调用前协程/ARC/打印全部就绪（无需 C 侧手动 init）。
 
-use super::types::Qi类型;
-use super::后端;
+use super::types::QiType;
+use super::CodegenBackend;
 use crate::parser::ast::{AstNode, ExportFunction, Program};
 use inkwell::module::Linkage;
 use inkwell::types::BasicType;
@@ -26,7 +26,7 @@ use inkwell::AddressSpace;
 
 /// 一条导出记录：C 符号 + 内部 Qi 符号 + C ABI 签名（用于生成包装 + 头文件）。
 #[derive(Clone)]
-pub(crate) struct 导出记录 {
+pub(crate) struct ExportRecord {
     /// 对外 C 符号名（显式或函数原名）。
     pub c符号: String,
     /// 内部 Qi 函数的 mangle 符号（包内符号名），包装转发到它。
@@ -34,28 +34,28 @@ pub(crate) struct 导出记录 {
     /// 函数中文原名（生成头文件注释用）。
     pub 原名: String,
     pub 参数名: Vec<String>,
-    pub 参数: Vec<Qi类型>,
+    pub 参数: Vec<QiType>,
     /// C ABI 返回类型。异步导出时是 `未来<T>` 里的 **T**（已解包），
     /// 因此头文件 / 包装的返回类型都是标量（int64_t / double / char* …）。
-    pub 返回: Qi类型,
+    pub 返回: QiType,
     /// 内部 Qi 函数是否返回 `未来<T>`（async 桥）。为真时包装在转发调用后
     /// 追加一次阻塞 `qi_future_await_*`，把 future 解包成 T 再按 C ABI 返回。
     pub 是异步: bool,
 }
 
-impl<'ctx> 后端<'ctx> {
+impl<'ctx> CodegenBackend<'ctx> {
     /// 扫一个模块登记所有 `导出 函数`：建内部 Qi 原型（供 Qi 内部调用 + 附着函数体）
     /// + 记录导出元数据（供包装 / 头文件生成）。
-    pub(super) fn 登记导出(&mut self, program: &Program) -> Result<(), String> {
+    pub(super) fn register_exports(&mut self, program: &Program) -> Result<(), String> {
         for stmt in &program.statements {
             if let AstNode::导出函数(ef) = stmt {
-                self.登记导出函数(ef)?;
+                self.register_export_fn(ef)?;
             }
         }
         Ok(())
     }
 
-    fn 登记导出函数(&mut self, ef: &ExportFunction) -> Result<(), String> {
+    fn register_export_fn(&mut self, ef: &ExportFunction) -> Result<(), String> {
         let f =
             match ef.decl.as_ref() {
                 AstNode::函数声明(f) => f,
@@ -79,32 +79,32 @@ impl<'ctx> 后端<'ctx> {
         }
 
         // 参数 / 返回类型校验（限 C ABI 可映射子集）
-        let mut 参数类型: Vec<Qi类型> = Vec::new();
+        let mut 参数类型: Vec<QiType> = Vec::new();
         let mut 参数名: Vec<String> = Vec::new();
         for p in &f.parameters {
             let t = p
                 .type_annotation
                 .as_ref()
-                .map(|t| self.符号.解析类型(t))
+                .map(|t| self.符号.resolve_type(t))
                 .ok_or_else(|| format!("导出函数 {} 的参数 {} 缺少类型注解", f.name, p.name))?;
-            self.校验导出类型(&f.name, t, false)?;
+            self.validate_export_type(&f.name, t, false)?;
             参数类型.push(t);
             参数名.push(p.name.clone());
         }
         let 声明返回 = f
             .return_type
             .as_ref()
-            .map(|t| self.符号.解析类型(t))
-            .unwrap_or(Qi类型::空);
+            .map(|t| self.符号.resolve_type(t))
+            .unwrap_or(QiType::空);
         // async 桥：返回 `未来<T>` 的函数（不管有没有 `异步` 关键字）导出为
         // 「同步拿到 T」的 C 符号 —— 包装内部 spawn/调用后阻塞 await 出 T。
         // C ABI 返回类型是解包后的标量 T。
-        let (返回, 是异步) = match 声明返回.未来内部() {
+        let (返回, 是异步) = match 声明返回.future_inner() {
             Some(元素) => {
-                let 内 = 元素.标量();
+                let 内 = 元素.scalar();
                 if !matches!(
                     内,
-                    Qi类型::整数 | Qi类型::浮点数 | Qi类型::布尔 | Qi类型::字符串
+                    QiType::整数 | QiType::浮点数 | QiType::布尔 | QiType::字符串
                 ) {
                     return Err(format!(
                         "导出异步函数 {} 的 未来<T> 内部类型不被 C ABI 支持 —— \
@@ -116,11 +116,11 @@ impl<'ctx> 后端<'ctx> {
             }
             None => (声明返回, false),
         };
-        self.校验导出类型(&f.name, 返回, true)?;
+        self.validate_export_type(&f.name, 返回, true)?;
 
         // 建内部 Qi 函数原型（正常 mangle，Qi 内部可调用；导出包装再转发到它）。
-        self.声明函数原型(f)?;
-        self.符号.预登记函数值(&f.name);
+        self.declare_fn_proto(f)?;
+        self.符号.preregister_fn_value(&f.name);
 
         let c符号 = ef.c_name.clone().unwrap_or_else(|| f.name.clone());
         if self.导出表.iter().any(|r| r.c符号 == c符号) {
@@ -130,8 +130,8 @@ impl<'ctx> 后端<'ctx> {
             ));
         }
         let qi内部符号 =
-            super::包内符号名(self.当前包.as_deref(), &f.name, f.parameters.len());
-        self.导出表.push(导出记录 {
+            super::pkg_symbol_name(self.当前包.as_deref(), &f.name, f.parameters.len());
+        self.导出表.push(ExportRecord {
             c符号,
             qi内部符号,
             原名: f.name.clone(),
@@ -143,14 +143,14 @@ impl<'ctx> 后端<'ctx> {
         Ok(())
     }
 
-    fn 校验导出类型(
-        &self, 函数名: &str, t: Qi类型, 是返回: bool
+    fn validate_export_type(
+        &self, 函数名: &str, t: QiType, 是返回: bool
     ) -> Result<(), String> {
         match t {
-            Qi类型::整数 | Qi类型::浮点数 | Qi类型::布尔 | Qi类型::字符串 | Qi类型::指针 => {
+            QiType::整数 | QiType::浮点数 | QiType::布尔 | QiType::字符串 | QiType::指针 => {
                 Ok(())
             }
-            Qi类型::空 if 是返回 => Ok(()),
+            QiType::空 if 是返回 => Ok(()),
             _ => Err(format!(
                 "导出函数 {} 的{}类型不被 C ABI 导出支持 —— \
                  v1 支持 整数/浮点数/布尔/字符串/指针{}。更复杂的数据请用 指针 传句柄。",
@@ -162,31 +162,31 @@ impl<'ctx> 后端<'ctx> {
     }
 
     /// Qi 类型 → C ABI LLVM 类型（布尔按 i64，字符串/指针按 ptr）。
-    fn 导出c类型(&self, t: Qi类型) -> inkwell::types::BasicTypeEnum<'ctx> {
+    fn export_c_type(&self, t: QiType) -> inkwell::types::BasicTypeEnum<'ctx> {
         match t {
-            Qi类型::整数 | Qi类型::布尔 => self.ctx.i64_type().into(),
-            Qi类型::浮点数 => self.ctx.f64_type().into(),
+            QiType::整数 | QiType::布尔 => self.ctx.i64_type().into(),
+            QiType::浮点数 => self.ctx.f64_type().into(),
             _ => self.ctx.ptr_type(AddressSpace::default()).into(),
         }
     }
 
     /// 为所有导出函数生成 C ABI 包装 + 库加载构造器（运行时自初始化）。
     /// 在所有 Qi 函数体生成完毕后调用（转发目标已就位）。
-    pub(super) fn 生成导出包装(&mut self) -> Result<(), String> {
+    pub(super) fn emit_export_wrappers(&mut self) -> Result<(), String> {
         if self.导出表.is_empty() {
             return Ok(());
         }
         // C ABI 包装 / 构造器都是合成函数，无 DISubprogram：先摘掉残留位置。
-        let _ = self.调试_暂离();
-        let 记录: Vec<导出记录> = self.导出表.clone();
+        let _ = self.dbg_suspend_loc();
+        let 记录: Vec<ExportRecord> = self.导出表.clone();
         for r in &记录 {
-            self.生成单个导出包装(r)?;
+            self.emit_one_export_wrapper(r)?;
         }
-        self.生成运行时构造器()?;
+        self.emit_runtime_ctor()?;
         Ok(())
     }
 
-    fn 生成单个导出包装(&mut self, r: &导出记录) -> Result<(), String> {
+    fn emit_one_export_wrapper(&mut self, r: &ExportRecord) -> Result<(), String> {
         // 幂等（跨模块同符号只生成一次）
         if self.module.get_function(&r.c符号).is_some() {
             return Ok(());
@@ -198,11 +198,14 @@ impl<'ctx> 后端<'ctx> {
             .get_function(&r.qi内部符号)
             .ok_or_else(|| format!("导出内部函数原型缺失: {}", r.原名))?;
 
-        let 参数c: Vec<inkwell::types::BasicMetadataTypeEnum> =
-            r.参数.iter().map(|t| self.导出c类型(*t).into()).collect();
+        let 参数c: Vec<inkwell::types::BasicMetadataTypeEnum> = r
+            .参数
+            .iter()
+            .map(|t| self.export_c_type(*t).into())
+            .collect();
         let fn_type = match r.返回 {
-            Qi类型::空 => self.ctx.void_type().fn_type(&参数c, false),
-            其他 => self.导出c类型(其他).fn_type(&参数c, false),
+            QiType::空 => self.ctx.void_type().fn_type(&参数c, false),
+            其他 => self.export_c_type(其他).fn_type(&参数c, false),
         };
         let wrapper = self
             .module
@@ -222,7 +225,7 @@ impl<'ctx> 后端<'ctx> {
                 .ok_or_else(|| "缺导出形参".to_string())?;
             let v: BasicValueEnum = match pt {
                 // C i64 → i1（内部 布尔 是 i1）
-                Qi类型::布尔 => {
+                QiType::布尔 => {
                     let iv = a.into_int_value();
                     self.builder
                         .build_int_compare(inkwell::IntPredicate::NE, iv, i64t.const_zero(), "c2b")
@@ -230,7 +233,7 @@ impl<'ctx> 后端<'ctx> {
                         .into()
                 }
                 // C char* → 拷进 Qi 拥有堆串（rc=1，带 magic header）
-                Qi类型::字符串 => {
+                QiType::字符串 => {
                     let copyf = self
                         .module
                         .get_function("qi_string_from_cstr")
@@ -262,12 +265,12 @@ impl<'ctx> 后端<'ctx> {
         // 外部线程阻塞自己无害；多外部线程各 await 各的 future，互不干扰。
         // 归一化到「同步 inner 返回」的表示：布尔→i1、字符串→Qi 拥有 rc 串、
         // 整数/浮点数→原值，好让后面的 match 分支原样复用。
-        let 结果值: Option<BasicValueEnum> = if r.是异步 && r.返回 != Qi类型::空 {
+        let 结果值: Option<BasicValueEnum> = if r.是异步 && r.返回 != QiType::空 {
             let fut = call
                 .try_as_basic_value()
                 .basic()
                 .ok_or_else(|| "导出异步内部应返回未来指针".to_string())?;
-            let 解包 = self.导出await解包(r.返回, fut)?;
+            let 解包 = self.export_await_unwrap(r.返回, fut)?;
             Some(解包)
         } else {
             None
@@ -279,7 +282,7 @@ impl<'ctx> 后端<'ctx> {
         macro_rules! 释放字符串参数 {
             () => {
                 for c in &字符串参数拷贝 {
-                    self.弧release(*c);
+                    self.arc_release_str(*c);
                 }
             };
         }
@@ -298,12 +301,12 @@ impl<'ctx> 后端<'ctx> {
         }
 
         match r.返回 {
-            Qi类型::空 => {
+            QiType::空 => {
                 释放字符串参数!();
                 self.builder.build_return(None).map_err(|e| e.to_string())?;
             }
             // 内部 i1 → C i64
-            Qi类型::布尔 => {
+            QiType::布尔 => {
                 let rv = 取返回值!("导出内部应返回布尔").into_int_value();
                 let w = self
                     .builder
@@ -315,9 +318,9 @@ impl<'ctx> 后端<'ctx> {
                     .map_err(|e| e.to_string())?;
             }
             // Qi 拥有串 → strdup 交给 C（C free），再 ARC 释放 Qi 串。
-            Qi类型::字符串 => {
+            QiType::字符串 => {
                 let qs = 取返回值!("导出内部应返回字符串");
-                let strdup = self.取strdup();
+                let strdup = self.get_strdup_fn();
                 let cptr = self
                     .builder
                     .build_call(strdup, &[qs.into()], "strdup")
@@ -325,7 +328,7 @@ impl<'ctx> 后端<'ctx> {
                     .try_as_basic_value()
                     .basic()
                     .ok_or_else(|| "strdup 未返回".to_string())?;
-                self.弧release(qs); // ARC 关时 no-op
+                self.arc_release_str(qs); // ARC 关时 no-op
                 释放字符串参数!(); // strdup 已取出返回值，此刻释放入参拷贝安全
                 self.builder
                     .build_return(Some(&cptr))
@@ -346,16 +349,16 @@ impl<'ctx> 后端<'ctx> {
     /// async 桥：阻塞 await 一个 future 指针，取回标量 T，并 free 掉 future 本体。
     /// 返回值归一化到「同步 inner 返回」的表示（布尔→i1，其余原样），供包装的
     /// C ABI 返回转换原样复用。
-    fn 导出await解包(
+    fn export_await_unwrap(
         &mut self,
-        标量: Qi类型,
+        标量: QiType,
         fut: BasicValueEnum<'ctx>,
     ) -> Result<BasicValueEnum<'ctx>, String> {
         let ffi = match 标量 {
-            Qi类型::整数 => "qi_future_await_i64",
-            Qi类型::浮点数 => "qi_future_await_f64",
-            Qi类型::布尔 => "qi_future_await_bool",
-            Qi类型::字符串 => "qi_future_await_string",
+            QiType::整数 => "qi_future_await_i64",
+            QiType::浮点数 => "qi_future_await_f64",
+            QiType::布尔 => "qi_future_await_bool",
+            QiType::字符串 => "qi_future_await_string",
             _ => return Err("导出异步返回类型无对应 await".to_string()),
         };
         let awaitf = self
@@ -370,7 +373,7 @@ impl<'ctx> 后端<'ctx> {
             .basic()
             .ok_or_else(|| "await 未返回".to_string())?;
         // await_bool 回来是 i32，截回 i1 以复用同步 布尔 分支（它再 zext 到 i64）
-        if 标量 == Qi类型::布尔 {
+        if 标量 == QiType::布尔 {
             v = self
                 .builder
                 .build_int_truncate(v.into_int_value(), self.ctx.bool_type(), "b2i1")
@@ -380,14 +383,14 @@ impl<'ctx> 后端<'ctx> {
         // await 出值后 free future 本体（避免每次异步导出调用泄漏一个 Future Box）。
         // 字符串 payload 已被 await_string 拷成新 rc 串；ptr payload 我们没用
         // await_ptr（未 take），此处按 future_free 内部逻辑安全回收。
-        let freef = self.取future_free();
+        let freef = self.get_future_free_fn();
         self.builder
             .build_call(freef, &[fut.into()], "")
             .map_err(|e| e.to_string())?;
         Ok(v)
     }
 
-    fn 取future_free(&self) -> FunctionValue<'ctx> {
+    fn get_future_free_fn(&self) -> FunctionValue<'ctx> {
         if let Some(f) = self.module.get_function("qi_future_free") {
             return f;
         }
@@ -399,7 +402,7 @@ impl<'ctx> 后端<'ctx> {
         )
     }
 
-    fn 取strdup(&self) -> FunctionValue<'ctx> {
+    fn get_strdup_fn(&self) -> FunctionValue<'ctx> {
         if let Some(f) = self.module.get_function("strdup") {
             return f;
         }
@@ -410,7 +413,7 @@ impl<'ctx> 后端<'ctx> {
 
     /// emit 一个 @llvm.global_ctors 项：库加载时自动 qi_runtime_initialize()。
     /// 使导出函数首次被 C 调用前运行时已就绪（协程/ARC/打印可用），C 侧无需手动 init。
-    fn 生成运行时构造器(&mut self) -> Result<(), String> {
+    fn emit_runtime_ctor(&mut self) -> Result<(), String> {
         if self.module.get_function("qi_lib_ctor").is_some() {
             return Ok(());
         }

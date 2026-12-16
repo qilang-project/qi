@@ -16,12 +16,12 @@
 //! 登记 `符号.函数` 里的用户函数（排除 `外部` C 函数与 `入口` 自身），按名字排序
 //! 保证跨运行输出稳定。结构体 / 枚举按注册表索引序（即声明序）。
 
-use super::types::{Qi类型, 元素类型};
-use super::后端;
+use super::types::{ElemType, QiType};
+use super::CodegenBackend;
 
-impl<'ctx> 后端<'ctx> {
+impl<'ctx> CodegenBackend<'ctx> {
     /// 声明反射注册运行时原型（3 个 `(ptr, ptr) -> void`）。幂等，随 声明运行时 调用。
-    pub(super) fn 声明反射运行时(&self) {
+    pub(super) fn declare_reflect_runtime(&self) {
         let ptrt = self.ctx.ptr_type(inkwell::AddressSpace::default());
         let 收两指针 = self
             .ctx
@@ -39,7 +39,7 @@ impl<'ctx> 后端<'ctx> {
     }
 
     /// 在 main 入口序言里 emit 全部反射登记调用（须已 position 到 main 的 entry 块）。
-    pub(super) fn 生成反射注册(&mut self) -> Result<(), String> {
+    pub(super) fn emit_reflect_registration(&mut self) -> Result<(), String> {
         // ── 函数：名 + "参数类型, ... -> 返回类型" ──
         // HashMap 迭代无序 → 收集后按名字排序，输出跨运行确定。
         let mut 函数项: Vec<(String, String)> = Vec::new();
@@ -54,8 +54,12 @@ impl<'ctx> 后端<'ctx> {
             名单.sort();
             for 名 in 名单 {
                 if let Some(sig) = self.符号.函数.get(&名) {
-                    let 参数: Vec<String> = sig.参数.iter().map(|t| self.类型显示名(*t)).collect();
-                    let 返回 = self.类型显示名(sig.返回);
+                    let 参数: Vec<String> = sig
+                        .参数
+                        .iter()
+                        .map(|t| self.type_display_name(*t))
+                        .collect();
+                    let 返回 = self.type_display_name(sig.返回);
                     let 文本 = if 参数.is_empty() {
                         format!("() -> {}", 返回)
                     } else {
@@ -73,7 +77,7 @@ impl<'ctx> 后端<'ctx> {
                 .字段名
                 .iter()
                 .zip(s.字段类型.iter())
-                .map(|(名, t)| format!("{}:{}", 名, self.类型显示名(*t)))
+                .map(|(名, t)| format!("{}:{}", 名, self.type_display_name(*t)))
                 .collect();
             结构体项.push((s.名字.clone(), 字段.join(", ")));
         }
@@ -89,13 +93,13 @@ impl<'ctx> 后端<'ctx> {
             return Ok(());
         }
 
-        self.发射登记调用("qi_reflect_register_function", &函数项)?;
-        self.发射登记调用("qi_reflect_register_struct", &结构体项)?;
-        self.发射登记调用("qi_reflect_register_enum", &枚举项)?;
+        self.emit_reflect_register_call("qi_reflect_register_function", &函数项)?;
+        self.emit_reflect_register_call("qi_reflect_register_struct", &结构体项)?;
+        self.emit_reflect_register_call("qi_reflect_register_enum", &枚举项)?;
         Ok(())
     }
 
-    fn 发射登记调用(
+    fn emit_reflect_register_call(
         &mut self,
         运行时名: &str,
         项: &[(String, String)],
@@ -118,39 +122,43 @@ impl<'ctx> 后端<'ctx> {
     }
 
     /// Qi 类型 → 可读中文名（反射描述文本用）。复合类型给近似可读名。
-    pub(super) fn 类型显示名(&self, t: Qi类型) -> String {
+    pub(super) fn type_display_name(&self, t: QiType) -> String {
         match t {
-            Qi类型::整数 => "整数".to_string(),
-            Qi类型::浮点数 => "浮点数".to_string(),
-            Qi类型::布尔 => "布尔".to_string(),
-            Qi类型::字符串 => "字符串".to_string(),
-            Qi类型::空 => "空".to_string(),
-            Qi类型::指针 => "指针".to_string(),
-            Qi类型::结构体(i) => self
+            QiType::整数 => "整数".to_string(),
+            QiType::浮点数 => "浮点数".to_string(),
+            QiType::布尔 => "布尔".to_string(),
+            QiType::字符串 => "字符串".to_string(),
+            QiType::空 => "空".to_string(),
+            QiType::指针 => "指针".to_string(),
+            QiType::结构体(i) => self
                 .符号
                 .结构体
                 .get(i as usize)
                 .map(|s| s.名字.clone())
                 .unwrap_or_else(|| "结构体".to_string()),
-            Qi类型::枚举(i) | Qi类型::装箱枚举(i) => self
+            QiType::枚举(i) | QiType::装箱枚举(i) => self
                 .符号
                 .枚举
                 .get(i as usize)
                 .map(|e| e.名字.clone())
                 .unwrap_or_else(|| "枚举".to_string()),
-            Qi类型::函数值(_) => "函数".to_string(),
-            Qi类型::数组(e) => format!("数组<{}>", self.元素显示名(e)),
-            Qi类型::字典(_) => match t.字典键值() {
-                Some((k, v)) => format!("字典<{}, {}>", self.元素显示名(k), self.元素显示名(v)),
+            QiType::函数值(_) => "函数".to_string(),
+            QiType::数组(e) => format!("数组<{}>", self.elem_display_name(e)),
+            QiType::字典(_) => match t.dict_key_val() {
+                Some((k, v)) => format!(
+                    "字典<{}, {}>",
+                    self.elem_display_name(k),
+                    self.elem_display_name(v)
+                ),
                 None => "字典".to_string(),
             },
-            Qi类型::通道(e) => format!("通道<{}>", self.元素显示名(e)),
-            Qi类型::未来(e) => format!("未来<{}>", self.元素显示名(e)),
-            Qi类型::未知 => "未知".to_string(),
+            QiType::通道(e) => format!("通道<{}>", self.elem_display_name(e)),
+            QiType::未来(e) => format!("未来<{}>", self.elem_display_name(e)),
+            QiType::未知 => "未知".to_string(),
         }
     }
 
-    fn 元素显示名(&self, e: 元素类型) -> String {
-        self.类型显示名(e.标量())
+    fn elem_display_name(&self, e: ElemType) -> String {
+        self.type_display_name(e.scalar())
     }
 }

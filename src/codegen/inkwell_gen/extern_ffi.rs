@@ -29,9 +29,9 @@
 //! 形参方向相反、且**没有**这层保护：C 传 `int` 实参时高 32 位是垃圾，Qi 侧按 i64 读
 //! 就读到垃圾。所以回调形参只放 指针/浮点数，以及确认 C 侧真按 64 位传的 整数。
 
-use super::type_check::{C整数宽, 函数签名};
-use super::types::Qi类型;
-use super::后端;
+use super::type_check::{CIntWidth, FnSignature};
+use super::types::QiType;
+use super::CodegenBackend;
 use crate::parser::ast::{ExternBlock, ExternFn, Program, TypeNode};
 use inkwell::types::BasicType;
 use inkwell::values::{BasicMetadataValueEnum, BasicValueEnum};
@@ -42,33 +42,33 @@ use inkwell::AddressSpace;
 /// 这两个名字没进保留字表，词法上是普通标识符，所以到这里是
 /// `TypeNode::自定义类型("C整数")`。只在外部块里认它 —— 别处写 `C整数`
 /// 会照常按「未定义的自定义类型」报错，正是我们要的效果。
-fn 取c整数宽(t: &TypeNode) -> Option<C整数宽> {
+fn get_c_int_width(t: &TypeNode) -> Option<CIntWidth> {
     match t {
-        TypeNode::自定义类型(名) => C整数宽::从类型名(名),
+        TypeNode::自定义类型(名) => CIntWidth::from_type_name(名),
         _ => None,
     }
 }
 
-impl<'ctx> 后端<'ctx> {
+impl<'ctx> CodegenBackend<'ctx> {
     /// 登记一个模块里所有外部块的 C 函数：建 LLVM 原型（C 名不修饰）+ 存签名。
     /// 与用户函数同名 → 人话报错（同名空间，撞名不允许）。
-    pub(super) fn 登记外部(&mut self, program: &Program) -> Result<(), String> {
+    pub(super) fn register_externs(&mut self, program: &Program) -> Result<(), String> {
         for stmt in &program.statements {
             if let crate::parser::ast::AstNode::外部声明(blk) = stmt {
-                self.登记外部块(blk)?;
+                self.register_extern_block(blk)?;
             }
         }
         Ok(())
     }
 
-    fn 登记外部块(&mut self, blk: &ExternBlock) -> Result<(), String> {
+    fn register_extern_block(&mut self, blk: &ExternBlock) -> Result<(), String> {
         for f in &blk.functions {
-            self.登记外部函数(f, &blk.library)?;
+            self.register_extern_fn(f, &blk.library)?;
         }
         Ok(())
     }
 
-    fn 登记外部函数(&mut self, f: &ExternFn, 库名: &str) -> Result<(), String> {
+    fn register_extern_fn(&mut self, f: &ExternFn, 库名: &str) -> Result<(), String> {
         // 撞名检查：与已声明的外部函数 / 用户函数同名 → 报错。
         if self.符号.外部函数.contains(&f.name) {
             return Err(format!(
@@ -76,7 +76,7 @@ impl<'ctx> 后端<'ctx> {
                 f.name
             ));
         }
-        if self.符号.函数.contains_key(&f.name) || self.符号.有函数(&f.name) {
+        if self.符号.函数.contains_key(&f.name) || self.符号.has_fn(&f.name) {
             return Err(format!(
                 "外部函数 {} 与已定义的函数同名 —— 外部函数与用户函数共用同一命名空间，请改名其一",
                 f.name
@@ -85,8 +85,8 @@ impl<'ctx> 后端<'ctx> {
 
         // 参数类型：解析注解 → Qi类型，逐个校验 C ABI 可映射。
         // `C整数` / `C无符号整数` 在 qi 侧就是 `整数`，只额外记一笔"C 那边是 32 位"。
-        let mut 参数类型: Vec<Qi类型> = Vec::new();
-        let mut 参数宽度: Vec<Option<C整数宽>> = Vec::new();
+        let mut 参数类型: Vec<QiType> = Vec::new();
+        let mut 参数宽度: Vec<Option<CIntWidth>> = Vec::new();
         for p in &f.parameters {
             if p.is_variadic {
                 return Err(format!(
@@ -98,24 +98,24 @@ impl<'ctx> 后端<'ctx> {
                 .type_annotation
                 .as_ref()
                 .ok_or_else(|| format!("外部函数 {} 的参数 {} 缺少类型注解", f.name, p.name))?;
-            let 宽 = 取c整数宽(注解);
+            let 宽 = get_c_int_width(注解);
             let t = if 宽.is_some() {
-                Qi类型::整数
+                QiType::整数
             } else {
-                self.符号.解析类型(注解)
+                self.符号.resolve_type(注解)
             };
-            self.校验外部参数类型(&f.name, &p.name, t)?;
+            self.validate_extern_param_type(&f.name, &p.name, t)?;
             参数类型.push(t);
             参数宽度.push(宽);
         }
 
-        let 返回宽度 = f.return_type.as_ref().and_then(取c整数宽);
+        let 返回宽度 = f.return_type.as_ref().and_then(get_c_int_width);
         let 返回类型 = match (&f.return_type, 返回宽度) {
-            (_, Some(_)) => Qi类型::整数,
-            (Some(t), None) => self.符号.解析类型(t),
-            (None, None) => Qi类型::空,
+            (_, Some(_)) => QiType::整数,
+            (Some(t), None) => self.符号.resolve_type(t),
+            (None, None) => QiType::空,
         };
-        self.校验外部返回类型(&f.name, 返回类型)?;
+        self.validate_extern_ret_type(&f.name, 返回类型)?;
 
         // 建 C ABI LLVM 原型（C 名原样，不 mangle）。标了 32 位的位置用 i32，
         // 让 LLVM 自己按 C ABI 收发窄整数 —— 加宽由调用点显式补，不靠寄存器残留。
@@ -127,14 +127,14 @@ impl<'ctx> 后端<'ctx> {
                 if w.is_some() {
                     i32t.into()
                 } else {
-                    self.外部llvm类型(*t).into()
+                    self.extern_llvm_type(*t).into()
                 }
             })
             .collect();
         let fn_type = match (返回类型, 返回宽度) {
             (_, Some(_)) => i32t.fn_type(&参数llvm, false),
-            (Qi类型::空, None) => self.ctx.void_type().fn_type(&参数llvm, false),
-            (其他, None) => self.外部llvm类型(其他).fn_type(&参数llvm, false),
+            (QiType::空, None) => self.ctx.void_type().fn_type(&参数llvm, false),
+            (其他, None) => self.extern_llvm_type(其他).fn_type(&参数llvm, false),
         };
         // 幂等：同名 C 符号跨模块可能重复声明（多个文件都 `外部 "m"`），复用已有原型。
         if self.module.get_function(&f.name).is_none() {
@@ -145,7 +145,7 @@ impl<'ctx> 后端<'ctx> {
         // 签名进扁平表（供返回类型推断），并标记为外部（调用走 C ABI 降级）。
         self.符号.函数.insert(
             f.name.clone(),
-            函数签名 {
+            FnSignature {
                 参数: 参数类型,
                 返回: 返回类型,
             },
@@ -163,20 +163,20 @@ impl<'ctx> 后端<'ctx> {
     ///   - 指针：不透明 void*（malloc/free/上下文句柄）。
     ///   - 结构体：仅「全整数/浮点字段、总大小 ≤16 字节」的小结构体按值传（C ABI）。
     ///   - 函数值：C 回调（裸函数指针）—— 仅无捕获顶层函数可传，实参处校验。
-    fn 校验外部参数类型(
+    fn validate_extern_param_type(
         &self,
         函数名: &str,
         参数名: &str,
-        t: Qi类型,
+        t: QiType,
     ) -> Result<(), String> {
         match t {
-            Qi类型::整数 | Qi类型::浮点数 | Qi类型::布尔 | Qi类型::字符串 | Qi类型::指针 => {
+            QiType::整数 | QiType::浮点数 | QiType::布尔 | QiType::字符串 | QiType::指针 => {
                 Ok(())
             }
             // 回调签名在**声明处**就校验：错在这里报，位置离 `外部` 块最近，
             // 比等到调用点才发现「传的函数不匹配」好定位。
-            Qi类型::函数值(idx) => self.校验回调签名(函数名, 参数名, idx),
-            Qi类型::结构体(idx) => self.校验小结构体(函数名, idx).map(|_| ()),
+            QiType::函数值(idx) => self.validate_callback_sig(函数名, 参数名, idx),
+            QiType::结构体(idx) => self.validate_small_struct(函数名, idx).map(|_| ()),
             _ => Err(format!(
                 "外部函数 {} 的参数 {} 类型不被 C FFI 支持 —— \
                  参数仅支持 整数/浮点数/布尔/字符串/指针/小结构体/函数指针",
@@ -188,15 +188,15 @@ impl<'ctx> 后端<'ctx> {
     /// C ABI 返回类型校验。v2 支持：整数/浮点数/布尔/空/指针/字符串(char*)/小结构体。
     ///   - 字符串(char*) 返回：调用点拷贝进 Qi 拥有的堆串（rc=1），全程 ARC 安全；
     ///     原 C 内存不碰（getenv 静态串安全；C malloc 的原串需用户按 指针 手动 free）。
-    fn 校验外部返回类型(&self, 函数名: &str, t: Qi类型) -> Result<(), String> {
+    fn validate_extern_ret_type(&self, 函数名: &str, t: QiType) -> Result<(), String> {
         match t {
-            Qi类型::整数
-            | Qi类型::浮点数
-            | Qi类型::布尔
-            | Qi类型::空
-            | Qi类型::指针
-            | Qi类型::字符串 => Ok(()),
-            Qi类型::结构体(idx) => self.校验小结构体(函数名, idx).map(|_| ()),
+            QiType::整数
+            | QiType::浮点数
+            | QiType::布尔
+            | QiType::空
+            | QiType::指针
+            | QiType::字符串 => Ok(()),
+            QiType::结构体(idx) => self.validate_small_struct(函数名, idx).map(|_| ()),
             _ => Err(format!(
                 "外部函数 {} 的返回类型不被 C FFI 支持 —— \
                  返回仅支持 整数/浮点数/布尔/空/指针/字符串(char*)/小结构体",
@@ -212,13 +212,15 @@ impl<'ctx> 后端<'ctx> {
     /// 而 C 回调传进来的是裸 `const char*`。让 Qi 函数按 字符串 收下它，
     /// 第一次读 header 就越界到字符串数据前面 —— 静默读坏内存，比编译期报错糟得多。
     /// 需要拿 C 串就声明成 指针，再自行拷贝。结构体/数组同理（布局不是 C 的）。
-    fn 校验回调签名(&self, 函数名: &str, 参数名: &str, idx: u32) -> Result<(), String> {
+    fn validate_callback_sig(
+        &self, 函数名: &str, 参数名: &str, idx: u32
+    ) -> Result<(), String> {
         let sig = self
             .符号
-            .函数值签名(idx)
+            .fn_value_sig(idx)
             .ok_or_else(|| format!("外部函数 {} 的回调参数 {} 签名缺失", 函数名, 参数名))?;
         for (i, pt) in sig.参数.iter().enumerate() {
-            if Self::外部abi槽(*pt).is_none() {
+            if Self::extern_abi_slots(*pt).is_none() {
                 return Err(format!(
                     "外部函数 {} 的回调参数 {} 第 {} 个形参类型 {} 不能出现在 C 回调签名里 —— \
                      回调形参只允许 整数/布尔/浮点数/指针（一个寄存器宽的标量）。\
@@ -226,17 +228,17 @@ impl<'ctx> 后端<'ctx> {
                     函数名,
                     参数名,
                     i + 1,
-                    self.符号.类型名(*pt)
+                    self.符号.type_name(*pt)
                 ));
             }
         }
-        if sig.返回 != Qi类型::空 && Self::外部abi槽(sig.返回).is_none() {
+        if sig.返回 != QiType::空 && Self::extern_abi_slots(sig.返回).is_none() {
             return Err(format!(
                 "外部函数 {} 的回调参数 {} 返回类型 {} 不能出现在 C 回调签名里 —— \
                  回调返回只允许 空/整数/布尔/浮点数/指针。",
                 函数名,
                 参数名,
-                self.符号.类型名(sig.返回)
+                self.符号.type_name(sig.返回)
             ));
         }
         Ok(())
@@ -245,11 +247,11 @@ impl<'ctx> 后端<'ctx> {
     /// C ABI 传参「槽」分类：同槽 = 同一类寄存器、同一宽度，互换安全。
     /// 0 = 整数寄存器(i64)、1 = 浮点寄存器(f64)、2 = 指针寄存器(void*)。
     /// 不可用作回调形参/返回的类型返回 None。
-    fn 外部abi槽(t: Qi类型) -> Option<u8> {
+    fn extern_abi_slots(t: QiType) -> Option<u8> {
         match t {
-            Qi类型::整数 | Qi类型::布尔 => Some(0),
-            Qi类型::浮点数 => Some(1),
-            Qi类型::指针 => Some(2),
+            QiType::整数 | QiType::布尔 => Some(0),
+            QiType::浮点数 => Some(1),
+            QiType::指针 => Some(2),
             _ => None,
         }
     }
@@ -257,14 +259,14 @@ impl<'ctx> 后端<'ctx> {
     /// 小结构体按值 C ABI 校验：字段全为 整数/浮点数/布尔，且总大小 ≤16 字节
     /// （每字段按 8 字节计 —— Qi 结构体字段全 8 字节槽）。返回 8 字节字段数（≤2）。
     /// 超范围报人话错误（大结构体 / 含指针·字符串·嵌套结构体字段留后续）。
-    fn 校验小结构体(&self, 函数名: &str, idx: u32) -> Result<usize, String> {
+    fn validate_small_struct(&self, 函数名: &str, idx: u32) -> Result<usize, String> {
         let info = self
             .符号
-            .结构体信息(idx)
+            .struct_info(idx)
             .ok_or_else(|| format!("外部函数 {} 引用了未知结构体", 函数名))?;
         for (名, ft) in info.字段名.iter().zip(info.字段类型.iter()) {
             match ft {
-                Qi类型::整数 | Qi类型::浮点数 | Qi类型::布尔 => {}
+                QiType::整数 | QiType::浮点数 | QiType::布尔 => {}
                 _ => {
                     return Err(format!(
                         "外部函数 {} 的结构体 {} 字段 {} 类型不支持按值传 C —— \
@@ -291,16 +293,16 @@ impl<'ctx> 后端<'ctx> {
 
     /// Qi 类型 → C ABI 的 LLVM 基础类型（布尔按 i64 传，C 侧当 int）。
     /// 仅对已通过校验的类型调用。
-    fn 外部llvm类型(&self, t: Qi类型) -> inkwell::types::BasicTypeEnum<'ctx> {
+    fn extern_llvm_type(&self, t: QiType) -> inkwell::types::BasicTypeEnum<'ctx> {
         match t {
-            Qi类型::整数 | Qi类型::布尔 => self.ctx.i64_type().into(),
-            Qi类型::浮点数 => self.ctx.f64_type().into(),
-            Qi类型::字符串 | Qi类型::指针 | Qi类型::函数值(_) => {
+            QiType::整数 | QiType::布尔 => self.ctx.i64_type().into(),
+            QiType::浮点数 => self.ctx.f64_type().into(),
+            QiType::字符串 | QiType::指针 | QiType::函数值(_) => {
                 self.ctx.ptr_type(AddressSpace::default()).into()
             }
             // 小结构体按值：用具名 LLVM struct 类型（{i64/f64 ...}），由 LLVM 走
             // SysV/AArch64 小结构体寄存器传参（≤16B INTEGER/SSE 类）。
-            Qi类型::结构体(idx) => self.外部结构体llvm(idx).into(),
+            QiType::结构体(idx) => self.extern_struct_llvm(idx).into(),
             // 校验已排除其余类型；防御性回退 i64。
             _ => self.ctx.i64_type().into(),
         }
@@ -308,17 +310,17 @@ impl<'ctx> 后端<'ctx> {
 
     /// 小结构体的按值 C ABI LLVM 类型：字段逐个映射为 i64/f64 组成的匿名 struct。
     /// 布尔按 i64（C int 宽化到 8 字节槽）。仅对已过 校验小结构体 的索引调用。
-    fn 外部结构体llvm(&self, idx: u32) -> inkwell::types::StructType<'ctx> {
+    fn extern_struct_llvm(&self, idx: u32) -> inkwell::types::StructType<'ctx> {
         let i64t = self.ctx.i64_type();
         let f64t = self.ctx.f64_type();
         let 字段: Vec<inkwell::types::BasicTypeEnum<'ctx>> = self
             .符号
-            .结构体信息(idx)
+            .struct_info(idx)
             .map(|info| {
                 info.字段类型
                     .iter()
                     .map(|ft| match ft {
-                        Qi类型::浮点数 => f64t.into(),
+                        QiType::浮点数 => f64t.into(),
                         _ => i64t.into(),
                     })
                     .collect()
@@ -329,10 +331,10 @@ impl<'ctx> 后端<'ctx> {
 
     /// 外部 C 函数调用降级。callee 已确认在 符号.外部函数 里。
     /// 按 C ABI 传参（字符串传 data ptr、布尔 zext 到 i64），返回不纳入 ARC。
-    pub(super) fn 生成外部调用(
+    pub(super) fn emit_extern_call(
         &mut self,
         call: &crate::parser::ast::FunctionCallExpression,
-    ) -> Result<Option<(BasicValueEnum<'ctx>, Qi类型)>, String> {
+    ) -> Result<Option<(BasicValueEnum<'ctx>, QiType)>, String> {
         let sig = self
             .符号
             .函数
@@ -364,27 +366,27 @@ impl<'ctx> 后端<'ctx> {
                 .and_then(|(ps, _)| ps.get(i).copied().flatten());
             match pt {
                 // 小结构体按值：从 Qi 堆结构体 load 出字段，组成 LLVM struct 值传入。
-                Qi类型::结构体(idx) => {
-                    let sv = self.外部装配结构体实参(a, idx)?;
+                QiType::结构体(idx) => {
+                    let sv = self.extern_pack_struct_arg(a, idx)?;
                     args.push(sv.into());
                     continue;
                 }
                 // C 回调：取无捕获顶层函数的裸 LLVM 函数指针（fat 闭包不行）。
-                Qi类型::函数值(idx) => {
-                    let fp = self.外部函数指针实参(a, &call.callee, idx)?;
+                QiType::函数值(idx) => {
+                    let fp = self.extern_fn_ptr_arg(a, &call.callee, idx)?;
                     args.push(fp.into());
                     continue;
                 }
                 _ => {}
             }
             let (v, vt) = self
-                .生成带期望(a, Some(pt))?
+                .emit_with_expected(a, Some(pt))?
                 .ok_or_else(|| "外部函数实参无值".to_string())?;
             // 先按 Qi 语义协调到形参类型（int↔float、ptr 句柄等），再补 C ABI 加宽。
-            let v = self.协调到类型(v, vt, pt)?;
+            let v = self.coerce_to_type(v, vt, pt)?;
             let v = match pt {
                 // 布尔：i1 → i64（C 侧当 int）。协调后若仍是窄整数则加宽。
-                Qi类型::布尔 => {
+                QiType::布尔 => {
                     let iv = v.into_int_value();
                     if iv.get_type().get_bit_width() < 64 {
                         self.builder
@@ -428,16 +430,16 @@ impl<'ctx> 后端<'ctx> {
                 .ok_or_else(|| "外部函数应有返回值".to_string())?
                 .into_int_value();
             let 扩展 = match 宽 {
-                C整数宽::有符号32 => self.builder.build_int_s_extend(rv, i64t, "c_i32ret_s"),
-                C整数宽::无符号32 => self.builder.build_int_z_extend(rv, i64t, "c_i32ret_u"),
+                CIntWidth::有符号32 => self.builder.build_int_s_extend(rv, i64t, "c_i32ret_s"),
+                CIntWidth::无符号32 => self.builder.build_int_z_extend(rv, i64t, "c_i32ret_u"),
             }
             .map_err(|e| e.to_string())?;
-            return Ok(Some((扩展.into(), Qi类型::整数)));
+            return Ok(Some((扩展.into(), QiType::整数)));
         }
 
         match sig.返回 {
-            Qi类型::空 => Ok(None),
-            Qi类型::布尔 => {
+            QiType::空 => Ok(None),
+            QiType::布尔 => {
                 // C 返回 int(i64) → 截回 i1（!= 0）。
                 let rv = cs
                     .try_as_basic_value()
@@ -448,11 +450,11 @@ impl<'ctx> 后端<'ctx> {
                     .builder
                     .build_int_compare(inkwell::IntPredicate::NE, rv, i64t.const_zero(), "c2bool")
                     .map_err(|e| e.to_string())?;
-                Ok(Some((b.into(), Qi类型::布尔)))
+                Ok(Some((b.into(), QiType::布尔)))
             }
             // char* 返回：C 给的裸指针拷贝进 Qi 拥有的堆串（rc=1，带 magic header），
             // 全程 ARC 安全（原 C 内存不碰）。null → 空串。
-            Qi类型::字符串 => {
+            QiType::字符串 => {
                 let raw = cs
                     .try_as_basic_value()
                     .basic()
@@ -468,16 +470,16 @@ impl<'ctx> 后端<'ctx> {
                     .try_as_basic_value()
                     .basic()
                     .ok_or_else(|| "qi_string_from_cstr 未返回".to_string())?;
-                Ok(Some((owned, Qi类型::字符串)))
+                Ok(Some((owned, QiType::字符串)))
             }
             // 小结构体按值返回：C 给的 LLVM struct 值 store 进新 qi_obj 堆结构体（带 ARC header）。
-            Qi类型::结构体(idx) => {
+            QiType::结构体(idx) => {
                 let rv = cs
                     .try_as_basic_value()
                     .basic()
                     .ok_or_else(|| "外部函数应返回结构体".to_string())?;
-                let p = self.外部拆解结构体返回(rv, idx)?;
-                Ok(Some((p.into(), Qi类型::结构体(idx))))
+                let p = self.extern_unpack_struct_ret(rv, idx)?;
+                Ok(Some((p.into(), QiType::结构体(idx))))
             }
             其他 => {
                 let rv = cs
@@ -491,15 +493,15 @@ impl<'ctx> 后端<'ctx> {
 
     /// 小结构体实参装配：a 求值成 Qi 堆结构体(idx)，逐字段 load 组成按值 LLVM struct。
     /// 布尔字段 i1→i64 加宽；整数/浮点直读。
-    fn 外部装配结构体实参(
+    fn extern_pack_struct_arg(
         &mut self,
         a: &crate::parser::ast::AstNode,
         idx: u32,
     ) -> Result<BasicValueEnum<'ctx>, String> {
         let (v, vt) = self
-            .生成带期望(a, Some(Qi类型::结构体(idx)))?
+            .emit_with_expected(a, Some(QiType::结构体(idx)))?
             .ok_or_else(|| "外部结构体实参无值".to_string())?;
-        let 实idx = vt.结构体索引().ok_or_else(|| {
+        let 实idx = vt.struct_index().ok_or_else(|| {
             format!(
                 "外部函数结构体实参类型不符（期望结构体 {}，实为 {:?}）",
                 idx, vt
@@ -512,31 +514,31 @@ impl<'ctx> 后端<'ctx> {
             ));
         }
         let base = v.into_pointer_value();
-        let heap_st = self.取结构体llvm(idx)?;
-        let byval_ty = self.外部结构体llvm(idx);
+        let heap_st = self.get_struct_llvm(idx)?;
+        let byval_ty = self.extern_struct_llvm(idx);
         let i64t = self.ctx.i64_type();
         let 字段类型 = self
             .符号
-            .结构体信息(idx)
+            .struct_info(idx)
             .map(|s| s.字段类型.clone())
             .unwrap_or_default();
         let 字段名 = self
             .符号
-            .结构体信息(idx)
+            .struct_info(idx)
             .map(|s| s.字段名.clone())
             .unwrap_or_default();
         let mut agg = byval_ty.get_undef();
         for (fi, ft) in 字段类型.iter().enumerate() {
             let name = 字段名.get(fi).map(|s| s.as_str()).unwrap_or("f");
-            let fptr = self.字段指针(base, heap_st, fi as u32, name)?;
+            let fptr = self.field_ptr(base, heap_st, fi as u32, name)?;
             let llvmt = self
-                .llvm基础类型(*ft)
+                .llvm_basic_type(*ft)
                 .ok_or_else(|| "结构体字段类型无效".to_string())?;
             let mut fv = self
                 .builder
                 .build_load(llvmt, fptr, "sf")
                 .map_err(|e| e.to_string())?;
-            if *ft == Qi类型::布尔 {
+            if *ft == QiType::布尔 {
                 let iv = fv.into_int_value();
                 if iv.get_type().get_bit_width() < 64 {
                     fv = self
@@ -565,7 +567,7 @@ impl<'ctx> 后端<'ctx> {
     /// 传进来的 声明idx 是 `外部` 块里那个函数类型参数的签名索引 —— 拿它跟被传函数的
     /// 真实签名逐位比对。不比对的话，把一元函数塞给 C 的二元回调能默默编译过，
     /// C 按两个参数调用，第二个实参落在没人写过的寄存器上 → 用垃圾地址解引用。
-    fn 外部函数指针实参(
+    fn extern_fn_ptr_arg(
         &mut self,
         a: &crate::parser::ast::AstNode,
         callee: &str,
@@ -574,7 +576,7 @@ impl<'ctx> 后端<'ctx> {
         use crate::parser::ast::AstNode;
         let 声明 = self
             .符号
-            .函数值签名(声明idx)
+            .fn_value_sig(声明idx)
             .cloned()
             .ok_or_else(|| format!("外部函数 {} 的回调签名缺失", callee))?;
         if let AstNode::标识符表达式(id) = a {
@@ -583,10 +585,9 @@ impl<'ctx> 后端<'ctx> {
                 self.变量表.contains_key(&id.name) || self.全局变量表.contains_key(&id.name);
             if !是局部 {
                 // 按声明的形参个数解析：重载函数也能据此选中元数相符的那个。
-                if let Some((f, 实签)) = self.尝试解析用户函数(&id.name, 声明.参数.len())
-                {
+                if let Some((f, 实签)) = self.try_resolve_user_fn(&id.name, 声明.参数.len()) {
                     if let Some(实签) = 实签 {
-                        self.校验回调实参签名(callee, &id.name, &声明, &实签)?;
+                        self.validate_callback_arg_sig(callee, &id.name, &声明, &实签)?;
                     }
                     return Ok(f.as_global_value().as_pointer_value());
                 }
@@ -607,12 +608,12 @@ impl<'ctx> 后端<'ctx> {
 
     /// 被传函数的真实签名 vs `外部` 块里声明的回调签名：元数必须相等，
     /// 每个形参与返回必须落在同一个 C ABI 槽（见 外部abi槽）。
-    fn 校验回调实参签名(
+    fn validate_callback_arg_sig(
         &self,
         callee: &str,
         函数名: &str,
-        声明: &函数签名,
-        实签: &函数签名,
+        声明: &FnSignature,
+        实签: &FnSignature,
     ) -> Result<(), String> {
         if 声明.参数.len() != 实签.参数.len() {
             return Err(format!(
@@ -626,30 +627,33 @@ impl<'ctx> 后端<'ctx> {
             ));
         }
         for (i, (期望, 实际)) in 声明.参数.iter().zip(实签.参数.iter()).enumerate() {
-            if Self::外部abi槽(*期望) != Self::外部abi槽(*实际) {
+            if Self::extern_abi_slots(*期望) != Self::extern_abi_slots(*实际) {
                 return Err(format!(
                     "外部函数 {} 的回调实参 {} 第 {} 个形参类型不符 —— \
                      声明是 {}，{} 收的是 {}。两者 C ABI 槽不同，不能互换。",
                     callee,
                     函数名,
                     i + 1,
-                    self.符号.类型名(*期望),
+                    self.符号.type_name(*期望),
                     函数名,
-                    self.符号.类型名(*实际)
+                    self.符号.type_name(*实际)
                 ));
             }
         }
         // 返回：空↔非空绝不能混（C 会去读一个没人写的返回寄存器）。
         // 非空之间按槽比对。
-        let (期望槽, 实际槽) = (Self::外部abi槽(声明.返回), Self::外部abi槽(实签.返回));
+        let (期望槽, 实际槽) = (
+            Self::extern_abi_slots(声明.返回),
+            Self::extern_abi_slots(实签.返回),
+        );
         if 期望槽 != 实际槽 {
             return Err(format!(
                 "外部函数 {} 的回调实参 {} 返回类型不符 —— 声明是 {}，{} 返回 {}。",
                 callee,
                 函数名,
-                self.符号.类型名(声明.返回),
+                self.符号.type_name(声明.返回),
                 函数名,
-                self.符号.类型名(实签.返回)
+                self.符号.type_name(实签.返回)
             ));
         }
         Ok(())
@@ -657,27 +661,27 @@ impl<'ctx> 后端<'ctx> {
 
     /// 小结构体返回拆解：C 给的按值 LLVM struct 存进新 qi_obj 堆结构体（带 ARC header），
     /// 返回堆指针（类型 结构体(idx)，OWNED rc=1）。布尔字段 i64→i1 截断。
-    fn 外部拆解结构体返回(
+    fn extern_unpack_struct_ret(
         &mut self,
         rv: BasicValueEnum<'ctx>,
         idx: u32,
     ) -> Result<inkwell::values::PointerValue<'ctx>, String> {
-        let heap_st = self.取结构体llvm(idx)?;
+        let heap_st = self.get_struct_llvm(idx)?;
         let 字段类型 = self
             .符号
-            .结构体信息(idx)
+            .struct_info(idx)
             .map(|s| s.字段类型.clone())
             .unwrap_or_default();
         let 字段名 = self
             .符号
-            .结构体信息(idx)
+            .struct_info(idx)
             .map(|s| s.字段名.clone())
             .unwrap_or_default();
         let size = self
             .ctx
             .i64_type()
             .const_int((字段类型.len() as u64) * 8, false);
-        let alloc名 = if self.弧开() {
+        let alloc名 = if self.arc_enabled() {
             "qi_obj_alloc"
         } else {
             "qi_runtime_alloc"
@@ -701,7 +705,7 @@ impl<'ctx> 后端<'ctx> {
                 .builder
                 .build_extract_value(sv, fi as u32, "ex")
                 .map_err(|e| e.to_string())?;
-            if *ft == Qi类型::布尔 {
+            if *ft == QiType::布尔 {
                 let iv = fv.into_int_value();
                 let b = self
                     .builder
@@ -714,7 +718,7 @@ impl<'ctx> 后端<'ctx> {
                     .map_err(|e| e.to_string())?;
                 fv = b.into();
             }
-            let fptr = self.字段指针(base, heap_st, fi as u32, name)?;
+            let fptr = self.field_ptr(base, heap_st, fi as u32, name)?;
             self.builder
                 .build_store(fptr, fv)
                 .map_err(|e| e.to_string())?;

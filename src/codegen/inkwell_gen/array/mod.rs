@@ -6,29 +6,29 @@
 //! 仅支持同构标量元素（整数/浮点/布尔/指针）；嵌套/结构体元素按指针存。
 
 mod grow;
-use super::types::{Qi类型, 元素类型};
-use super::后端;
+use super::types::{ElemType, QiType};
+use super::CodegenBackend;
 use crate::parser::ast::{ArrayAccessExpression, ArrayLiteralExpression, AstNode};
 use inkwell::values::{BasicValue, BasicValueEnum, IntValue, PointerValue};
 
-impl<'ctx> 后端<'ctx> {
+impl<'ctx> CodegenBackend<'ctx> {
     /// `[a, b, c]` → 堆分配（长度头 + 元素）+ 逐元素 store，返回数组指针。
-    pub(super) fn 生成数组字面量(
+    pub(super) fn emit_array_literal(
         &mut self,
         arr: &ArrayLiteralExpression,
-    ) -> Result<(BasicValueEnum<'ctx>, Qi类型), String> {
+    ) -> Result<(BasicValueEnum<'ctx>, QiType), String> {
         // 先求值首元素，以实际降级结果定元素类型（兼容闭包字面量 `[闭包(...){...}]`、
         // 泛型调用等 `推断表达式类型` 尚未登记签名的表达式）。
-        let mut 首值: Option<(BasicValueEnum<'ctx>, Qi类型)> = None;
+        let mut 首值: Option<(BasicValueEnum<'ctx>, QiType)> = None;
         let 元素 = if let Some(first) = arr.elements.first() {
             let (v0, vt0) = self
-                .生成表达式(first)?
+                .emit_expr(first)?
                 .ok_or_else(|| "数组元素无值".to_string())?;
-            let e = 元素类型::从标量(vt0);
+            let e = ElemType::from_scalar(vt0);
             首值 = Some((v0, vt0));
             e
         } else {
-            元素类型::整数
+            ElemType::整数
         };
 
         let n = arr.elements.len() as u64;
@@ -36,7 +36,7 @@ impl<'ctx> 后端<'ctx> {
         // (n+1) 槽：0 号存长度，其余存元素，每槽 8 字节
         let size = i64t.const_int((n + 1) * 8, false);
         // QI_ARC=1：数组本体走 RC 对象分配器（见 结构体.rs 同款注释）
-        let alloc名 = if self.弧开() {
+        let alloc名 = if self.arc_enabled() {
             "qi_obj_alloc"
         } else {
             "qi_runtime_alloc"
@@ -55,37 +55,37 @@ impl<'ctx> 后端<'ctx> {
             .into_pointer_value();
 
         // 头部存长度
-        let head = self.槽指针(base, i64t.into(), 0)?;
+        let head = self.slot_ptr(base, i64t.into(), 0)?;
         let st = self
             .builder
             .build_store(head, i64t.const_int(n, false))
             .map_err(|e| e.to_string())?;
-        self.标记数组长度tbaa(st);
+        self.tag_array_len_tbaa(st);
 
-        let 元素llvm = self.元素llvm类型(元素);
+        let 元素llvm = self.elem_llvm_type(元素);
         for (i, e) in arr.elements.iter().enumerate() {
             let (mut v, vt) = if i == 0 {
                 首值.take().unwrap()
             } else {
-                self.生成表达式(e)?
+                self.emit_expr(e)?
                     .ok_or_else(|| "数组元素无值".to_string())?
             };
             // 隐式协调：整数→浮点提升、布尔(i1)→整数(i64) 加宽（[1, x>0] 混填）
-            v = self.协调到类型(v, vt, 元素.标量())?;
+            v = self.coerce_to_type(v, vt, 元素.scalar())?;
             // ARC：RC 值（字符串/结构体/数组/闭包）存进元素槽 —— BORROWED retain /
             // OWNED 转移。本体归零时 qi.release.arr.p 逐槽动态释放。
-            if self.弧开() && v.is_pointer_value() {
-                self.弧存入槽2(v, e, vt);
+            if self.arc_enabled() && v.is_pointer_value() {
+                self.arc_store_rc_slot(v, e, vt);
             }
             // 元素偏移 +1（跳过长度头）
-            let slot = self.槽指针(base, 元素llvm, (i as u64) + 1)?;
+            let slot = self.slot_ptr(base, 元素llvm, (i as u64) + 1)?;
             let est = self
                 .builder
                 .build_store(slot, v)
                 .map_err(|e| e.to_string())?;
-            self.标记数组元素tbaa(est);
+            self.tag_array_elem_tbaa(est);
         }
-        Ok((base.into(), Qi类型::数组(元素)))
+        Ok((base.into(), QiType::数组(元素)))
     }
 
     /// `数组<T>(n)` → 按运行期长度分配，长度头写 n，元素槽清零。
@@ -96,19 +96,19 @@ impl<'ctx> 后端<'ctx> {
     ///
     /// 元素清零而不是留脏内存：RC 元素（字符串/结构体/数组）的槽必须是
     /// null 才安全 —— 本体归零时会逐槽 release，读到野指针就是段错误。
-    pub(super) fn 生成数组创建(
+    pub(super) fn emit_array_create(
         &mut self,
         cre: &crate::parser::ast::ArrayCreateExpression,
-    ) -> Result<(BasicValueEnum<'ctx>, Qi类型), String> {
+    ) -> Result<(BasicValueEnum<'ctx>, QiType), String> {
         let 元素 = match &cre.element_type {
             crate::parser::ast::TypeNode::数组类型(at) => {
-                元素类型::从标量(self.符号.解析类型(&at.element_type))
+                ElemType::from_scalar(self.符号.resolve_type(&at.element_type))
             }
-            _ => 元素类型::整数,
+            _ => ElemType::整数,
         };
         let i64t = self.ctx.i64_type();
         let (nv, _) = self
-            .生成表达式(&cre.length)?
+            .emit_expr(&cre.length)?
             .ok_or_else(|| "数组长度表达式无值".to_string())?;
         let n = nv.into_int_value();
 
@@ -134,7 +134,7 @@ impl<'ctx> 后端<'ctx> {
             .build_int_mul(槽数, i64t.const_int(8, false), "bytes")
             .map_err(|e| e.to_string())?;
 
-        let alloc名 = if self.弧开() {
+        let alloc名 = if self.arc_enabled() {
             "qi_obj_alloc"
         } else {
             "qi_runtime_alloc"
@@ -152,46 +152,46 @@ impl<'ctx> 后端<'ctx> {
             .ok_or_else(|| "alloc 未返回".to_string())?
             .into_pointer_value();
 
-        let head = self.槽指针(base, i64t.into(), 0)?;
+        let head = self.slot_ptr(base, i64t.into(), 0)?;
         let st = self
             .builder
             .build_store(head, n)
             .map_err(|e| e.to_string())?;
-        self.标记数组长度tbaa(st);
+        self.tag_array_len_tbaa(st);
 
         // 元素区清零：ARC 开启时 qi_obj_alloc 已经走 alloc_zeroed（OS 零页延迟映射），
         // 再 memset 会把大数组白清零两遍并迫使全部物理页提前缺页。仅非 ARC 路径补清零。
-        if !self.弧开() {
+        if !self.arc_enabled() {
             let 元素字节 = self
                 .builder
                 .build_int_mul(n, i64t.const_int(8, false), "elembytes")
                 .map_err(|e| e.to_string())?;
-            let 首元素 = self.槽指针(base, i64t.into(), 1)?;
+            let 首元素 = self.slot_ptr(base, i64t.into(), 1)?;
             self.builder
                 .build_memset(首元素, 8, self.ctx.i8_type().const_zero(), 元素字节)
                 .map_err(|e| e.to_string())?;
         }
 
-        Ok((base.into(), Qi类型::数组(元素)))
+        Ok((base.into(), QiType::数组(元素)))
     }
 
     /// `arr[idx]` → 越界检查 + GEP(idx+1) + load，返回元素值。
     /// 越界（含负下标、空数组）抛可捕获的「下标越界」异常，见 runtime_checks.rs。
-    pub(super) fn 生成数组访问(
+    pub(super) fn emit_array_access(
         &mut self,
         acc: &ArrayAccessExpression,
-    ) -> Result<(BasicValueEnum<'ctx>, Qi类型), String> {
+    ) -> Result<(BasicValueEnum<'ctx>, QiType), String> {
         let (av, at) = self
-            .生成表达式(&acc.array)?
+            .emit_expr(&acc.array)?
             .ok_or_else(|| "数组表达式无值".to_string())?;
-        if let Some((ke, ve)) = at.字典键值() {
-            return self.生成字典读取(av.into_pointer_value(), ke, ve, &acc.index);
+        if let Some((ke, ve)) = at.dict_key_val() {
+            return self.emit_dict_get(av.into_pointer_value(), ke, ve, &acc.index);
         }
         reject_non_indexable(at)?;
-        let 元素 = at.数组元素().unwrap_or(元素类型::整数);
+        let 元素 = at.array_elem().unwrap_or(ElemType::整数);
         let base = as_array_pointer(av)?;
         let (iv, _) = self
-            .生成表达式(&acc.index)?
+            .emit_expr(&acc.index)?
             .ok_or_else(|| "数组下标无值".to_string())?;
         let index = self.emit_index_check(base, index_as_int(iv)?)?;
 
@@ -201,16 +201,16 @@ impl<'ctx> 后端<'ctx> {
             .builder
             .build_int_add(index, one, "idx1")
             .map_err(|e| e.to_string())?;
-        let 元素llvm = self.元素llvm类型(元素);
-        let slot = self.槽指针动态(base, 元素llvm, 偏移)?;
+        let 元素llvm = self.elem_llvm_type(元素);
+        let slot = self.slot_ptr_dyn(base, 元素llvm, 偏移)?;
         let v = self
             .builder
             .build_load(元素llvm, slot, "arrget")
             .map_err(|e| e.to_string())?;
         if let Some(inst) = v.as_instruction_value() {
-            self.标记数组元素tbaa(inst);
+            self.tag_array_elem_tbaa(inst);
         }
-        Ok((v, 元素.标量()))
+        Ok((v, 元素.scalar()))
     }
 
     /// Emit array slicing `arr[start..end]` / `arr[..end]` / `arr[start..]` / `arr[..]` / `arr[start 到 end]`.
@@ -218,19 +218,19 @@ impl<'ctx> 后端<'ctx> {
     pub(super) fn emit_array_slice(
         &mut self,
         sl: &crate::parser::ast::ArraySliceExpression,
-    ) -> Result<(BasicValueEnum<'ctx>, Qi类型), String> {
+    ) -> Result<(BasicValueEnum<'ctx>, QiType), String> {
         let func = self
             .builder
             .get_insert_block()
             .and_then(|b| b.get_parent())
             .ok_or_else(|| "数组切片：缺少当前函数上下文".to_string())?;
         let (av, at) = self
-            .生成表达式(&sl.array)?
+            .emit_expr(&sl.array)?
             .ok_or_else(|| "数组切片的目标表达式无值".to_string())?;
-        let Some(elem) = at.数组元素() else {
+        let Some(elem) = at.array_elem() else {
             return Err(format!(
                 "切片语法 `[起..止]` 仅支持数组，实际类型为 {}",
-                self.符号.类型名(at)
+                self.符号.type_name(at)
             ));
         };
         let src_base = as_array_pointer(av)?;
@@ -238,7 +238,7 @@ impl<'ctx> 后端<'ctx> {
         let zero = i64t.const_zero();
         let one = i64t.const_int(1, false);
 
-        let src_head = self.槽指针(src_base, i64t.into(), 0)?;
+        let src_head = self.slot_ptr(src_base, i64t.into(), 0)?;
         let len = self
             .builder
             .build_load(i64t, src_head, "slice.len")
@@ -249,7 +249,7 @@ impl<'ctx> 后端<'ctx> {
         let raw_start = match &sl.start {
             Some(s_expr) => {
                 let (sv, _) = self
-                    .生成表达式(s_expr)?
+                    .emit_expr(s_expr)?
                     .ok_or_else(|| "切片起始下标无值".to_string())?;
                 index_as_int(sv)?
             }
@@ -278,7 +278,7 @@ impl<'ctx> 后端<'ctx> {
         let raw_end = match &sl.end {
             Some(e_expr) => {
                 let (ev, _) = self
-                    .生成表达式(e_expr)?
+                    .emit_expr(e_expr)?
                     .ok_or_else(|| "切片结束下标无值".to_string())?;
                 let mut e_i = index_as_int(ev)?;
                 if sl.inclusive {
@@ -323,7 +323,7 @@ impl<'ctx> 后端<'ctx> {
             .build_int_mul(slots, i64t.const_int(8, false), "slice.bytes")
             .map_err(|e| e.to_string())?;
 
-        let alloc_name = if self.弧开() {
+        let alloc_name = if self.arc_enabled() {
             "qi_obj_alloc"
         } else {
             "qi_runtime_alloc"
@@ -341,15 +341,15 @@ impl<'ctx> 后端<'ctx> {
             .ok_or_else(|| "切片分配未返回指针".to_string())?
             .into_pointer_value();
 
-        let dst_head = self.槽指针(dst_base, i64t.into(), 0)?;
+        let dst_head = self.slot_ptr(dst_base, i64t.into(), 0)?;
         let hst = self
             .builder
             .build_store(dst_head, new_len)
             .map_err(|e| e.to_string())?;
-        self.标记数组长度tbaa(hst);
+        self.tag_array_len_tbaa(hst);
 
         // Copy elements in a tight loop: dst[k + 1] = src[start + k + 1] (retaining RC elements).
-        let idx_slot = self.入口块alloca(i64t.into(), "slice.k")?;
+        let idx_slot = self.entry_block_alloca(i64t.into(), "slice.k")?;
         self.builder
             .build_store(idx_slot, zero)
             .map_err(|e| e.to_string())?;
@@ -376,8 +376,8 @@ impl<'ctx> 后端<'ctx> {
             .map_err(|e| e.to_string())?;
 
         self.builder.position_at_end(body_bb);
-        let elem_llvm = self.元素llvm类型(elem);
-        let elem_qi = elem.标量();
+        let elem_llvm = self.elem_llvm_type(elem);
+        let elem_qi = elem.scalar();
         let src_off = self
             .builder
             .build_int_add(start, k, "src.idx")
@@ -386,24 +386,27 @@ impl<'ctx> 后端<'ctx> {
             .builder
             .build_int_add(src_off, one, "src.idx1")
             .map_err(|e| e.to_string())?;
-        let src_slot = self.槽指针动态(src_base, elem_llvm, src_off1)?;
+        let src_slot = self.slot_ptr_dyn(src_base, elem_llvm, src_off1)?;
         let elem_val = self
             .builder
             .build_load(elem_llvm, src_slot, "slice.elem")
             .map_err(|e| e.to_string())?;
-        if self.弧开() && super::ownership::是RC类型(elem_qi) && elem_val.is_pointer_value() {
-            self.弧retain任意(elem_val, elem_qi);
+        if self.arc_enabled()
+            && super::ownership::is_rc_type(elem_qi)
+            && elem_val.is_pointer_value()
+        {
+            self.arc_retain_any(elem_val, elem_qi);
         }
         let dst_off1 = self
             .builder
             .build_int_add(k, one, "dst.idx1")
             .map_err(|e| e.to_string())?;
-        let dst_slot = self.槽指针动态(dst_base, elem_llvm, dst_off1)?;
+        let dst_slot = self.slot_ptr_dyn(dst_base, elem_llvm, dst_off1)?;
         let dst_st = self
             .builder
             .build_store(dst_slot, elem_val)
             .map_err(|e| e.to_string())?;
-        self.标记数组元素tbaa(dst_st);
+        self.tag_array_elem_tbaa(dst_st);
         let next_k = self
             .builder
             .build_int_add(k, one, "k.next")
@@ -417,7 +420,7 @@ impl<'ctx> 后端<'ctx> {
 
         self.builder.position_at_end(done_bb);
         // Release source array if it was an OWNED temporary (all copied RC elements already retained).
-        self.弧消费后释放2(av, at, &sl.array);
+        self.arc_release_if_owned(av, at, &sl.array);
         Ok((dst_base.into(), at))
     }
 
@@ -425,24 +428,24 @@ impl<'ctx> 后端<'ctx> {
     /// 越界检查与下标读取一致（越界抛异常，不写内存）。
     /// ARC：元素是 RC 类型（字符串/结构体等）时 retain 新值 → release 槽旧值 →
     /// store（与 结构体.rs 字段覆写同款顺序，自赋值安全）。
-    pub(super) fn 生成数组元素赋值(
+    pub(super) fn emit_array_elem_assign(
         &mut self,
         acc: &ArrayAccessExpression,
         value: &AstNode,
-    ) -> Result<(BasicValueEnum<'ctx>, Qi类型), String> {
+    ) -> Result<(BasicValueEnum<'ctx>, QiType), String> {
         // 链式下标赋值 甲[i][j] = x / 甲[i][j][k] = x / 字典[k] = x：先求值内层表达式得到真实类型，
         // 若是字典或数组则原地写槽，否则由下面的 reject_non_indexable / as_array_pointer 报错。
         let (av, at) = self
-            .生成表达式(&acc.array)?
+            .emit_expr(&acc.array)?
             .ok_or_else(|| "数组表达式无值".to_string())?;
-        if let Some((ke, ve)) = at.字典键值() {
-            return self.生成字典赋值(av.into_pointer_value(), ke, ve, &acc.index, value);
+        if let Some((ke, ve)) = at.dict_key_val() {
+            return self.emit_dict_set(av.into_pointer_value(), ke, ve, &acc.index, value);
         }
         reject_non_indexable(at)?;
-        let 元素 = at.数组元素().unwrap_or(元素类型::整数);
+        let 元素 = at.array_elem().unwrap_or(ElemType::整数);
         let base = as_array_pointer(av)?;
         let (iv, _) = self
-            .生成表达式(&acc.index)?
+            .emit_expr(&acc.index)?
             .ok_or_else(|| "数组下标无值".to_string())?;
         let index = self.emit_index_check(base, index_as_int(iv)?)?;
 
@@ -452,59 +455,57 @@ impl<'ctx> 后端<'ctx> {
             .builder
             .build_int_add(index, one, "idx1")
             .map_err(|e| e.to_string())?;
-        let 元素llvm = self.元素llvm类型(元素);
-        let slot = self.槽指针动态(base, 元素llvm, 偏移)?;
+        let 元素llvm = self.elem_llvm_type(元素);
+        let slot = self.slot_ptr_dyn(base, 元素llvm, 偏移)?;
 
         let (mut v, vt) = self
-            .生成表达式(value)?
+            .emit_expr(value)?
             .ok_or_else(|| "下标赋值右值无值".to_string())?;
-        let 元素qi = 元素.标量();
+        let 元素qi = 元素.scalar();
         // 隐式协调：整数→浮点提升、布尔(i1)→整数(i64) 加宽
-        v = self.协调到类型(v, vt, 元素qi)?;
+        v = self.coerce_to_type(v, vt, 元素qi)?;
         // ARC：RC 元素槽覆写 —— 先 retain 新值（BORROWED 时；自赋值安全的
         // 关键顺序），再释放槽内旧值，最后 store。
-        if self.弧开() && v.is_pointer_value() {
-            self.弧存入槽2(v, value, 元素qi);
-            self.弧释放槽旧值2(slot, 元素qi)?;
+        if self.arc_enabled() && v.is_pointer_value() {
+            self.arc_store_rc_slot(v, value, 元素qi);
+            self.arc_release_old_rc_slot(slot, 元素qi)?;
         }
         let st = self
             .builder
             .build_store(slot, v)
             .map_err(|e| e.to_string())?;
-        self.标记数组元素tbaa(st);
+        self.tag_array_elem_tbaa(st);
         Ok((v, 元素qi))
     }
 
     /// `arr.长度` → 读长度头（i64）。
-    pub(super) fn 生成数组长度(
+    pub(super) fn emit_array_len(
         &mut self,
         base: PointerValue<'ctx>,
-    ) -> Result<(BasicValueEnum<'ctx>, Qi类型), String> {
+    ) -> Result<(BasicValueEnum<'ctx>, QiType), String> {
         let i64t = self.ctx.i64_type();
-        let head = self.槽指针(base, i64t.into(), 0)?;
+        let head = self.slot_ptr(base, i64t.into(), 0)?;
         let v = self
             .builder
             .build_load(i64t, head, "arrlen")
             .map_err(|e| e.to_string())?;
         if let Some(inst) = v.as_instruction_value() {
-            self.标记数组长度tbaa(inst);
+            self.tag_array_len_tbaa(inst);
         }
-        Ok((v, Qi类型::整数))
+        Ok((v, QiType::整数))
     }
 
     /// 元素的 LLVM 类型。
-    pub(super) fn 元素llvm类型(&self, e: 元素类型) -> inkwell::types::BasicTypeEnum<'ctx> {
+    pub(super) fn elem_llvm_type(&self, e: ElemType) -> inkwell::types::BasicTypeEnum<'ctx> {
         match e {
-            元素类型::浮点数 => self.ctx.f64_type().into(),
-            元素类型::布尔 => self.ctx.bool_type().into(),
-            元素类型::指针
-            | 元素类型::结构体(_)
-            | 元素类型::Nested(_)
-            | 元素类型::Dict(_)
-            | 元素类型::函数值(_) => {
-                self.ctx.ptr_type(inkwell::AddressSpace::default()).into()
-            }
-            元素类型::整数 => self.ctx.i64_type().into(),
+            ElemType::浮点数 => self.ctx.f64_type().into(),
+            ElemType::布尔 => self.ctx.bool_type().into(),
+            ElemType::指针
+            | ElemType::结构体(_)
+            | ElemType::Nested(_)
+            | ElemType::Dict(_)
+            | ElemType::函数值(_) => self.ctx.ptr_type(inkwell::AddressSpace::default()).into(),
+            ElemType::整数 => self.ctx.i64_type().into(),
         }
     }
 
@@ -515,7 +516,7 @@ impl<'ctx> 后端<'ctx> {
     /// wasm32 上指针 4 字节，`数组<字符串>` 的第 1 个元素就压在长度头的高 32 位上
     /// （`长度(k)` 读出 `(指针<<32)|2`，释放时按这个「长度」越界读 → 崩）。
     /// `elem_ty` 参数保留给调用方随后的 load/store 用，这里不再拿它算地址。
-    pub(super) fn 槽指针(
+    pub(super) fn slot_ptr(
         &self,
         base: PointerValue<'ctx>,
         _elem_ty: inkwell::types::BasicTypeEnum<'ctx>,
@@ -531,7 +532,7 @@ impl<'ctx> 后端<'ctx> {
     }
 
     /// 动态槽号的指针。
-    pub(super) fn 槽指针动态(
+    pub(super) fn slot_ptr_dyn(
         &self,
         base: PointerValue<'ctx>,
         _elem_ty: inkwell::types::BasicTypeEnum<'ctx>,
@@ -548,12 +549,12 @@ impl<'ctx> 后端<'ctx> {
 
 /// 明确不是数组的值不许下标：以前 `"abc"[1]` 把字符串字节当数组槽读，
 /// 读出 4294967297 这类垃圾（还会越过字符串末尾）。
-fn reject_non_indexable(t: Qi类型) -> Result<(), String> {
+fn reject_non_indexable(t: QiType) -> Result<(), String> {
     let kind = match t {
-        Qi类型::字符串 => "字符串",
-        Qi类型::浮点数 => "浮点数",
-        Qi类型::布尔 => "布尔",
-        Qi类型::结构体(_) => "结构体",
+        QiType::字符串 => "字符串",
+        QiType::浮点数 => "浮点数",
+        QiType::布尔 => "布尔",
+        QiType::结构体(_) => "结构体",
         _ => return Ok(()),
     };
     let hint = if kind == "字符串" {

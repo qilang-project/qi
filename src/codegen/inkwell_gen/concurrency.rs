@@ -7,8 +7,8 @@
 //!   trampoline 丢到 `qi_runtime_spawn_goroutine_with_args` 的 tokio 线程池执行。
 //!   fire-and-forget，同步靠通道 / 等待组。见 生成协程启动。
 
-use super::types::Qi类型;
-use super::后端;
+use super::types::QiType;
+use super::CodegenBackend;
 use crate::parser::ast::{
     AstNode, ChannelCreateExpression, ChannelReceiveExpression, ChannelSendExpression,
     ExpressionStatement, GoroutineSpawnExpression,
@@ -27,7 +27,7 @@ use inkwell::IntPredicate;
 ///
 /// 单独抽成自由函数，是为了让「实参个数不符」的诊断（表达式.rs 未定义分支）
 /// 跟生成走**同一张表**，不会各抄一份然后漂移。
-pub(super) fn 同步内建表(callee: &str) -> Option<(&'static str, &'static [char], bool)> {
+pub(super) fn sync_builtin_table(callee: &str) -> Option<(&'static str, &'static [char], bool)> {
     let r: (&'static str, &'static [char], bool) = match callee {
         "创建等待组" | "新建等待组" => ("qi_runtime_waitgroup_create", &[], true),
         "等待组增加" | "等待组添加" | "添加等待" => {
@@ -51,16 +51,16 @@ pub(super) fn 同步内建表(callee: &str) -> Option<(&'static str, &'static [c
     Some(r)
 }
 
-impl<'ctx> 后端<'ctx> {
+impl<'ctx> CodegenBackend<'ctx> {
     /// 同步 / 定时器内建（无模块限定的并发原语，如 创建等待组()、等待组完成(wg)）。
     /// 返回 None 表示不是这类内建。句柄一律按 整数(i64) 暴露给 Qi；FFI 侧句柄参数用 ptr。
     /// 名字表见 同步内建表（含「短名字易撞」的告诫）。
-    pub(super) fn 生成同步内建(
+    pub(super) fn emit_sync_builtin(
         &mut self,
         callee: &str,
         arguments: &[AstNode],
-    ) -> Result<Option<Option<(BasicValueEnum<'ctx>, Qi类型)>>, String> {
-        let Some((ffi, 参数种类, 返回句柄)) = 同步内建表(callee) else {
+    ) -> Result<Option<Option<(BasicValueEnum<'ctx>, QiType)>>, String> {
+        let Some((ffi, 参数种类, 返回句柄)) = sync_builtin_table(callee) else {
             return Ok(None);
         };
 
@@ -113,7 +113,7 @@ impl<'ctx> 后端<'ctx> {
         let mut args: Vec<BasicMetadataValueEnum> = Vec::new();
         for (i, k) in 参数种类.iter().enumerate() {
             let (v, _t) = self
-                .生成表达式(&arguments[i])?
+                .emit_expr(&arguments[i])?
                 .ok_or_else(|| "同步内建实参无值".to_string())?;
             match k {
                 'h' => {
@@ -154,7 +154,7 @@ impl<'ctx> 后端<'ctx> {
                         .builder
                         .build_ptr_to_int(v.into_pointer_value(), i64t, "p2h")
                         .map_err(|e| e.to_string())?;
-                    Ok(Some(Some((iv.into(), Qi类型::整数))))
+                    Ok(Some(Some((iv.into(), QiType::整数))))
                 } else {
                     // i32/i64 返回 → 统一扩到 i64
                     let iv = v.into_int_value();
@@ -165,7 +165,7 @@ impl<'ctx> 后端<'ctx> {
                     } else {
                         iv
                     };
-                    Ok(Some(Some((iv.into(), Qi类型::整数))))
+                    Ok(Some(Some((iv.into(), QiType::整数))))
                 }
             }
             None => Ok(Some(None)),
@@ -174,22 +174,22 @@ impl<'ctx> 后端<'ctx> {
 
     /// `通道<T>(cap)` → 句柄指针（Qi类型::通道(元素)，收发两端据元素类型装/还原）。
     /// cap 缺省 0（无缓冲）。
-    pub(super) fn 生成通道创建(
+    pub(super) fn emit_channel_create(
         &mut self,
         c: &ChannelCreateExpression,
-    ) -> Result<(BasicValueEnum<'ctx>, Qi类型), String> {
+    ) -> Result<(BasicValueEnum<'ctx>, QiType), String> {
         let cap = match &c.capacity {
             Some(e) => {
                 let (v, _t) = self
-                    .生成表达式(e)?
+                    .emit_expr(e)?
                     .ok_or_else(|| "通道容量无值".to_string())?;
                 v.into_int_value()
             }
             None => self.ctx.i64_type().const_zero(),
         };
-        let 元素 = super::types::元素类型::从标量(self.符号.解析类型(&c.element_type));
+        let 元素 = super::types::ElemType::from_scalar(self.符号.resolve_type(&c.element_type));
         // R3：协程模式用协程原生通道（单线程执行器内、非阻塞、i64 直传）。
-        let ffi = if self.协程开() {
+        let ffi = if self.coro_enabled() {
             "qi_coro_chan_new"
         } else {
             "qi_runtime_create_channel"
@@ -213,25 +213,25 @@ impl<'ctx> 后端<'ctx> {
             .try_as_basic_value()
             .basic()
             .ok_or_else(|| "create_channel 未返回".to_string())?;
-        Ok((ptr, Qi类型::通道(元素)))
+        Ok((ptr, QiType::通道(元素)))
     }
 
     /// `ch <- v` → qi_runtime_channel_send(ch_ptr, v_i64)。返回状态整数。
     /// 通道按值传输 i64：浮点 bitcast、字符串/结构体指针 ptr→int、布尔 zext ——
     /// 接收端按通道元素类型还原（生成通道接收）。
-    pub(super) fn 生成通道发送(
+    pub(super) fn emit_channel_send(
         &mut self,
         s: &ChannelSendExpression,
-    ) -> Result<(BasicValueEnum<'ctx>, Qi类型), String> {
-        let ch = self.求通道指针(&s.channel)?;
+    ) -> Result<(BasicValueEnum<'ctx>, QiType), String> {
+        let ch = self.eval_channel_ptr(&s.channel)?;
         let (v, t) = self
-            .生成表达式(&s.value)?
+            .emit_expr(&s.value)?
             .ok_or_else(|| "通道发送值无值".to_string())?;
         // ARC：发送即转移 —— BORROWED RC 值（字符串/结构体/数组）retain 后发；
         // OWNED 直接发。接收端把值当 OWNED 接收（表达式拥有RC 认 通道接收），
         // 净额平衡：发 +1（或转移），收端槽位/丢弃时 -1。
-        if self.弧开() && v.is_pointer_value() {
-            self.弧存入槽2(v, &s.value, t);
+        if self.arc_enabled() && v.is_pointer_value() {
+            self.arc_store_rc_slot(v, &s.value, t);
         }
         // 值 → i64 位模式（f64 bitcast / ptr ptrtoint / i1 zext）
         let i64t = self.ctx.i64_type();
@@ -241,14 +241,14 @@ impl<'ctx> 后端<'ctx> {
         // - 非协程上下文（goroutine 线程 / 入口 / 普通函数）：阻塞发送，满了等接收方腾位。
         //   以前这里也是 try_send 且不看返回值：带缓冲通道一写满，后面的值就丢了，
         //   接收方永远等不到 → 整个程序挂住。
-        let f = if self.协程开() {
+        let f = if self.coro_enabled() {
             let ptrt = self.ctx.ptr_type(AddressSpace::default());
             let ffi_name = if self.协程当前.is_some() {
                 "qi_coro_chan_try_send"
             } else {
                 "qi_coro_chan_send_blocking"
             };
-            self.取或声明函数(
+            self.get_or_declare_fn(
                 ffi_name,
                 self.ctx
                     .i32_type()
@@ -270,7 +270,7 @@ impl<'ctx> 后端<'ctx> {
 
         // R5 park-wake 背压：协程体内、有界通道满（try_send 返 1）→ 把当前协程连同值
         // park 进 send_waiters，挂起；接收方腾空位时补值并唤醒本协程（视作已发）。
-        if self.协程开() && self.协程当前.is_some() {
+        if self.coro_enabled() && self.协程当前.is_some() {
             let ptrt = self.ctx.ptr_type(AddressSpace::default());
             let func = self
                 .builder
@@ -292,7 +292,7 @@ impl<'ctx> 后端<'ctx> {
                 .build_conditional_branch(满, park_bb, done_bb)
                 .map_err(|e| e.to_string())?;
             self.builder.position_at_end(park_bb);
-            let park = self.取或声明函数(
+            let park = self.get_or_declare_fn(
                 "qi_coro_chan_park_send",
                 self.ctx
                     .void_type()
@@ -301,12 +301,12 @@ impl<'ctx> 后端<'ctx> {
             self.builder
                 .build_call(park, &[ch.into(), v64.into()], "")
                 .map_err(|e| e.to_string())?;
-            self.生成挂起点(false)?; // resume 后值已被接收方补进缓冲 → 视作已发送
+            self.emit_suspend_point(false)?; // resume 后值已被接收方补进缓冲 → 视作已发送
             self.builder
                 .build_unconditional_branch(done_bb)
                 .map_err(|e| e.to_string())?;
             self.builder.position_at_end(done_bb);
-            return Ok((self.ctx.i64_type().const_zero().into(), Qi类型::整数));
+            return Ok((self.ctx.i64_type().const_zero().into(), QiType::整数));
         }
 
         // i32 状态 → 扩到 i64
@@ -314,7 +314,7 @@ impl<'ctx> 后端<'ctx> {
             .builder
             .build_int_z_extend(r.into_int_value(), self.ctx.i64_type(), "st")
             .map_err(|e| e.to_string())?;
-        Ok((r64.into(), Qi类型::整数))
+        Ok((r64.into(), QiType::整数))
     }
 
     /// `<- ch` → runtime ABI：`receive(ch, &slot)` 把 slot 填成**指向 boxed i64 的指针**
@@ -322,29 +322,29 @@ impl<'ctx> 后端<'ctx> {
     ///   1) slot(ptr) 里 load 出 boxed 指针 `p`；
     ///   2) 从 `p` load 出真正的 i64 值。
     /// 只 load 一层会得到 boxed 指针本身（垃圾整数）——这是历史 bug 的根因。
-    pub(super) fn 生成通道接收(
+    pub(super) fn emit_channel_recv(
         &mut self,
         r: &ChannelReceiveExpression,
-    ) -> Result<(BasicValueEnum<'ctx>, Qi类型), String> {
+    ) -> Result<(BasicValueEnum<'ctx>, QiType), String> {
         // 通道表达式先生成，其 Qi 类型携带元素类型（通道<字符串> 等按位模式还原）
         let (chv, cht) = self
-            .生成表达式(&r.channel)?
+            .emit_expr(&r.channel)?
             .ok_or_else(|| "通道表达式无值".to_string())?;
-        let ch = self.通道值转指针(chv)?;
+        let ch = self.channel_val_to_ptr(chv)?;
         let i64t = self.ctx.i64_type();
         let ptrt = self.ctx.ptr_type(inkwell::AddressSpace::default());
 
         // ── R3：协程模式走协程原生通道 —— 值按 i64 单层直取（不 box）。空通道时：
         //    · 协程体内：让出+挂起（协作式，不占线程），resume 再试 → 唤醒语义；
         //    · 同步顶层：单步驱动执行器（qi_coro_step_once）让发送方协程产出后再试。
-        let v: inkwell::values::IntValue<'ctx> = if self.协程开() {
+        let v: inkwell::values::IntValue<'ctx> = if self.coro_enabled() {
             let func = self
                 .builder
                 .get_insert_block()
                 .and_then(|b| b.get_parent())
                 .ok_or_else(|| "通道接收：无当前函数".to_string())?;
-            let slot = self.入口块alloca(i64t.into(), "corecvslot")?;
-            let try_recv = self.取或声明函数(
+            let slot = self.entry_block_alloca(i64t.into(), "corecvslot")?;
+            let try_recv = self.get_or_declare_fn(
                 "qi_coro_chan_try_recv",
                 self.ctx
                     .i32_type()
@@ -387,21 +387,21 @@ impl<'ctx> 后端<'ctx> {
             if 在协程体内 {
                 // R5 park-wake：把当前协程 park 进通道 recv_waiters（不空转），发送方
                 // 到来时唤醒。挂起 → 控制权回 executor；resume 后回 check 重试 try_recv。
-                let park = self.取或声明函数(
+                let park = self.get_or_declare_fn(
                     "qi_coro_chan_park_recv",
                     self.ctx.void_type().fn_type(&[ptrt.into()], false),
                 );
                 self.builder
                     .build_call(park, &[ch.into()], "")
                     .map_err(|e| e.to_string())?;
-                self.生成挂起点(false)?;
+                self.emit_suspend_point(false)?;
                 self.builder
                     .build_unconditional_branch(check_bb)
                     .map_err(|e| e.to_string())?;
             } else {
                 // 非协程上下文：阻塞到有值（内部会顺手驱动就绪协程，对端是协程也能产出）。
                 // 以前是 step_once + try_recv 的忙等，对端是 goroutine 线程时空转吃满一核。
-                let recv = self.取或声明函数(
+                let recv = self.get_or_declare_fn(
                     "qi_coro_chan_recv_blocking",
                     self.ctx
                         .i32_type()
@@ -424,7 +424,7 @@ impl<'ctx> 后端<'ctx> {
         } else {
             // slot 存 *mut i64（boxed 值的指针）。entry 块 alloca：循环里反复
             // 接收不吃栈；FFI 每次调用前后完整写/读该槽，复用安全。
-            let slot = self.入口块alloca(ptrt.into(), "recvslot")?;
+            let slot = self.entry_block_alloca(ptrt.into(), "recvslot")?;
             let f = self
                 .module
                 .get_function("qi_runtime_channel_receive")
@@ -445,7 +445,7 @@ impl<'ctx> 后端<'ctx> {
                 .into_int_value()
         };
         // 3) 按通道元素类型还原（send 侧按位模式装入 i64）
-        self.channel_bits_to_value(v, cht.通道元素())
+        self.channel_bits_to_value(v, cht.channel_elem())
     }
 
     /// 发送值 → 通道里传的 i64 位模式：f64 bitcast、指针 ptrtoint、窄整数（布尔 i1）zext。
@@ -482,42 +482,42 @@ impl<'ctx> 后端<'ctx> {
     pub(super) fn channel_bits_to_value(
         &mut self,
         v: inkwell::values::IntValue<'ctx>,
-        element: Option<super::types::元素类型>,
-    ) -> Result<(BasicValueEnum<'ctx>, Qi类型), String> {
-        use super::types::元素类型;
+        element: Option<super::types::ElemType>,
+    ) -> Result<(BasicValueEnum<'ctx>, QiType), String> {
+        use super::types::ElemType;
         let ptrt = self.ctx.ptr_type(AddressSpace::default());
         let Some(element) = element else {
-            return Ok((v.into(), Qi类型::整数));
+            return Ok((v.into(), QiType::整数));
         };
-        let (rv, rt): (BasicValueEnum<'ctx>, Qi类型) = match element {
-            元素类型::整数 => (v.into(), Qi类型::整数),
-            元素类型::浮点数 => (
+        let (rv, rt): (BasicValueEnum<'ctx>, QiType) = match element {
+            ElemType::整数 => (v.into(), QiType::整数),
+            ElemType::浮点数 => (
                 self.builder
                     .build_bit_cast(v, self.ctx.f64_type(), "bits2f")
                     .map_err(|e| e.to_string())?,
-                Qi类型::浮点数,
+                QiType::浮点数,
             ),
-            元素类型::布尔 => (
+            ElemType::布尔 => (
                 self.builder
                     .build_int_truncate(v, self.ctx.bool_type(), "i2b")
                     .map_err(|e| e.to_string())?
                     .into(),
-                Qi类型::布尔,
+                QiType::布尔,
             ),
-            元素类型::指针 => (
+            ElemType::指针 => (
                 self.builder
                     .build_int_to_ptr(v, ptrt, "i2p")
                     .map_err(|e| e.to_string())?
                     .into(),
-                Qi类型::字符串,
+                QiType::字符串,
             ),
-            元素类型::结构体(_) | 元素类型::Nested(_) | 元素类型::Dict(_) | 元素类型::函数值(_) => {
+            ElemType::结构体(_) | ElemType::Nested(_) | ElemType::Dict(_) | ElemType::函数值(_) => {
                 (
                     self.builder
                         .build_int_to_ptr(v, ptrt, "i2p")
                         .map_err(|e| e.to_string())?
                         .into(),
-                    element.标量(),
+                    element.scalar(),
                 )
             }
         };
@@ -534,23 +534,23 @@ impl<'ctx> 后端<'ctx> {
     ///    成 fat obj → 从 fat[0] 取闭包 fn_ptr → 调 fn(fat)（无用户参）。
     /// 3. 栈上放 `[1 x i64] = [ ptrtoint(g) ]`，调
     ///    `qi_runtime_spawn_goroutine_with_args(qi_go_tramp, 数组指针, 1)`。
-    pub(super) fn 生成协程启动(
+    pub(super) fn emit_goroutine_spawn(
         &mut self,
         g: &GoroutineSpawnExpression,
-    ) -> Result<Option<(BasicValueEnum<'ctx>, Qi类型)>, String> {
+    ) -> Result<Option<(BasicValueEnum<'ctx>, QiType)>, String> {
         // R3 统一：`启动 <协程函数调用>` → 入同一 M:N 协程执行器（而非 tokio 池）。
         // 调用点代码本身就会 ramp+qi_coro_spawn（把协程排进 PENDING），这里生成表达式
         // 并丢弃返回的 coro future 即完成「fire-and-forget 调度到执行器」。父协程之后
         // 让出（等待/通道挂起）时执行器轮转即会驱动它。非协程调用仍走下面的 tokio 路径。
         if let AstNode::函数调用表达式(call) = &*g.expression {
-            if self.调用是协程(call) {
-                self.生成表达式(&g.expression)?;
+            if self.call_is_coro(call) {
+                self.emit_expr(&g.expression)?;
                 return Ok(None);
             }
         }
         if let AstNode::方法调用表达式(mc) = &*g.expression {
-            if self.方法调用是协程(mc) {
-                self.生成表达式(&g.expression)?;
+            if self.method_call_is_coro(mc) {
+                self.emit_expr(&g.expression)?;
                 return Ok(None);
             }
         }
@@ -563,15 +563,15 @@ impl<'ctx> 后端<'ctx> {
             expression: g.expression.clone(),
             span: g.span.clone(),
         })];
-        let 闭包obj = self.合成nullary闭包(body, g.span)?;
+        let 闭包obj = self.synth_nullary_closure(body, g.span)?;
 
         // 2. 共享 trampoline
-        let tramp = self.取协程trampoline()?;
+        let tramp = self.get_goroutine_trampoline()?;
 
         // 3. 栈上 i64 = ptrtoint(闭包obj)；其指针即 1 元素 args 数组（*const i64）。
         //    runtime 侧会把这 1 个 i64 拷贝走，故用栈 alloca 安全（spawn 时读取即拷贝）。
         //    entry 块 alloca：循环里反复 启动 不吃栈；spawn 调用即拷贝，复用安全。
-        let 数组 = self.入口块alloca(i64t.into(), "go_args")?;
+        let 数组 = self.entry_block_alloca(i64t.into(), "go_args")?;
         let obj_i = self
             .builder
             .build_ptr_to_int(闭包obj, i64t, "obj2i")
@@ -594,21 +594,21 @@ impl<'ctx> 后端<'ctx> {
 
     /// 共享协程 trampoline `fn qi_go_tramp(args: *const i64)`：
     /// 读 args[0] → inttoptr 成 fat obj → fat[0] 取闭包 fn_ptr → 调 fn(fat)。幂等。
-    fn 取协程trampoline(&mut self) -> Result<PointerValue<'ctx>, String> {
-        const 名: &str = "qi_go_tramp";
-        if let Some(f) = self.module.get_function(名) {
+    fn get_goroutine_trampoline(&mut self) -> Result<PointerValue<'ctx>, String> {
+        const NAME: &str = "qi_go_tramp";
+        if let Some(f) = self.module.get_function(NAME) {
             return Ok(f.as_global_value().as_pointer_value());
         }
         let i64t = self.ctx.i64_type();
         let ptrt = self.ctx.ptr_type(AddressSpace::default());
         let fn_type = self.ctx.void_type().fn_type(&[ptrt.into()], false);
-        let tramp = self.module.add_function(名, fn_type, None);
+        let tramp = self.module.add_function(NAME, fn_type, None);
 
         let 保存 = self.builder.get_insert_block();
         // 这个 trampoline 是在某条语句中途合成的：它没有 DISubprogram，
         // 继承外层的调试位置会被 verifier 拦下。摘下来、出去时放回去 ——
         // 只清不放回也不行，外层这条语句剩下的调用就没位置了。
-        let 调试位置 = self.调试_暂离();
+        let 调试位置 = self.dbg_suspend_loc();
         let entry = self.ctx.append_basic_block(tramp, "entry");
         self.builder.position_at_end(entry);
 
@@ -646,7 +646,7 @@ impl<'ctx> 后端<'ctx> {
         // ARC（E1）：spawn 是发送即转移 —— 闭包 obj 的 +1（创建时 rc=1）随
         // spawn 移交 goroutine；体跑完在此释放（归零调 env dtor 级联释放捕获）。
         // 跨线程 refcount 是 AtomicI64，安全。QI_ARC=0 不释放（与旧行为一致）。
-        if self.弧开() {
+        if self.arc_enabled() {
             if let Some(rel) = self.module.get_function("qi_closure_release") {
                 self.builder
                     .build_call(rel, &[obj.into()], "")
@@ -658,12 +658,12 @@ impl<'ctx> 后端<'ctx> {
         if let Some(bb) = 保存 {
             self.builder.position_at_end(bb);
         }
-        self.调试_归位(调试位置);
+        self.dbg_restore_loc(调试位置);
         Ok(tramp.as_global_value().as_pointer_value())
     }
 
     /// 幂等取/声明模块级函数原型。
-    pub(super) fn 取或声明函数(
+    pub(super) fn get_or_declare_fn(
         &mut self,
         name: &str,
         ft: inkwell::types::FunctionType<'ctx>,
@@ -675,18 +675,18 @@ impl<'ctx> 后端<'ctx> {
     }
 
     /// 求通道句柄的 ptr 值（通道值是 ptr；旧式整数句柄转回 ptr 传给运行时）。
-    pub(super) fn 求通道指针(
+    pub(super) fn eval_channel_ptr(
         &mut self,
         node: &AstNode,
     ) -> Result<inkwell::values::PointerValue<'ctx>, String> {
         let (v, _t) = self
-            .生成表达式(node)?
+            .emit_expr(node)?
             .ok_or_else(|| "通道表达式无值".to_string())?;
-        self.通道值转指针(v)
+        self.channel_val_to_ptr(v)
     }
 
     /// 通道值 → ptr（ptr 原样；i64 句柄 int_to_ptr）。
-    pub(super) fn 通道值转指针(
+    pub(super) fn channel_val_to_ptr(
         &mut self,
         v: BasicValueEnum<'ctx>,
     ) -> Result<inkwell::values::PointerValue<'ctx>, String> {

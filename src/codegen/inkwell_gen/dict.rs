@@ -7,33 +7,33 @@
 //!   （如 `qi_string_free` / `qi.release.s<i>` / `qi.release.arr.*` / `qi_dict_release`），
 //!   覆写、删除、清空、引用归零均自动级联释放，零泄漏。
 
-use super::type_check::推断表达式类型;
-use super::types::{Qi类型, 元素类型};
-use super::后端;
+use super::type_check::infer_expr_type;
+use super::types::{ElemType, QiType};
+use super::CodegenBackend;
 use crate::parser::ast::{AstNode, DictCreateExpression};
 use inkwell::values::{BasicValueEnum, IntValue, PointerValue};
 use inkwell::{AddressSpace, IntPredicate};
 
-impl<'ctx> 后端<'ctx> {
+impl<'ctx> CodegenBackend<'ctx> {
     /// `新建 字典<K, V>()` / `新建 字典<K, V> {}` / `新建 字典<K, V> { k => v, ... }`
-    pub(super) fn 生成字典创建(
+    pub(super) fn emit_dict_create(
         &mut self,
         cre: &DictCreateExpression,
-    ) -> Result<(BasicValueEnum<'ctx>, Qi类型), String> {
-        let k_ty = self.符号.解析类型(&cre.key_type);
-        let v_ty = self.符号.解析类型(&cre.value_type);
-        校验字典键类型(k_ty)?;
+    ) -> Result<(BasicValueEnum<'ctx>, QiType), String> {
+        let k_ty = self.符号.resolve_type(&cre.key_type);
+        let v_ty = self.符号.resolve_type(&cre.value_type);
+        validate_dict_key_type(k_ty)?;
 
-        let k_elem = 元素类型::从标量(k_ty);
-        let v_elem = 元素类型::从标量(v_ty);
-        let dict_ty = Qi类型::字典类型(k_elem, v_elem);
+        let k_elem = ElemType::from_scalar(k_ty);
+        let v_elem = ElemType::from_scalar(v_ty);
+        let dict_ty = QiType::dict_type(k_elem, v_elem);
 
         let i64t = self.ctx.i64_type();
-        let key_is_str = i64t.const_int(u64::from(k_ty == Qi类型::字符串), false);
-        let val_rc = self.弧开() && super::ownership::是RC类型(v_ty);
+        let key_is_str = i64t.const_int(u64::from(k_ty == QiType::字符串), false);
+        let val_rc = self.arc_enabled() && super::ownership::is_rc_type(v_ty);
         let val_is_rc = i64t.const_int(u64::from(val_rc), false);
         let val_dtor = if val_rc {
-            self.rc释放函数指针(v_ty)
+            self.rc_release_fn_ptr(v_ty)
         } else {
             self.ctx.ptr_type(AddressSpace::default()).const_null()
         };
@@ -56,30 +56,30 @@ impl<'ctx> 后端<'ctx> {
             .into_pointer_value();
 
         for (k_node, v_node) in &cre.entries {
-            self.字典写入条目(ptr, k_elem, v_elem, k_node, v_node)?;
+            self.dict_insert_entry(ptr, k_elem, v_elem, k_node, v_node)?;
         }
 
         Ok((ptr.into(), dict_ty))
     }
 
     /// `d[k]` 读取（BORROWED；字符串值缺键返回不朽空串 `""`，其余缺键返回 0 / 0.0 / 假 / null）。
-    pub(super) fn 生成字典读取(
+    pub(super) fn emit_dict_get(
         &mut self,
         dict_ptr: PointerValue<'ctx>,
-        k_elem: 元素类型,
-        v_elem: 元素类型,
+        k_elem: ElemType,
+        v_elem: ElemType,
         index_node: &AstNode,
-    ) -> Result<(BasicValueEnum<'ctx>, Qi类型), String> {
-        let k_ty = k_elem.标量();
-        let v_ty = v_elem.标量();
+    ) -> Result<(BasicValueEnum<'ctx>, QiType), String> {
+        let k_ty = k_elem.scalar();
+        let v_ty = v_elem.scalar();
         let (kv, kt) = self
-            .生成表达式(index_node)?
+            .emit_expr(index_node)?
             .ok_or_else(|| "字典键表达式无值".to_string())?;
-        let kv_coerced = self.协调到类型(kv, kt, k_ty)?;
-        let k_i64 = self.值打包为i64(kv_coerced, k_ty)?;
+        let kv_coerced = self.coerce_to_type(kv, kt, k_ty)?;
+        let k_i64 = self.pack_val_to_i64(kv_coerced, k_ty)?;
 
-        let use_rc_key = self.弧开() && k_ty == Qi类型::字符串;
-        let result = if v_ty == Qi类型::字符串 {
+        let use_rc_key = self.arc_enabled() && k_ty == QiType::字符串;
+        let result = if v_ty == QiType::字符串 {
             let fname = if use_rc_key {
                 "qi_dict_get_str_rc_str"
             } else {
@@ -114,54 +114,53 @@ impl<'ctx> 后端<'ctx> {
                 .basic()
                 .ok_or_else(|| format!("{} 未返回", fname))?
                 .into_int_value();
-            self.i64解包为值(raw, v_ty)?
+            self.unpack_i64_to_val(raw, v_ty)?
         };
 
         // 键若是 OWNED 临时字符串，用完即放
-        self.弧消费后释放2(kv_coerced, k_ty, index_node);
+        self.arc_release_if_owned(kv_coerced, k_ty, index_node);
         Ok((result, v_ty))
     }
 
     /// `d[k] = v` 写入，返回写入的值（BORROWED）。
-    pub(super) fn 生成字典赋值(
+    pub(super) fn emit_dict_set(
         &mut self,
         dict_ptr: PointerValue<'ctx>,
-        k_elem: 元素类型,
-        v_elem: 元素类型,
+        k_elem: ElemType,
+        v_elem: ElemType,
         index_node: &AstNode,
         value_node: &AstNode,
-    ) -> Result<(BasicValueEnum<'ctx>, Qi类型), String> {
-        let v_coerced =
-            self.字典写入条目(dict_ptr, k_elem, v_elem, index_node, value_node)?;
-        Ok((v_coerced, v_elem.标量()))
+    ) -> Result<(BasicValueEnum<'ctx>, QiType), String> {
+        let v_coerced = self.dict_insert_entry(dict_ptr, k_elem, v_elem, index_node, value_node)?;
+        Ok((v_coerced, v_elem.scalar()))
     }
 
     /// 内部通用写入：求值 key & val → 调 `qi_dict_set`（运行时 retain RC 值并释放旧值）→
     /// 释放 OWNED 临时 key/val（值已被字典持有 +1，所以返回 BORROWED 安全）。
-    fn 字典写入条目(
+    fn dict_insert_entry(
         &mut self,
         dict_ptr: PointerValue<'ctx>,
-        k_elem: 元素类型,
-        v_elem: 元素类型,
+        k_elem: ElemType,
+        v_elem: ElemType,
         key_node: &AstNode,
         val_node: &AstNode,
     ) -> Result<BasicValueEnum<'ctx>, String> {
-        let k_ty = k_elem.标量();
-        let v_ty = v_elem.标量();
+        let k_ty = k_elem.scalar();
+        let v_ty = v_elem.scalar();
 
         let (kv, kt) = self
-            .生成表达式(key_node)?
+            .emit_expr(key_node)?
             .ok_or_else(|| "字典键表达式无值".to_string())?;
-        let kv_coerced = self.协调到类型(kv, kt, k_ty)?;
-        let k_i64 = self.值打包为i64(kv_coerced, k_ty)?;
+        let kv_coerced = self.coerce_to_type(kv, kt, k_ty)?;
+        let k_i64 = self.pack_val_to_i64(kv_coerced, k_ty)?;
 
         let (vv, vt) = self
-            .生成表达式(val_node)?
+            .emit_expr(val_node)?
             .ok_or_else(|| "字典值表达式无值".to_string())?;
-        let vv_coerced = self.协调到类型(vv, vt, v_ty)?;
-        let v_i64 = self.值打包为i64(vv_coerced, v_ty)?;
+        let vv_coerced = self.coerce_to_type(vv, vt, v_ty)?;
+        let v_i64 = self.pack_val_to_i64(vv_coerced, v_ty)?;
 
-        let set_fn = if self.弧开() && k_ty == Qi类型::字符串 {
+        let set_fn = if self.arc_enabled() && k_ty == QiType::字符串 {
             "qi_dict_set_rc_str"
         } else {
             "qi_dict_set"
@@ -175,16 +174,16 @@ impl<'ctx> 后端<'ctx> {
             .map_err(|e| e.to_string())?;
 
         // 运行时已拷贝键串并 retain 了 RC 值，临时实参的 OWNED 引用在此归还
-        self.弧消费后释放2(kv_coerced, k_ty, key_node);
-        self.弧消费后释放2(vv_coerced, v_ty, val_node);
+        self.arc_release_if_owned(kv_coerced, k_ty, key_node);
+        self.arc_release_if_owned(vv_coerced, v_ty, val_node);
         Ok(vv_coerced)
     }
 
     /// `d.长度` → `qi_dict_len(d)`（整数）。
-    pub(super) fn 生成字典长度(
+    pub(super) fn emit_dict_len(
         &mut self,
         dict_ptr: PointerValue<'ctx>,
-    ) -> Result<(BasicValueEnum<'ctx>, Qi类型), String> {
+    ) -> Result<(BasicValueEnum<'ctx>, QiType), String> {
         let f = self
             .module
             .get_function("qi_dict_len")
@@ -196,28 +195,28 @@ impl<'ctx> 后端<'ctx> {
             .try_as_basic_value()
             .basic()
             .ok_or_else(|| "qi_dict_len 未返回".to_string())?;
-        Ok((v, Qi类型::整数))
+        Ok((v, QiType::整数))
     }
 
     /// 尝试把 `obj.方法(args)` 分发为泛型字典的内建方法。
     /// 返回 `Ok(None)` 表示接收者不是字典；`Ok(Some(res))` 表示已处理。
-    pub(super) fn 尝试字典方法(
+    pub(super) fn try_dict_method(
         &mut self,
         object: &AstNode,
         method: &str,
         args: &[AstNode],
-    ) -> Result<Option<Option<(BasicValueEnum<'ctx>, Qi类型)>>, String> {
-        let recv_ty = 推断表达式类型(object, &self.符号);
-        let Some((k_elem, v_elem)) = recv_ty.字典键值() else {
+    ) -> Result<Option<Option<(BasicValueEnum<'ctx>, QiType)>>, String> {
+        let recv_ty = infer_expr_type(object, &self.符号);
+        let Some((k_elem, v_elem)) = recv_ty.dict_key_val() else {
             return Ok(None);
         };
 
         let (dv, dt) = self
-            .生成表达式(object)?
+            .emit_expr(object)?
             .ok_or_else(|| "字典表达式无值".to_string())?;
         let dict_ptr = dv.into_pointer_value();
-        let k_ty = k_elem.标量();
-        let v_ty = v_elem.标量();
+        let k_ty = k_elem.scalar();
+        let v_ty = v_elem.scalar();
 
         let res = match method {
             "包含" | "存在" => {
@@ -225,10 +224,10 @@ impl<'ctx> 后端<'ctx> {
                     return Err(format!("字典.{} 需要 1 个键参数", method));
                 }
                 let (kv, kt) = self
-                    .生成表达式(&args[0])?
+                    .emit_expr(&args[0])?
                     .ok_or_else(|| "字典键参数无值".to_string())?;
-                let kv_c = self.协调到类型(kv, kt, k_ty)?;
-                let k_i64 = self.值打包为i64(kv_c, k_ty)?;
+                let kv_c = self.coerce_to_type(kv, kt, k_ty)?;
+                let k_i64 = self.pack_val_to_i64(kv_c, k_ty)?;
                 let f = self
                     .module
                     .get_function("qi_dict_has")
@@ -241,7 +240,7 @@ impl<'ctx> 后端<'ctx> {
                     .basic()
                     .ok_or_else(|| "qi_dict_has 未返回".to_string())?
                     .into_int_value();
-                self.弧消费后释放2(kv_c, k_ty, &args[0]);
+                self.arc_release_if_owned(kv_c, k_ty, &args[0]);
                 let b = self
                     .builder
                     .build_int_compare(
@@ -251,17 +250,17 @@ impl<'ctx> 后端<'ctx> {
                         "dhas.b",
                     )
                     .map_err(|e| e.to_string())?;
-                Some((b.into(), Qi类型::布尔))
+                Some((b.into(), QiType::布尔))
             }
             "删除" => {
                 if args.len() != 1 {
                     return Err("字典.删除 需要 1 个键参数".to_string());
                 }
                 let (kv, kt) = self
-                    .生成表达式(&args[0])?
+                    .emit_expr(&args[0])?
                     .ok_or_else(|| "字典键参数无值".to_string())?;
-                let kv_c = self.协调到类型(kv, kt, k_ty)?;
-                let k_i64 = self.值打包为i64(kv_c, k_ty)?;
+                let kv_c = self.coerce_to_type(kv, kt, k_ty)?;
+                let k_i64 = self.pack_val_to_i64(kv_c, k_ty)?;
                 let f = self
                     .module
                     .get_function("qi_dict_remove")
@@ -274,7 +273,7 @@ impl<'ctx> 后端<'ctx> {
                     .basic()
                     .ok_or_else(|| "qi_dict_remove 未返回".to_string())?
                     .into_int_value();
-                self.弧消费后释放2(kv_c, k_ty, &args[0]);
+                self.arc_release_if_owned(kv_c, k_ty, &args[0]);
                 let b = self
                     .builder
                     .build_int_compare(
@@ -284,7 +283,7 @@ impl<'ctx> 后端<'ctx> {
                         "drem.b",
                     )
                     .map_err(|e| e.to_string())?;
-                Some((b.into(), Qi类型::布尔))
+                Some((b.into(), QiType::布尔))
             }
             "清空" => {
                 if !args.is_empty() {
@@ -314,7 +313,7 @@ impl<'ctx> 后端<'ctx> {
                     .try_as_basic_value()
                     .basic()
                     .ok_or_else(|| "qi_dict_keys 未返回".to_string())?;
-                Some((arr, Qi类型::数组(k_elem)))
+                Some((arr, QiType::数组(k_elem)))
             }
             "值" => {
                 if !args.is_empty() {
@@ -331,7 +330,7 @@ impl<'ctx> 后端<'ctx> {
                     .try_as_basic_value()
                     .basic()
                     .ok_or_else(|| "qi_dict_values 未返回".to_string())?;
-                Some((arr, Qi类型::数组(v_elem)))
+                Some((arr, QiType::数组(v_elem)))
             }
             "获取" => {
                 if args.len() != 2 {
@@ -343,10 +342,10 @@ impl<'ctx> 后端<'ctx> {
                     .and_then(|b| b.get_parent())
                     .ok_or_else(|| "字典.获取：builder 无插入点".to_string())?;
                 let (kv, kt) = self
-                    .生成表达式(&args[0])?
+                    .emit_expr(&args[0])?
                     .ok_or_else(|| "字典.获取 键参数无值".to_string())?;
-                let kv_c = self.协调到类型(kv, kt, k_ty)?;
-                let k_i64 = self.值打包为i64(kv_c, k_ty)?;
+                let kv_c = self.coerce_to_type(kv, kt, k_ty)?;
+                let k_i64 = self.pack_val_to_i64(kv_c, k_ty)?;
 
                 let f_has = self
                     .module
@@ -379,7 +378,7 @@ impl<'ctx> 后端<'ctx> {
 
                 // hit：读字典中的值；若是 RC 类型，retain(+1) 使返回约定统一为 OWNED
                 self.builder.position_at_end(hit_bb);
-                let get_fn = if self.弧开() && k_ty == Qi类型::字符串 {
+                let get_fn = if self.arc_enabled() && k_ty == QiType::字符串 {
                     "qi_dict_get_rc_str"
                 } else {
                     "qi_dict_get"
@@ -404,10 +403,12 @@ impl<'ctx> 后端<'ctx> {
                     .basic()
                     .ok_or_else(|| "qi_dict_get 未返回".to_string())?
                     .into_int_value();
-                let hit_val = self.i64解包为值(raw_hit, v_ty)?;
-                if self.弧开() && super::ownership::是RC类型(v_ty) && hit_val.is_pointer_value()
+                let hit_val = self.unpack_i64_to_val(raw_hit, v_ty)?;
+                if self.arc_enabled()
+                    && super::ownership::is_rc_type(v_ty)
+                    && hit_val.is_pointer_value()
                 {
-                    self.弧retain任意(hit_val, v_ty);
+                    self.arc_retain_any(hit_val, v_ty);
                 }
                 let hit_end = self.builder.get_insert_block().unwrap();
                 self.builder
@@ -417,15 +418,15 @@ impl<'ctx> 后端<'ctx> {
                 // miss：惰性求值默认值；若 BORROWED RC 则 retain(+1) 转为 OWNED
                 self.builder.position_at_end(miss_bb);
                 let (dv_raw, dt_raw) = self
-                    .生成表达式(&args[1])?
+                    .emit_expr(&args[1])?
                     .ok_or_else(|| "字典.获取 默认值参数无值".to_string())?;
-                let miss_val = self.协调到类型(dv_raw, dt_raw, v_ty)?;
-                if self.弧开()
-                    && super::ownership::是RC类型(v_ty)
+                let miss_val = self.coerce_to_type(dv_raw, dt_raw, v_ty)?;
+                if self.arc_enabled()
+                    && super::ownership::is_rc_type(v_ty)
                     && miss_val.is_pointer_value()
-                    && !self.表达式拥有RC(&args[1], v_ty)
+                    && !self.expr_owns_rc(&args[1], v_ty)
                 {
-                    self.弧retain任意(miss_val, v_ty);
+                    self.arc_retain_any(miss_val, v_ty);
                 }
                 let miss_end = self.builder.get_insert_block().unwrap();
                 self.builder
@@ -434,14 +435,14 @@ impl<'ctx> 后端<'ctx> {
 
                 self.builder.position_at_end(end_bb);
                 let v_llvm = self
-                    .llvm基础类型(v_ty)
+                    .llvm_basic_type(v_ty)
                     .ok_or_else(|| "字典值类型无效".to_string())?;
                 let phi = self
                     .builder
                     .build_phi(v_llvm, "dget.val")
                     .map_err(|e| e.to_string())?;
                 phi.add_incoming(&[(&hit_val, hit_end), (&miss_val, miss_end)]);
-                self.弧消费后释放2(kv_c, k_ty, &args[0]);
+                self.arc_release_if_owned(kv_c, k_ty, &args[0]);
                 Some((phi.as_basic_value(), v_ty))
             }
             other => {
@@ -453,15 +454,15 @@ impl<'ctx> 后端<'ctx> {
         };
 
         // 接收者若是 OWNED 临时字典（如 `新建 字典<...>{...}.键()`），方法结束后释放
-        self.弧消费后释放2(dv, dt, object);
+        self.arc_release_if_owned(dv, dt, object);
         Ok(Some(res))
     }
 
     /// 任意 Qi 值打包为 64 位 i64 槽（整数直传、布尔 zext、浮点 bitcast、指针 ptrtoint）。
-    pub(super) fn 值打包为i64(
+    pub(super) fn pack_val_to_i64(
         &mut self,
         v: BasicValueEnum<'ctx>,
-        t: Qi类型,
+        t: QiType,
     ) -> Result<IntValue<'ctx>, String> {
         let i64t = self.ctx.i64_type();
         match v {
@@ -488,14 +489,14 @@ impl<'ctx> 后端<'ctx> {
     }
 
     /// 64 位 i64 槽解包还原为目标 Qi 类型值。
-    pub(super) fn i64解包为值(
+    pub(super) fn unpack_i64_to_val(
         &mut self,
         raw: IntValue<'ctx>,
-        t: Qi类型,
+        t: QiType,
     ) -> Result<BasicValueEnum<'ctx>, String> {
         match t {
-            Qi类型::整数 | Qi类型::未知 | Qi类型::枚举(_) => Ok(raw.into()),
-            Qi类型::布尔 => {
+            QiType::整数 | QiType::未知 | QiType::枚举(_) => Ok(raw.into()),
+            QiType::布尔 => {
                 let b = self
                     .builder
                     .build_int_compare(
@@ -507,19 +508,19 @@ impl<'ctx> 后端<'ctx> {
                     .map_err(|e| e.to_string())?;
                 Ok(b.into())
             }
-            Qi类型::浮点数 => self
+            QiType::浮点数 => self
                 .builder
                 .build_bit_cast(raw, self.ctx.f64_type(), "dunpack.i2f")
                 .map_err(|e| e.to_string()),
-            Qi类型::字符串
-            | Qi类型::指针
-            | Qi类型::结构体(_)
-            | Qi类型::装箱枚举(_)
-            | Qi类型::函数值(_)
-            | Qi类型::数组(_)
-            | Qi类型::字典(_)
-            | Qi类型::通道(_)
-            | Qi类型::未来(_) => self
+            QiType::字符串
+            | QiType::指针
+            | QiType::结构体(_)
+            | QiType::装箱枚举(_)
+            | QiType::函数值(_)
+            | QiType::数组(_)
+            | QiType::字典(_)
+            | QiType::通道(_)
+            | QiType::未来(_) => self
                 .builder
                 .build_int_to_ptr(
                     raw,
@@ -528,29 +529,29 @@ impl<'ctx> 后端<'ctx> {
                 )
                 .map(Into::into)
                 .map_err(|e| e.to_string()),
-            Qi类型::空 => Err("字典值类型不能为 空".to_string()),
+            QiType::空 => Err("字典值类型不能为 空".to_string()),
         }
     }
 
     /// 取 RC 类型的精确析构函数指针 `void (*)(void*)`，交给 `qi_dict_new` 做级联释放。
-    fn rc释放函数指针(&mut self, t: Qi类型) -> PointerValue<'ctx> {
+    fn rc_release_fn_ptr(&mut self, t: QiType) -> PointerValue<'ctx> {
         let name = match t {
-            Qi类型::字符串 => "qi_string_free".to_string(),
-            Qi类型::结构体(idx) => super::ownership::结构体释放名(idx),
-            Qi类型::数组(e) => super::ownership::数组释放名(e),
-            Qi类型::装箱枚举(idx) => super::enum_gen::枚举释放名(idx),
-            Qi类型::函数值(_) => "qi_closure_release".to_string(),
-            Qi类型::字典(_) => "qi_dict_release".to_string(),
+            QiType::字符串 => "qi_string_free".to_string(),
+            QiType::结构体(idx) => super::ownership::struct_release_name(idx),
+            QiType::数组(e) => super::ownership::array_release_name(e),
+            QiType::装箱枚举(idx) => super::enum_gen::enum_release_name(idx),
+            QiType::函数值(_) => "qi_closure_release".to_string(),
+            QiType::字典(_) => "qi_dict_release".to_string(),
             _ => return self.ctx.ptr_type(AddressSpace::default()).const_null(),
         };
-        let f = self.弧函数(&name);
+        let f = self.arc_runtime_fn(&name);
         f.as_global_value().as_pointer_value()
     }
 }
 
-fn 校验字典键类型(k: Qi类型) -> Result<(), String> {
+fn validate_dict_key_type(k: QiType) -> Result<(), String> {
     match k {
-        Qi类型::字符串 | Qi类型::整数 | Qi类型::浮点数 | Qi类型::布尔 | Qi类型::枚举(_) => {
+        QiType::字符串 | QiType::整数 | QiType::浮点数 | QiType::布尔 | QiType::枚举(_) => {
             Ok(())
         }
         _ => Err(format!(

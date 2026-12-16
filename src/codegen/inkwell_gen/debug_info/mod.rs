@@ -51,8 +51,8 @@
 
 mod composite;
 
-use super::types::Qi类型;
-use super::后端;
+use super::types::QiType;
+use super::CodegenBackend;
 use crate::lexer::tokens::Span;
 use crate::parser::ast::AstNode;
 use inkwell::debug_info::{
@@ -70,15 +70,15 @@ const DW_ATE_SIGNED: u32 = 0x05;
 const DW_ATE_SIGNED_CHAR: u32 = 0x06;
 
 /// 一个源文件的调试信息缓存：DIFile + 行首偏移表 + 源码（列号按字符数）。
-struct 文件信息<'ctx> {
+struct FileDebugInfo<'ctx> {
     文件: DIFile<'ctx>,
     源码: String,
     /// 每行首字节偏移（行号 = 下标 + 1）。二分查找。
     行首: Vec<usize>,
 }
 
-impl<'ctx> 文件信息<'ctx> {
-    fn 新建(文件: DIFile<'ctx>, 源码: String) -> Self {
+impl<'ctx> FileDebugInfo<'ctx> {
+    fn new(文件: DIFile<'ctx>, 源码: String) -> Self {
         let mut 行首 = vec![0usize];
         for (i, b) in 源码.bytes().enumerate() {
             if b == b'\n' {
@@ -91,7 +91,7 @@ impl<'ctx> 文件信息<'ctx> {
     }
 
     /// 字节偏移 → (1-based 行, 1-based 列)。列按字符计（中文占 1 列）。
-    fn 行列(&self, 偏移: usize) -> (u32, u32) {
+    fn line_col(&self, 偏移: usize) -> (u32, u32) {
         let 偏移 = 偏移.min(self.源码.len());
         // 最后一个 <= 偏移 的行首
         let 行下标 = match self.行首.binary_search(&偏移) {
@@ -111,11 +111,11 @@ impl<'ctx> 文件信息<'ctx> {
 }
 
 /// 整个编译单元的调试信息状态。
-pub(super) struct 调试上下文<'ctx> {
+pub(super) struct DebugContext<'ctx> {
     生成器: DebugInfoBuilder<'ctx>,
     单元: DICompileUnit<'ctx>,
     /// 源文件路径 → 文件信息（懒加载；读不到文件的退回编译单元主文件）。
-    文件表: HashMap<String, 文件信息<'ctx>>,
+    文件表: HashMap<String, FileDebugInfo<'ctx>>,
     /// 当前函数的 DISubprogram —— 语句位置挂在它下面。None = 当前在合成函数里。
     当前作用域: Option<DISubprogram<'ctx>>,
     /// 我们自己维护的 builder 当前调试位置，避免嵌套 调试_暂离 时调用
@@ -136,10 +136,10 @@ pub(super) struct 调试上下文<'ctx> {
     当前函数显示名: Option<String>,
 }
 
-impl<'ctx> 调试上下文<'ctx> {
+impl<'ctx> DebugContext<'ctx> {
     /// 取（必要时读盘建立）某个源文件的信息。路径读不到时返回 None ——
     /// 调用方退回不发位置，宁可缺行号也不给 lldb 假行号。
-    fn 取文件(&mut self, 路径: &str) -> Option<&文件信息<'ctx>> {
+    fn get_file(&mut self, 路径: &str) -> Option<&FileDebugInfo<'ctx>> {
         if !self.文件表.contains_key(路径) {
             let 源码 = std::fs::read_to_string(路径).ok()?;
             let p = std::path::Path::new(路径);
@@ -151,19 +151,19 @@ impl<'ctx> 调试上下文<'ctx> {
                 .unwrap_or_else(|| ".".to_string());
             let f = self.生成器.create_file(&名, &目录);
             self.文件表
-                .insert(路径.to_string(), 文件信息::新建(f, 源码));
+                .insert(路径.to_string(), FileDebugInfo::new(f, 源码));
         }
         self.文件表.get(路径)
     }
 }
 
-impl<'ctx> 后端<'ctx> {
+impl<'ctx> CodegenBackend<'ctx> {
     /// 建立编译单元。`主文件` 是 entry 的源码路径（没有就退化成占位名）。
     ///
     /// 必须同时打 "Debug Info Version" 模块标志，否则 LLVM 在写目标文件时
     /// 会把整份调试元数据当成过期格式直接丢掉 —— 表现是「一切正常但产物里
     /// 什么都没有」，最难查的那种。
-    pub(super) fn 调试_建立单元(&mut self, 主文件: Option<&str>) {
+    pub(super) fn dbg_init_unit(&mut self, 主文件: Option<&str>) {
         if !self.调试开 {
             return;
         }
@@ -212,7 +212,7 @@ impl<'ctx> 后端<'ctx> {
             "",
             "",
         );
-        self.调试 = Some(调试上下文 {
+        self.调试 = Some(DebugContext {
             生成器,
             单元,
             文件表: HashMap::new(),
@@ -229,25 +229,25 @@ impl<'ctx> 后端<'ctx> {
 
     /// Qi 类型 → DIType 的统一入口。复合类型（结构体/数组/枚举）按
     /// [`复合类型::最大展开深度`] 展开成可在 lldb 里点开字段的形状，见 复合类型.rs。
-    fn 调试_类型(&mut self, t: Qi类型) -> Option<DIType<'ctx>> {
-        self.调试_类型深度(t, composite::最大展开深度)
+    fn dbg_type(&mut self, t: QiType) -> Option<DIType<'ctx>> {
+        self.dbg_type_depth(t, composite::MAX_EXPAND_DEPTH)
     }
 
     /// 标量与指针近似类型：整数/浮点/布尔/字符串/裸指针/函数值/通道/未来。
     /// 复合类型不走这里（走 调试_类型深度）。
-    fn 调试_标量类型(&mut self, t: Qi类型) -> Option<DIType<'ctx>> {
+    fn dbg_scalar_type(&mut self, t: QiType) -> Option<DIType<'ctx>> {
         // 闭包/通道/未来/裸指针：内部布局是运行时的私事（fat obj / 调度器句柄 /
         // coro frame），展开出来的字段对写 qi 的人没有意义 —— 统一 void*，
         // 与深度耗尽时的兜底共用同一份构造。
         if matches!(
             t,
-            Qi类型::指针 | Qi类型::函数值(_) | Qi类型::通道(_) | Qi类型::未来(_)
+            QiType::指针 | QiType::函数值(_) | QiType::通道(_) | QiType::未来(_)
         ) {
-            return self.调试_不透明指针();
+            return self.dbg_opaque_ptr();
         }
         let d = self.调试.as_mut()?;
         let 基础 =
-            |d: &mut 调试上下文<'ctx>, 名: &str, 位宽: u64, 编码: u32| -> Option<DIType<'ctx>> {
+            |d: &mut DebugContext<'ctx>, 名: &str, 位宽: u64, 编码: u32| -> Option<DIType<'ctx>> {
                 if let Some(t) = d.基础类型.get(&(编码, 位宽)) {
                     return Some(t.as_type());
                 }
@@ -259,12 +259,12 @@ impl<'ctx> 后端<'ctx> {
                 Some(t.as_type())
             };
         match t {
-            Qi类型::空 => None,
-            Qi类型::浮点数 => 基础(d, "浮点数", 64, DW_ATE_FLOAT),
+            QiType::空 => None,
+            QiType::浮点数 => 基础(d, "浮点数", 64, DW_ATE_FLOAT),
             // LLVM 里布尔是 i1，但 DWARF 的最小可寻址单位是字节；标 8 位
             // boolean，lldb 打印出 true/false 而不是 0/1。
-            Qi类型::布尔 => 基础(d, "布尔", 8, DW_ATE_BOOLEAN),
-            Qi类型::字符串 => {
+            QiType::布尔 => 基础(d, "布尔", 8, DW_ATE_BOOLEAN),
+            QiType::字符串 => {
                 if d.字符指针.is_none() {
                     let c = d
                         .生成器
@@ -298,14 +298,14 @@ impl<'ctx> 后端<'ctx> {
     /// DW_AT_linkage_name）。`参数类型` 只用来填 DW_AT_type 的签名，缺了也不
     /// 影响断点。span 落不到有效行时（合成节点）整条跳过 —— 宁可这个函数没有
     /// 调试条目，也不要给 lldb 一个 0 行。
-    pub(super) fn 调试_进入函数(
+    pub(super) fn dbg_enter_fn(
         &mut self,
         func: FunctionValue<'ctx>,
         显示名: &str,
         符号名: &str,
         span: Span,
-        参数类型: &[Qi类型],
-        返回类型: Qi类型,
+        参数类型: &[QiType],
+        返回类型: QiType,
     ) {
         if self.调试.is_none() {
             return;
@@ -319,8 +319,8 @@ impl<'ctx> 后端<'ctx> {
                 Some(d) => d,
                 None => return,
             };
-            match d.取文件(&文件路径) {
-                Some(fi) => (fi.文件, fi.行列(span.start).0),
+            match d.get_file(&文件路径) {
+                Some(fi) => (fi.文件, fi.line_col(span.start).0),
                 None => return,
             }
         };
@@ -328,9 +328,8 @@ impl<'ctx> 后端<'ctx> {
             return;
         }
 
-        let 返回di = self.调试_类型(返回类型);
-        let 参数di: Vec<DIType<'ctx>> =
-            参数类型.iter().filter_map(|t| self.调试_类型(*t)).collect();
+        let 返回di = self.dbg_type(返回类型);
+        let 参数di: Vec<DIType<'ctx>> = 参数类型.iter().filter_map(|t| self.dbg_type(*t)).collect();
 
         let d = match self.调试.as_mut() {
             Some(d) => d,
@@ -368,14 +367,14 @@ impl<'ctx> 后端<'ctx> {
 
     /// 当前正在生成的函数的中文显示名。闭包登记时拿它拼「外层·闭包N」。
     /// 关调试信息时恒为 None（闭包显示名退回合成符号，不影响生成的代码）。
-    pub(super) fn 调试_当前函数名(&self) -> Option<String> {
+    pub(super) fn dbg_current_fn_name(&self) -> Option<String> {
         self.调试.as_ref()?.当前函数显示名.clone()
     }
 
     /// 离开一个有调试信息的函数：清作用域 + 清 builder 位置。
     /// 不清的话，下一个**没有** DISubprogram 的合成函数会继承这个位置，
     /// verifier 报「!dbg attachment points at wrong subprogram」。
-    pub(super) fn 调试_离开函数(&mut self) {
+    pub(super) fn dbg_leave_fn(&mut self) {
         if let Some(d) = self.调试.as_mut() {
             d.当前作用域 = None;
             d.当前位置.set(None);
@@ -386,17 +385,17 @@ impl<'ctx> 后端<'ctx> {
     }
 
     /// 语句级位置。`生成语句` 一进来就调，一条语句内生成的所有指令共用它。
-    pub(super) fn 调试_语句(&mut self, node: &AstNode) {
-        let span = match 语句span(node) {
+    pub(super) fn dbg_stmt(&mut self, node: &AstNode) {
+        let span = match stmt_span(node) {
             Some(s) => s,
             None => return,
         };
-        self.调试_位置(span);
+        self.dbg_location(span);
     }
 
     /// 按 span 设当前调试位置。span 落不到有效行就保持原位置不动 ——
     /// 发 0 行会让 lldb 的单步在「未知行」上打转。
-    pub(super) fn 调试_位置(&mut self, span: Span) {
+    pub(super) fn dbg_location(&mut self, span: Span) {
         let ctx = self.ctx;
         let d = match self.调试.as_mut() {
             Some(d) => d,
@@ -406,8 +405,8 @@ impl<'ctx> 后端<'ctx> {
             (Some(s), Some(f)) => (s, f),
             _ => return,
         };
-        let (行, 列) = match d.取文件(&文件路径) {
-            Some(fi) => fi.行列(span.start),
+        let (行, 列) = match d.get_file(&文件路径) {
+            Some(fi) => fi.line_col(span.start),
             None => return,
         };
         if 行 == 0 {
@@ -424,10 +423,10 @@ impl<'ctx> 后端<'ctx> {
     ///
     /// `形参序号` 为 Some(n)（1-based）时建 DW_TAG_formal_parameter，
     /// None 时建 DW_TAG_variable。`槽` 必须是变量的 alloca。
-    pub(super) fn 调试_局部变量(
+    pub(super) fn dbg_local_var(
         &mut self,
         名: &str,
-        t: Qi类型,
+        t: QiType,
         槽: PointerValue<'ctx>,
         span: Span,
         形参序号: Option<u32>,
@@ -435,7 +434,7 @@ impl<'ctx> 后端<'ctx> {
         if self.调试.is_none() {
             return;
         }
-        let dt = match self.调试_类型(t) {
+        let dt = match self.dbg_type(t) {
             Some(t) => t,
             None => return,
         };
@@ -452,8 +451,8 @@ impl<'ctx> 后端<'ctx> {
             (Some(s), Some(f)) => (s, f),
             _ => return,
         };
-        let (文件, 行) = match d.取文件(&文件路径) {
-            Some(fi) => (fi.文件, fi.行列(span.start).0),
+        let (文件, 行) = match d.get_file(&文件路径) {
+            Some(fi) => (fi.文件, fi.line_col(span.start).0),
             None => return,
         };
         if 行 == 0 {
@@ -503,7 +502,7 @@ impl<'ctx> 后端<'ctx> {
 
     /// 进合成函数（闭包 dtor / trampoline / qi.release.*）前调：摘下当前位置并返回。
     /// 与 [`调试_归位`] 成对使用 —— 见模块头「位置管理」。
-    pub(super) fn 调试_暂离(&self) -> Option<DILocation<'ctx>> {
+    pub(super) fn dbg_suspend_loc(&self) -> Option<DILocation<'ctx>> {
         let d = self.调试.as_ref()?;
         if d.当前作用域.is_none() {
             d.当前位置.set(None);
@@ -516,7 +515,7 @@ impl<'ctx> 后端<'ctx> {
     }
 
     /// 与 [`调试_暂离`] 配对：把位置放回去（None 表示原本就没有）。
-    pub(super) fn 调试_归位(&self, 旧: Option<DILocation<'ctx>>) {
+    pub(super) fn dbg_restore_loc(&self, 旧: Option<DILocation<'ctx>>) {
         let Some(d) = self.调试.as_ref() else {
             return;
         };
@@ -529,7 +528,7 @@ impl<'ctx> 后端<'ctx> {
 
     /// 收尾：把延迟构造的元数据落实。必须在 module.verify() 和写目标文件之前，
     /// 否则 verifier 看到的是半成品（inkwell 的 Drop 也会调，但那时已经太晚）。
-    pub(super) fn 调试_收尾(&self) {
+    pub(super) fn dbg_finalize(&self) {
         if let Some(d) = self.调试.as_ref() {
             d.生成器.finalize();
         }
@@ -540,7 +539,7 @@ impl<'ctx> 后端<'ctx> {
 /// 这一层就够（表达式级位置见模块头的取舍说明）。
 ///
 /// 拿不到 span 的返回 None：调用方保持上一条语句的位置，不发假行号。
-fn 语句span(node: &AstNode) -> Option<Span> {
+fn stmt_span(node: &AstNode) -> Option<Span> {
     use AstNode::*;
     let s = match node {
         变量声明(x) => x.span,
@@ -572,13 +571,13 @@ fn 语句span(node: &AstNode) -> Option<Span> {
 
 #[cfg(test)]
 mod tests {
-    use super::文件信息;
+    use super::FileDebugInfo;
     use inkwell::context::Context;
 
     /// 行首表 + 二分：跟 位置.rs 的线性换算必须给出同样的行号，
     /// 否则调试器的行号和编译错误的行号会对不上。
     #[test]
-    fn 行列换算与位置模块一致() {
+    fn line_col_matches_location_module() {
         let ctx = Context::create();
         let m = ctx.create_module("t");
         let (di, _cu) = m.create_debug_info_builder(
@@ -600,9 +599,9 @@ mod tests {
         );
         let f = di.create_file("t.qi", ".");
         let 源 = "包 主程序;\n\n函数 入口() {\n    变量 甲: 整数 = 1;\n    打印(甲);\n}\n";
-        let fi = 文件信息::新建(f, 源.to_string());
+        let fi = FileDebugInfo::new(f, 源.to_string());
         for 偏移 in 0..源.len() {
-            let (行1, 列1) = fi.行列(偏移);
+            let (行1, 列1) = fi.line_col(偏移);
             let (行2, 列2) = crate::parser::span::偏移转行列(源, 偏移);
             assert_eq!(
                 (行1, 列1),
@@ -614,7 +613,7 @@ mod tests {
     }
 
     #[test]
-    fn 偏移超出末尾不panic() {
+    fn offset_past_end_no_panic() {
         let ctx = Context::create();
         let m = ctx.create_module("t");
         let (di, _cu) = m.create_debug_info_builder(
@@ -635,10 +634,10 @@ mod tests {
             "",
         );
         let f = di.create_file("t.qi", ".");
-        let fi = 文件信息::新建(f, "变量 甲 = 1;\n".to_string());
-        let _ = fi.行列(9999);
+        let fi = FileDebugInfo::new(f, "变量 甲 = 1;\n".to_string());
+        let _ = fi.line_col(9999);
         // 偏移落在多字节字符中间也不能切坏 UTF-8
-        let _ = fi.行列(1);
-        let _ = fi.行列(2);
+        let _ = fi.line_col(1);
+        let _ = fi.line_col(2);
     }
 }

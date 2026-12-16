@@ -31,7 +31,7 @@ use crate::parser::ast::{AstNode, ClosureExpression, Program};
 use std::collections::HashSet;
 
 /// 一条闭包自引用环发现。
-pub(in crate::codegen::inkwell_gen) struct 闭包环发现 {
+pub(in crate::codegen::inkwell_gen) struct ClosureCycleFinding {
     /// 被赋值的对象根变量名（也是闭包捕获的那个），如 `按钮` / `自身`。
     pub 对象: String,
     /// 持有闭包的字段名，如 `回调`。
@@ -43,13 +43,13 @@ pub(in crate::codegen::inkwell_gen) struct 闭包环发现 {
 }
 
 /// 扫全部模块，收集闭包自引用环发现（强 + 弱都收，调用方按 `已弱` 区分）。
-pub(in crate::codegen::inkwell_gen) fn 收集闭包环(
+pub(in crate::codegen::inkwell_gen) fn collect_closure_cycles(
     programs: &[Program],
-) -> Vec<闭包环发现> {
+) -> Vec<ClosureCycleFinding> {
     let mut 发现 = Vec::new();
     for p in programs {
         for 语句 in &p.statements {
-            扫顶层声明(语句, &mut 发现);
+            scan_top_decls(语句, &mut 发现);
         }
     }
     发现
@@ -57,8 +57,10 @@ pub(in crate::codegen::inkwell_gen) fn 收集闭包环(
 
 /// 只返回**强**环（未弱化）的规范化描述串，供 doctor 静态段与编译期错误共用口径。
 /// 形如 `按钮.回调 ↺ 闭包捕获 按钮`。
-pub(in crate::codegen::inkwell_gen) fn 收集闭包强环链(programs: &[Program]) -> Vec<String> {
-    let mut 链: Vec<String> = 收集闭包环(programs)
+pub(in crate::codegen::inkwell_gen) fn collect_closure_strong_cycles(
+    programs: &[Program],
+) -> Vec<String> {
+    let mut 链: Vec<String> = collect_closure_cycles(programs)
         .into_iter()
         .filter(|f| !f.已弱)
         .map(|f| format!("{}.{} ↺ 闭包捕获 {}", f.对象, f.字段, f.对象))
@@ -70,48 +72,54 @@ pub(in crate::codegen::inkwell_gen) fn 收集闭包强环链(programs: &[Program
 
 // ───────────── 顶层声明分发 ─────────────
 
-fn 扫顶层声明(node: &AstNode, 发现: &mut Vec<闭包环发现>) {
+fn scan_top_decls(node: &AstNode, 发现: &mut Vec<ClosureCycleFinding>) {
     match node {
-        AstNode::函数声明(f) => 扫体(&f.body, &f.name, 发现),
-        AstNode::方法声明(m) => {
-            扫体(&m.body, &方法位置(&m.receiver_type, &m.method_name), 发现)
-        }
+        AstNode::函数声明(f) => scan_body(&f.body, &f.name, 发现),
+        AstNode::方法声明(m) => scan_body(
+            &m.body,
+            &method_location(&m.receiver_type, &m.method_name),
+            发现,
+        ),
         AstNode::结构体声明(s) => {
             for m in &s.methods {
-                扫体(&m.body, &方法位置(&s.name, &m.method_name), 发现);
+                scan_body(&m.body, &method_location(&s.name, &m.method_name), 发现);
             }
         }
         AstNode::实现块(b) => {
             for m in &b.methods {
-                扫体(&m.body, &方法位置(&m.receiver_type, &m.method_name), 发现);
+                scan_body(
+                    &m.body,
+                    &method_location(&m.receiver_type, &m.method_name),
+                    发现,
+                );
             }
         }
-        AstNode::导出函数(ef) => 扫顶层声明(&ef.decl, 发现),
+        AstNode::导出函数(ef) => scan_top_decls(&ef.decl, 发现),
         _ => {}
     }
 }
 
-fn 方法位置(类型: &str, 方法: &str) -> String {
+fn method_location(类型: &str, 方法: &str) -> String {
     format!("{}.{}", 类型, 方法)
 }
 
-fn 扫体(body: &[AstNode], 位置: &str, 发现: &mut Vec<闭包环发现>) {
+fn scan_body(body: &[AstNode], 位置: &str, 发现: &mut Vec<ClosureCycleFinding>) {
     for s in body {
-        扫节点(s, 位置, 发现);
+        scan_node(s, 位置, 发现);
     }
 }
 
 // ───────────── 递归找赋值点 ─────────────
 
 /// 递归遍历任意节点：命中 `OBJ.字段 = 闭包{…}` 就判环，其余下钻子节点。
-fn 扫节点(node: &AstNode, 位置: &str, 发现: &mut Vec<闭包环发现>) {
+fn scan_node(node: &AstNode, 位置: &str, 发现: &mut Vec<ClosureCycleFinding>) {
     if let AstNode::赋值表达式(a) = node {
         if let (AstNode::字段访问表达式(fa), AstNode::闭包表达式(c)) =
             (a.target.as_ref(), a.value.as_ref())
         {
             if let AstNode::标识符表达式(根) = fa.object.as_ref() {
-                if 闭包引用名(c, &根.name) {
-                    发现.push(闭包环发现 {
+                if closure_ref_name(c, &根.name) {
+                    发现.push(ClosureCycleFinding {
                         对象: 根.name.clone(),
                         字段: fa.field.clone(),
                         位置: 位置.to_string(),
@@ -121,15 +129,15 @@ fn 扫节点(node: &AstNode, 位置: &str, 发现: &mut Vec<闭包环发现>) {
             }
         }
     }
-    for 子 in 子节点(node) {
-        扫节点(子, 位置, 发现);
+    for 子 in child_nodes(node) {
+        scan_node(子, 位置, 发现);
     }
 }
 
 // ───────────── 闭包体是否自由引用某名字 ─────────────
 
 /// 闭包体是否自由引用变量 `name`（受闭包自身参数 + 顶层局部声明屏蔽）。
-fn 闭包引用名(c: &ClosureExpression, name: &str) -> bool {
+fn closure_ref_name(c: &ClosureExpression, name: &str) -> bool {
     let mut 屏蔽: HashSet<String> = c.parameters.iter().map(|p| p.name.clone()).collect();
     for s in &c.body {
         if let AstNode::变量声明(vd) = s {
@@ -141,7 +149,7 @@ fn 闭包引用名(c: &ClosureExpression, name: &str) -> bool {
     }
     let mut 命中 = false;
     for s in &c.body {
-        查引用(s, name, &屏蔽, &mut 命中);
+        find_ref(s, name, &屏蔽, &mut 命中);
         if 命中 {
             break;
         }
@@ -151,7 +159,7 @@ fn 闭包引用名(c: &ClosureExpression, name: &str) -> bool {
 
 /// 递归查 `name` 是否作为标识符 / 字段接收者 / 方法接收者 / fat-call callee 出现。
 /// 遇嵌套闭包：把其参数并入屏蔽后继续下钻（外层名穿透嵌套闭包仍算引用）。
-fn 查引用(node: &AstNode, name: &str, 屏蔽: &HashSet<String>, 命中: &mut bool) {
+fn find_ref(node: &AstNode, name: &str, 屏蔽: &HashSet<String>, 命中: &mut bool) {
     if *命中 {
         return;
     }
@@ -168,7 +176,7 @@ fn 查引用(node: &AstNode, name: &str, 屏蔽: &HashSet<String>, 命中: &mut 
                 return;
             }
             for a in &call.arguments {
-                查引用(a, name, 屏蔽, 命中);
+                find_ref(a, name, 屏蔽, 命中);
             }
         }
         AstNode::闭包表达式(c) => {
@@ -177,12 +185,12 @@ fn 查引用(node: &AstNode, name: &str, 屏蔽: &HashSet<String>, 命中: &mut 
                 内屏蔽.insert(p.name.clone());
             }
             for s in &c.body {
-                查引用(s, name, &内屏蔽, 命中);
+                find_ref(s, name, &内屏蔽, 命中);
             }
         }
         _ => {
-            for 子 in 子节点(node) {
-                查引用(子, name, 屏蔽, 命中);
+            for 子 in child_nodes(node) {
+                find_ref(子, name, 屏蔽, 命中);
             }
         }
     }
@@ -192,7 +200,7 @@ fn 查引用(node: &AstNode, name: &str, 屏蔽: &HashSet<String>, 命中: &mut 
 
 /// 返回一个节点的所有子表达式 / 子语句（用于两趟递归）。
 /// 覆盖常见语句/表达式；漏掉的冷门形态只会漏报（宁可少报，不误报/不崩）。
-pub(in crate::codegen::inkwell_gen) fn 子节点(node: &AstNode) -> Vec<&AstNode> {
+pub(in crate::codegen::inkwell_gen) fn child_nodes(node: &AstNode) -> Vec<&AstNode> {
     let mut v: Vec<&AstNode> = Vec::new();
     match node {
         AstNode::变量声明(vd) => {

@@ -8,13 +8,13 @@
 //!
 //! v1 边界：特性名全局共享（跨包不消歧，与泛型模板同款）；只有结构体能实现特性。
 
-use super::type_check::特性信息;
-use super::后端;
+use super::type_check::TraitInfo;
+use super::CodegenBackend;
 use crate::parser::ast::{AstNode, Program};
 
-impl<'ctx> 后端<'ctx> {
+impl<'ctx> CodegenBackend<'ctx> {
     /// 登记一个模块的所有特性声明与特性实现（须已 设当前包）。
-    pub(super) fn 登记特性(&mut self, program: &Program) -> Result<(), String> {
+    pub(super) fn register_traits(&mut self, program: &Program) -> Result<(), String> {
         // 先收声明（同一模块内 实现 可以写在 特性 前面）
         for stmt in &program.statements {
             if let AstNode::特性声明(td) = stmt {
@@ -29,7 +29,7 @@ impl<'ctx> 后端<'ctx> {
                 }
                 self.符号.特性.insert(
                     td.name.clone(),
-                    特性信息 {
+                    TraitInfo {
                         方法: td.methods.clone(),
                     },
                 );
@@ -40,7 +40,7 @@ impl<'ctx> 后端<'ctx> {
 
     /// 登记一个模块的特性实现关系 + 完整性校验。
     /// 所有模块的 登记特性 跑完后再跑（特性可能声明在别的模块）。
-    pub(super) fn 登记特性实现(&mut self, program: &Program) -> Result<(), String> {
+    pub(super) fn register_trait_impls(&mut self, program: &Program) -> Result<(), String> {
         for stmt in &program.statements {
             let AstNode::实现块(imp) = stmt else {
                 continue;
@@ -54,12 +54,12 @@ impl<'ctx> 后端<'ctx> {
                     特性名, imp.target_type, 特性名
                 )
             })?;
-            let idx = self.符号.结构体索引(&imp.target_type).ok_or_else(|| {
+            let idx = self.符号.struct_index(&imp.target_type).ok_or_else(|| {
                 format!(
                     "实现块 `实现 {} 对于 {}` 的目标类型解析失败：{}",
                     特性名,
                     imp.target_type,
-                    self.符号.结构体解析错误(&imp.target_type)
+                    self.符号.struct_resolve_error(&imp.target_type)
                 )
             })?;
             // 完整性：无默认体的特性方法，实现块必须提供

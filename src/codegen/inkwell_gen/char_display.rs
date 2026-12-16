@@ -14,7 +14,7 @@
 //! 认出来之后交给运行时 `qi_string_format_parts` 的字符段（FMT_PART_CHAR）
 //! 编码成 UTF-8；非法码点（代理区 / 超过 U+10FFFF）显示成 U+FFFD。
 
-use super::后端;
+use super::CodegenBackend;
 use crate::parser::ast::{AstNode, BasicType, LiteralValue, TypeNode};
 
 /// 类型注解是不是 `字符`。
@@ -22,7 +22,7 @@ pub(super) fn is_char_annotation(t: Option<&TypeNode>) -> bool {
     matches!(t, Some(TypeNode::基础类型(BasicType::字符)))
 }
 
-impl<'ctx> 后端<'ctx> {
+impl<'ctx> CodegenBackend<'ctx> {
     /// 登记函数声明的返回类型（声明原型时调用）。
     pub(super) fn note_return_type(&mut self, name: &str, ret: Option<&TypeNode>) {
         if is_char_annotation(ret) {

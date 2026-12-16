@@ -6,9 +6,9 @@
 //!
 //! 实现复用与 `询问::<T>` / `解码为::<T>` 相同的「延迟合成辅助函数（待合成询问 队列）」机制。
 
-use super::type_check::推断表达式类型;
-use super::types::{Qi类型, 元素类型};
-use super::后端;
+use super::type_check::infer_expr_type;
+use super::types::{ElemType, QiType};
+use super::CodegenBackend;
 use crate::parser::ast::{
     ArrayAccessExpression, ArrayCreateExpression, ArrayType, AssignmentExpression, AstNode,
     BasicType, BinaryExpression, BinaryOperator, ExpressionStatement, FieldAccessExpression,
@@ -110,15 +110,15 @@ fn assign_stmt(name: &str, value: AstNode) -> AstNode {
     }))
 }
 
-impl<'ctx> 后端<'ctx> {
+impl<'ctx> CodegenBackend<'ctx> {
     /// 元素类型 → TypeNode（用于合成数组编解码函数签名）。
-    fn 元素转注解(&self, e: 元素类型) -> Result<(String, TypeNode), String> {
+    fn elem_to_type_node(&self, e: ElemType) -> Result<(String, TypeNode), String> {
         match e {
-            元素类型::整数 => Ok(("i".to_string(), TypeNode::基础类型(BasicType::整数))),
-            元素类型::浮点数 => Ok(("f".to_string(), TypeNode::基础类型(BasicType::浮点数))),
-            元素类型::布尔 => Ok(("b".to_string(), TypeNode::基础类型(BasicType::布尔))),
-            元素类型::指针 => Ok(("s".to_string(), TypeNode::基础类型(BasicType::字符串))),
-            元素类型::结构体(idx) => {
+            ElemType::整数 => Ok(("i".to_string(), TypeNode::基础类型(BasicType::整数))),
+            ElemType::浮点数 => Ok(("f".to_string(), TypeNode::基础类型(BasicType::浮点数))),
+            ElemType::布尔 => Ok(("b".to_string(), TypeNode::基础类型(BasicType::布尔))),
+            ElemType::指针 => Ok(("s".to_string(), TypeNode::基础类型(BasicType::字符串))),
+            ElemType::结构体(idx) => {
                 let 名字 = self
                     .符号
                     .结构体
@@ -133,7 +133,7 @@ impl<'ctx> 后端<'ctx> {
     }
 
     /// 合成 `__JSON构对象$s<idx>(__v: T): 整数`（返回新 JSON 对象句柄，调用方负责 `JSON.删除`）。
-    fn 登记json构对象(&mut self, idx: u32) -> Result<String, String> {
+    fn register_json_build_obj(&mut self, idx: u32) -> Result<String, String> {
         let 函数名 = format!("__JSON构对象$s{}", idx);
         if self.已合成询问.contains(&函数名) {
             return Ok(函数名);
@@ -159,36 +159,36 @@ impl<'ctx> 后端<'ctx> {
             {
                 let fval = field_acc(id("__v"), 名);
                 match *ty {
-                    Qi类型::整数 => {
+                    QiType::整数 => {
                         body.push(stmt(mcall(
                             id("JSON"),
                             "设置整数",
                             vec![id("__j"), str_lit(名), fval],
                         )));
                     }
-                    Qi类型::浮点数 => {
+                    QiType::浮点数 => {
                         body.push(stmt(mcall(
                             id("JSON"),
                             "设置浮点数",
                             vec![id("__j"), str_lit(名), fval],
                         )));
                     }
-                    Qi类型::字符串 => {
+                    QiType::字符串 => {
                         body.push(stmt(mcall(
                             id("JSON"),
                             "设置字符串",
                             vec![id("__j"), str_lit(名), fval],
                         )));
                     }
-                    Qi类型::布尔 => {
+                    QiType::布尔 => {
                         body.push(stmt(mcall(
                             id("JSON"),
                             "设置布尔",
                             vec![id("__j"), str_lit(名), fval],
                         )));
                     }
-                    Qi类型::结构体(子idx) => {
-                        let 子函数 = self.登记json构对象(子idx)?;
+                    QiType::结构体(子idx) => {
+                        let 子函数 = self.register_json_build_obj(子idx)?;
                         let 临时 = format!("__sub_{}", fi);
                         body.push(var_decl(
                             &临时,
@@ -203,8 +203,8 @@ impl<'ctx> 后端<'ctx> {
                         )));
                         body.push(stmt(mcall(id("JSON"), "删除", vec![id(&临时)])));
                     }
-                    Qi类型::数组(元素) => {
-                        let 数组函数 = self.登记json构数组(元素)?;
+                    QiType::数组(元素) => {
+                        let 数组函数 = self.register_json_build_arr(元素)?;
                         let 临时 = format!("__arr_{}", fi);
                         body.push(var_decl(
                             &临时,
@@ -219,7 +219,7 @@ impl<'ctx> 后端<'ctx> {
                         )));
                         body.push(stmt(mcall(id("JSON"), "删除", vec![id(&临时)])));
                     }
-                    Qi类型::枚举(eidx) => {
+                    QiType::枚举(eidx) => {
                         let ei = self
                             .符号
                             .枚举
@@ -245,13 +245,13 @@ impl<'ctx> 后端<'ctx> {
                             span: Default::default(),
                         }));
                     }
-                    Qi类型::装箱枚举(eidx) => {
-                        if let Some(内) = self.选项内类型(eidx) {
+                    QiType::装箱枚举(eidx) => {
+                        if let Some(内) = self.option_inner_type(eidx) {
                             let setter = match 内 {
-                                Qi类型::字符串 => "设置字符串",
-                                Qi类型::整数 => "设置整数",
-                                Qi类型::浮点数 => "设置浮点数",
-                                Qi类型::布尔 => "设置布尔",
+                                QiType::字符串 => "设置字符串",
+                                QiType::整数 => "设置整数",
+                                QiType::浮点数 => "设置浮点数",
+                                QiType::布尔 => "设置布尔",
                                 _ => {
                                     return Err(format!(
                                     "JSON编码：选项字段「{}」内类型仅支持 字符串/整数/浮点数/布尔",
@@ -325,7 +325,7 @@ impl<'ctx> 后端<'ctx> {
             let 旧符号包 = self.符号.当前包.clone();
             self.当前包 = 归属包.clone();
             self.符号.当前包 = 归属包.clone();
-            let decl_res = self.声明函数原型(&f);
+            let decl_res = self.declare_fn_proto(&f);
             self.当前包 = 旧包;
             self.符号.当前包 = 旧符号包;
             decl_res?;
@@ -341,8 +341,8 @@ impl<'ctx> 后端<'ctx> {
     }
 
     /// 合成 `__JSON构数组$<tag>(__xs: 数组<E>): 整数`（返回新 JSON 数组句柄）。
-    fn 登记json构数组(&mut self, elem: 元素类型) -> Result<String, String> {
-        let (tag, elem_ty) = self.元素转注解(elem)?;
+    fn register_json_build_arr(&mut self, elem: ElemType) -> Result<String, String> {
+        let (tag, elem_ty) = self.elem_to_type_node(elem)?;
         let 函数名 = format!("__JSON构数组${}", tag);
         if self.已合成询问.contains(&函数名) {
             return Ok(函数名);
@@ -357,36 +357,36 @@ impl<'ctx> 后端<'ctx> {
                 span: Default::default(),
             });
             match elem {
-                元素类型::整数 => {
+                ElemType::整数 => {
                     loop_body.push(stmt(mcall(
                         id("JSON"),
                         "数组添加整数",
                         vec![id("__a"), item_expr],
                     )));
                 }
-                元素类型::浮点数 => {
+                ElemType::浮点数 => {
                     loop_body.push(stmt(mcall(
                         id("JSON"),
                         "数组添加浮点数",
                         vec![id("__a"), item_expr],
                     )));
                 }
-                元素类型::布尔 => {
+                ElemType::布尔 => {
                     loop_body.push(stmt(mcall(
                         id("JSON"),
                         "数组添加布尔",
                         vec![id("__a"), item_expr],
                     )));
                 }
-                元素类型::指针 => {
+                ElemType::指针 => {
                     loop_body.push(stmt(mcall(
                         id("JSON"),
                         "数组添加字符串",
                         vec![id("__a"), item_expr],
                     )));
                 }
-                元素类型::结构体(sub_idx) => {
-                    let sub_fn = self.登记json构对象(sub_idx)?;
+                ElemType::结构体(sub_idx) => {
+                    let sub_fn = self.register_json_build_obj(sub_idx)?;
                     loop_body.push(var_decl(
                         "__sub",
                         TypeNode::基础类型(BasicType::整数),
@@ -451,7 +451,7 @@ impl<'ctx> 后端<'ctx> {
                 span: Default::default(),
             };
             let 归属包 = match elem {
-                元素类型::结构体(sub_idx) => self
+                ElemType::结构体(sub_idx) => self
                     .符号
                     .结构体
                     .get(sub_idx as usize)
@@ -463,7 +463,7 @@ impl<'ctx> 后端<'ctx> {
             let 旧符号包 = self.符号.当前包.clone();
             self.当前包 = 归属包.clone();
             self.符号.当前包 = 归属包.clone();
-            let decl_res = self.声明函数原型(&f);
+            let decl_res = self.declare_fn_proto(&f);
             self.当前包 = 旧包;
             self.符号.当前包 = 旧符号包;
             decl_res?;
@@ -479,16 +479,16 @@ impl<'ctx> 后端<'ctx> {
     }
 
     /// `JSON编码(值) -> 字符串`：编译期按值的静态类型合成序列化辅助函数，自动释放 JSON 句柄。
-    pub(super) fn 登记json编码(
+    pub(super) fn register_json_encode(
         &mut self,
         call: &FunctionCallExpression,
     ) -> Result<FunctionCallExpression, String> {
         if call.arguments.len() != 1 {
             return Err("JSON编码(值) 需要正好 1 个实参".to_string());
         }
-        let ty = 推断表达式类型(&call.arguments[0], &self.符号);
+        let ty = infer_expr_type(&call.arguments[0], &self.符号);
         match ty {
-            Qi类型::结构体(idx) => {
+            QiType::结构体(idx) => {
                 let 函数名 = format!("__JSON编码$s{}", idx);
                 let 改写 = FunctionCallExpression {
                     module_qualifier: None,
@@ -500,7 +500,7 @@ impl<'ctx> 后端<'ctx> {
                 if self.已合成询问.contains(&函数名) {
                     return Ok(改写);
                 }
-                let 构函数 = self.登记json构对象(idx)?;
+                let 构函数 = self.register_json_build_obj(idx)?;
                 let 信息 = self.符号.结构体[idx as usize].clone();
                 let body = vec![
                     var_decl(
@@ -538,7 +538,7 @@ impl<'ctx> 后端<'ctx> {
                 let 旧符号包 = self.符号.当前包.clone();
                 self.当前包 = 归属包.clone();
                 self.符号.当前包 = 归属包.clone();
-                let decl_res = self.声明函数原型(&f);
+                let decl_res = self.declare_fn_proto(&f);
                 self.当前包 = 旧包;
                 self.符号.当前包 = 旧符号包;
                 decl_res?;
@@ -546,8 +546,8 @@ impl<'ctx> 后端<'ctx> {
                 self.已合成询问.insert(函数名);
                 Ok(改写)
             }
-            Qi类型::数组(elem) => {
-                let (tag, elem_ty) = self.元素转注解(elem)?;
+            QiType::数组(elem) => {
+                let (tag, elem_ty) = self.elem_to_type_node(elem)?;
                 let 函数名 = format!("__JSON编码$arr_{}", tag);
                 let 改写 = FunctionCallExpression {
                     module_qualifier: None,
@@ -559,7 +559,7 @@ impl<'ctx> 后端<'ctx> {
                 if self.已合成询问.contains(&函数名) {
                     return Ok(改写);
                 }
-                let 构函数 = self.登记json构数组(elem)?;
+                let 构函数 = self.register_json_build_arr(elem)?;
                 let body = vec![
                     var_decl(
                         "__h",
@@ -598,7 +598,7 @@ impl<'ctx> 后端<'ctx> {
                     span: Default::default(),
                 };
                 let 归属包 = match elem {
-                    元素类型::结构体(sub_idx) => self
+                    ElemType::结构体(sub_idx) => self
                         .符号
                         .结构体
                         .get(sub_idx as usize)
@@ -610,7 +610,7 @@ impl<'ctx> 后端<'ctx> {
                 let 旧符号包 = self.符号.当前包.clone();
                 self.当前包 = 归属包.clone();
                 self.符号.当前包 = 归属包.clone();
-                let decl_res = self.声明函数原型(&f);
+                let decl_res = self.declare_fn_proto(&f);
                 self.当前包 = 旧包;
                 self.符号.当前包 = 旧符号包;
                 decl_res?;
@@ -618,21 +618,21 @@ impl<'ctx> 后端<'ctx> {
                 self.已合成询问.insert(函数名);
                 Ok(改写)
             }
-            Qi类型::整数 => Ok(FunctionCallExpression {
+            QiType::整数 => Ok(FunctionCallExpression {
                 module_qualifier: None,
                 callee: "整数转字符串".to_string(),
                 type_arguments: vec![],
                 arguments: call.arguments.clone(),
                 span: call.span.clone(),
             }),
-            Qi类型::浮点数 => Ok(FunctionCallExpression {
+            QiType::浮点数 => Ok(FunctionCallExpression {
                 module_qualifier: None,
                 callee: "浮点数转字符串".to_string(),
                 type_arguments: vec![],
                 arguments: call.arguments.clone(),
                 span: call.span.clone(),
             }),
-            Qi类型::布尔 => {
+            QiType::布尔 => {
                 let 函数名 = "__JSON编码$布尔".to_string();
                 let 改写 = FunctionCallExpression {
                     module_qualifier: None,
@@ -669,13 +669,13 @@ impl<'ctx> 后端<'ctx> {
                         annotations: vec![],
                         span: Default::default(),
                     };
-                    self.声明函数原型(&f)?;
+                    self.declare_fn_proto(&f)?;
                     self.待合成询问.push((f, self.当前包.clone()));
                     self.已合成询问.insert(函数名);
                 }
                 Ok(改写)
             }
-            Qi类型::字符串 => {
+            QiType::字符串 => {
                 let 函数名 = "__JSON编码$字符串".to_string();
                 let 改写 = FunctionCallExpression {
                     module_qualifier: None,
@@ -731,13 +731,13 @@ impl<'ctx> 后端<'ctx> {
                         annotations: vec![],
                         span: Default::default(),
                     };
-                    self.声明函数原型(&f)?;
+                    self.declare_fn_proto(&f)?;
                     self.待合成询问.push((f, self.当前包.clone()));
                     self.已合成询问.insert(函数名);
                 }
                 Ok(改写)
             }
-            Qi类型::枚举(eidx) => {
+            QiType::枚举(eidx) => {
                 let ei = self
                     .符号
                     .枚举
@@ -788,7 +788,7 @@ impl<'ctx> 后端<'ctx> {
                         annotations: vec![],
                         span: Default::default(),
                     };
-                    self.声明函数原型(&f)?;
+                    self.declare_fn_proto(&f)?;
                     self.待合成询问.push((f, self.当前包.clone()));
                     self.已合成询问.insert(函数名);
                 }
@@ -803,16 +803,16 @@ impl<'ctx> 后端<'ctx> {
 
     /// `JSON解码::<T>(文本: 字符串) -> T`：从 JSON 字符串直接反序列化为强类型结构体或数组，
     /// 并自动 `JSON.删除` 内部临时句柄，零句柄泄漏。
-    pub(super) fn 登记json解码(
+    pub(super) fn register_json_decode(
         &mut self,
         call: &FunctionCallExpression,
     ) -> Result<FunctionCallExpression, String> {
         if call.arguments.len() != 1 {
             return Err("JSON解码::<T>(文本) 需要正好 1 个字符串实参".to_string());
         }
-        let target_ty = self.符号.解析类型(&call.type_arguments[0]);
+        let target_ty = self.符号.resolve_type(&call.type_arguments[0]);
         match target_ty {
-            Qi类型::结构体(idx) => {
+            QiType::结构体(idx) => {
                 let 信息 = self
                     .符号
                     .结构体
@@ -840,7 +840,9 @@ impl<'ctx> 后端<'ctx> {
                     var_decl(
                         "__出",
                         TypeNode::自定义类型(信息.名字.clone()),
-                        AstNode::结构体实例化表达式(self.询问建结构体(idx, id("__j"))?),
+                        AstNode::结构体实例化表达式(
+                            self.ask_build_struct(idx, id("__j"))?,
+                        ),
                         false,
                     ),
                     stmt(mcall(id("JSON"), "删除", vec![id("__j")])),
@@ -866,7 +868,7 @@ impl<'ctx> 后端<'ctx> {
                 let 旧符号包 = self.符号.当前包.clone();
                 self.当前包 = 归属包.clone();
                 self.符号.当前包 = 归属包.clone();
-                let decl_res = self.声明函数原型(&f);
+                let decl_res = self.declare_fn_proto(&f);
                 self.当前包 = 旧包;
                 self.符号.当前包 = 旧符号包;
                 decl_res?;
@@ -874,8 +876,8 @@ impl<'ctx> 后端<'ctx> {
                 self.已合成询问.insert(函数名);
                 Ok(改写)
             }
-            Qi类型::数组(elem) => {
-                let (tag, elem_ty) = self.元素转注解(elem)?;
+            QiType::数组(elem) => {
+                let (tag, elem_ty) = self.elem_to_type_node(elem)?;
                 let 函数名 = format!("__JSON解码$arr_{}", tag);
                 let 改写 = FunctionCallExpression {
                     module_qualifier: None,
@@ -891,8 +893,8 @@ impl<'ctx> 后端<'ctx> {
                     element_type: Box::new(elem_ty.clone()),
                     size: None,
                 });
-                let body = if let 元素类型::结构体(sub_idx) = elem {
-                    let sub_arr_fn = self.登记询问数组(sub_idx)?;
+                let body = if let ElemType::结构体(sub_idx) = elem {
+                    let sub_arr_fn = self.register_ask_array(sub_idx)?;
                     vec![
                         var_decl(
                             "__a",
@@ -914,16 +916,16 @@ impl<'ctx> 后端<'ctx> {
                     ]
                 } else {
                     let item_get = match elem {
-                        元素类型::整数 => {
+                        ElemType::整数 => {
                             mcall(id("JSON"), "数组获取整数", vec![id("__a"), id("__i")])
                         }
-                        元素类型::浮点数 => {
+                        ElemType::浮点数 => {
                             mcall(id("JSON"), "数组获取浮点数", vec![id("__a"), id("__i")])
                         }
-                        元素类型::指针 => {
+                        ElemType::指针 => {
                             mcall(id("JSON"), "数组获取字符串", vec![id("__a"), id("__i")])
                         }
-                        元素类型::布尔 => binop(
+                        ElemType::布尔 => binop(
                             mcall(id("JSON"), "数组获取布尔", vec![id("__a"), id("__i")]),
                             BinaryOperator::不等于,
                             int_lit(0),
@@ -995,7 +997,7 @@ impl<'ctx> 后端<'ctx> {
                     span: Default::default(),
                 };
                 let 归属包 = match elem {
-                    元素类型::结构体(sub_idx) => self
+                    ElemType::结构体(sub_idx) => self
                         .符号
                         .结构体
                         .get(sub_idx as usize)
@@ -1007,7 +1009,7 @@ impl<'ctx> 后端<'ctx> {
                 let 旧符号包 = self.符号.当前包.clone();
                 self.当前包 = 归属包.clone();
                 self.符号.当前包 = 归属包.clone();
-                let decl_res = self.声明函数原型(&f);
+                let decl_res = self.declare_fn_proto(&f);
                 self.当前包 = 旧包;
                 self.符号.当前包 = 旧符号包;
                 decl_res?;

@@ -11,20 +11,20 @@
 //! （ARC 下对 RC 类型保证返回 OWNED +1）；若有分支无值或类型不兼容（语句式匹配），
 //! 则释放各分支临时 OWNED RC 值并返回 Ok(None)。
 
-use super::types::Qi类型;
-use super::后端;
+use super::types::QiType;
+use super::CodegenBackend;
 use crate::parser::ast::{AstNode, LiteralValue, MatchExpression, MatchPattern};
 use inkwell::basic_block::BasicBlock;
 use inkwell::values::{BasicValueEnum, FunctionValue, IntValue, PointerValue};
 use inkwell::{FloatPredicate, IntPredicate};
 use std::collections::HashSet;
 
-impl<'ctx> 后端<'ctx> {
+impl<'ctx> CodegenBackend<'ctx> {
     /// 匹配表达式 → if-else 链。见模块头注释。
-    pub(super) fn 生成匹配(
+    pub(super) fn emit_match(
         &mut self,
         m: &MatchExpression,
-    ) -> Result<Option<(BasicValueEnum<'ctx>, Qi类型)>, String> {
+    ) -> Result<Option<(BasicValueEnum<'ctx>, QiType)>, String> {
         let func = self
             .builder
             .get_insert_block()
@@ -32,13 +32,13 @@ impl<'ctx> 后端<'ctx> {
             .ok_or_else(|| "匹配：builder 无插入点".to_string())?;
 
         let (v, vt) = self
-            .生成表达式(&m.value)?
+            .emit_expr(&m.value)?
             .ok_or_else(|| "匹配 的目标表达式无值".to_string())?;
 
         // 枚举 scrutinee → 专用降级（tag 比较 + 载荷解构 + 穷尽性检查）
-        if let Some(idx) = vt.枚举索引() {
-            let 装箱 = matches!(vt, Qi类型::装箱枚举(_));
-            return self.生成枚举匹配(idx, 装箱, v, vt, m, func);
+        if let Some(idx) = vt.enum_index() {
+            let 装箱 = matches!(vt, QiType::装箱枚举(_));
+            return self.emit_enum_match(idx, 装箱, v, vt, m, func);
         }
 
         // 非枚举 scrutinee 用变体分支 → 报人话错误
@@ -57,7 +57,7 @@ impl<'ctx> 后端<'ctx> {
         let mut 落空可达 = true;
         let mut 有分支汇入 = false;
         let mut 有空分支 = false;
-        let mut 分支值: Vec<(BasicValueEnum<'ctx>, Qi类型, BasicBlock<'ctx>)> = Vec::new();
+        let mut 分支值: Vec<(BasicValueEnum<'ctx>, QiType, BasicBlock<'ctx>)> = Vec::new();
 
         for (i, arm) in m.arms.iter().enumerate() {
             let body_bb = self
@@ -77,7 +77,7 @@ impl<'ctx> 后端<'ctx> {
                     .build_unconditional_branch(body_bb)
                     .map_err(|e| e.to_string())?;
             } else {
-                let cond = self.匹配模式条件(&arm.pattern, v, vt)?;
+                let cond = self.match_pattern_cond(&arm.pattern, v, vt)?;
                 self.builder
                     .build_conditional_branch(cond, body_bb, next_bb)
                     .map_err(|e| e.to_string())?;
@@ -89,14 +89,14 @@ impl<'ctx> 后端<'ctx> {
             // 分支结束后恢复同名旧绑定（避免污染 匹配 之后的作用域）。
             let 旧绑定 = if let MatchPattern::变量绑定(name) = &arm.pattern {
                 let llvmt = self
-                    .llvm基础类型(vt)
+                    .llvm_basic_type(vt)
                     .ok_or_else(|| "匹配 绑定变量类型无效".to_string())?;
-                let slot = self.入口块alloca(llvmt, name)?;
+                let slot = self.entry_block_alloca(llvmt, name)?;
                 self.builder
                     .build_store(slot, v)
                     .map_err(|e| e.to_string())?;
                 let old = self.变量表.insert(name.clone(), (slot, vt));
-                self.符号.声明变量(name, vt);
+                self.符号.declare_var(name, vt);
                 Some((name.clone(), old))
             } else {
                 None
@@ -104,7 +104,7 @@ impl<'ctx> 后端<'ctx> {
 
             // 守卫：模式命中后再测；不中 → 下一分支
             if let Some(g) = &arm.guard {
-                let gv = self.生成条件(g)?;
+                let gv = self.emit_cond(g)?;
                 let guard_ok = self
                     .ctx
                     .append_basic_block(func, &format!("match.guard{}", i));
@@ -114,7 +114,7 @@ impl<'ctx> 后端<'ctx> {
                 self.builder.position_at_end(guard_ok);
             }
 
-            let r = self.生成匹配分支体(&arm.body, func);
+            let r = self.emit_match_arm_body(&arm.body, func);
             if let Some((name, old)) = 旧绑定 {
                 match old {
                     Some(o) => {
@@ -126,7 +126,7 @@ impl<'ctx> 后端<'ctx> {
                 }
             }
             let 分支结果 = r?;
-            if !self.当前块已终结() {
+            if !self.cur_block_terminated() {
                 有分支汇入 = true;
                 if let Some(cur_bb) = self.builder.get_insert_block() {
                     match 分支结果 {
@@ -135,7 +135,7 @@ impl<'ctx> 后端<'ctx> {
                     }
                 }
             }
-            self.跳转若未终结(end_bb)?;
+            self.branch_if_unterminated(end_bb)?;
 
             if 兜底 && arm.guard.is_none() {
                 // 未守卫兜底：模式链到此必中，落空路径被堵死。
@@ -168,11 +168,11 @@ impl<'ctx> 后端<'ctx> {
         }
 
         let 合并结果 =
-            self.合并匹配分支值(分支值, 有空分支, 落空可达, fallthrough_bb, end_bb)?;
+            self.merge_match_arm_values(分支值, 有空分支, 落空可达, fallthrough_bb, end_bb)?;
 
         // ARC：目标值若是结构上新建的 OWNED RC 临时（如函数调用返回的串）→ 释放。
         // 变量 / 字面量（BORROWED / immortal）不动。
-        self.弧消费后释放2(v, vt, &m.value);
+        self.arc_release_if_owned(v, vt, &m.value);
         Ok(合并结果)
     }
 
@@ -183,15 +183,15 @@ impl<'ctx> 后端<'ctx> {
     /// - 分支形式：`变体名 =>`（含无载荷 `点`）/ `变体名(绑定...) =>` / `_` / 整体绑定兜底。
     /// - 穷尽性：无 `_`/整体兜底且未覆盖全部变体（无守卫分支才算覆盖）→ 编译报错。
     #[allow(clippy::too_many_arguments)]
-    fn 生成枚举匹配(
+    fn emit_enum_match(
         &mut self,
         idx: u32,
         装箱: bool,
         v: BasicValueEnum<'ctx>,
-        vt: Qi类型,
+        vt: QiType,
         m: &MatchExpression,
         func: inkwell::values::FunctionValue<'ctx>,
-    ) -> Result<Option<(BasicValueEnum<'ctx>, Qi类型)>, String> {
+    ) -> Result<Option<(BasicValueEnum<'ctx>, QiType)>, String> {
         let i64t = self.ctx.i64_type();
         let 变体表 = self.符号.枚举[idx as usize].变体.clone();
         let 是变体 = |name: &str| 变体表.iter().any(|v| v.名字 == name);
@@ -228,7 +228,7 @@ impl<'ctx> 后端<'ctx> {
                             .ok_or_else(|| {
                                 format!(
                                     "匹配：枚举 {} 没有变体 {}",
-                                    super::enum_gen::枚举显示名(
+                                    super::enum_gen::enum_display_name(
                                         &self.符号.枚举[idx as usize].名字
                                     ),
                                     variant_name
@@ -268,7 +268,7 @@ impl<'ctx> 后端<'ctx> {
                                 if !是变体(variant_name) {
                                     return Err(format!(
                                         "匹配：枚举 {} 没有变体 {}",
-                                        super::enum_gen::枚举显示名(
+                                        super::enum_gen::enum_display_name(
                                             &self.符号.枚举[idx as usize].名字
                                         ),
                                         variant_name
@@ -307,7 +307,7 @@ impl<'ctx> 后端<'ctx> {
             if !缺.is_empty() {
                 return Err(format!(
                     "匹配：未覆盖枚举 {} 的全部变体，缺少 [{}]。补齐这些分支，或加 `_ =>` 兜底",
-                    super::enum_gen::枚举显示名(&self.符号.枚举[idx as usize].名字),
+                    super::enum_gen::enum_display_name(&self.符号.枚举[idx as usize].名字),
                     缺.join("、")
                 ));
             }
@@ -316,7 +316,7 @@ impl<'ctx> 后端<'ctx> {
         // ── tag 值 ──
         let tagval: IntValue<'ctx> = if 装箱 {
             let base = v.into_pointer_value();
-            let tp = self.槽指针(base, i64t.into(), 0)?;
+            let tp = self.slot_ptr(base, i64t.into(), 0)?;
             self.builder
                 .build_load(i64t, tp, "tag")
                 .map_err(|e| e.to_string())?
@@ -330,7 +330,7 @@ impl<'ctx> 后端<'ctx> {
         let 落空可达 = false;
         let mut 有分支汇入 = false;
         let mut 有空分支 = false;
-        let mut 分支值: Vec<(BasicValueEnum<'ctx>, Qi类型, BasicBlock<'ctx>)> = Vec::new();
+        let mut 分支值: Vec<(BasicValueEnum<'ctx>, QiType, BasicBlock<'ctx>)> = Vec::new();
 
         for (i, arm) in m.arms.iter().enumerate() {
             let body_bb = self
@@ -417,24 +417,24 @@ impl<'ctx> 后端<'ctx> {
 
             // ── 绑定：整体绑定 / 载荷解构 ──
             // (name, 旧绑定) 用于分支结束后恢复；rc槽 用于 fall-through 平衡 release。
-            let mut 旧绑定: Vec<(String, Option<(PointerValue<'ctx>, Qi类型)>)> = Vec::new();
-            let mut rc槽: Vec<(PointerValue<'ctx>, Qi类型)> = Vec::new();
+            let mut 旧绑定: Vec<(String, Option<(PointerValue<'ctx>, QiType)>)> = Vec::new();
+            let mut rc槽: Vec<(PointerValue<'ctx>, QiType)> = Vec::new();
 
             if let Some(name) = &整体绑定名 {
                 // 整体绑定：绑 scrutinee 本身
                 let llvmt = self
-                    .llvm基础类型(vt)
+                    .llvm_basic_type(vt)
                     .ok_or_else(|| "匹配 整体绑定类型无效".to_string())?;
-                let slot = self.入口块alloca(llvmt, name)?;
-                if self.弧开() && super::ownership::是RC类型(vt) && v.is_pointer_value() {
-                    self.弧retain任意(v, vt); // +1，出口/fall-through -1 平衡
+                let slot = self.entry_block_alloca(llvmt, name)?;
+                if self.arc_enabled() && super::ownership::is_rc_type(vt) && v.is_pointer_value() {
+                    self.arc_retain_any(v, vt); // +1，出口/fall-through -1 平衡
                     rc槽.push((slot, vt));
                 }
                 self.builder
                     .build_store(slot, v)
                     .map_err(|e| e.to_string())?;
                 let old = self.变量表.insert(name.clone(), (slot, vt));
-                self.符号.声明变量(name, vt);
+                self.符号.declare_var(name, vt);
                 旧绑定.push((name.clone(), old));
             } else if let MatchPattern::枚举变体模式 {
                 variant_name,
@@ -443,7 +443,7 @@ impl<'ctx> 后端<'ctx> {
             } = &arm.pattern
             {
                 // 载荷解构（仅装箱枚举有载荷；无载荷变体 bindings 为空）
-                let 载荷类型: Vec<Qi类型> = 变体表
+                let 载荷类型: Vec<QiType> = 变体表
                     .iter()
                     .find(|v| &v.名字 == variant_name)
                     .map(|v| v.载荷.clone())
@@ -458,25 +458,27 @@ impl<'ctx> 后端<'ctx> {
                             _ => return Err("匹配：变体载荷位置只支持变量名或 `_`".to_string()),
                         };
                         let llvmt = self
-                            .llvm基础类型(*ft)
+                            .llvm_basic_type(*ft)
                             .ok_or_else(|| "匹配 载荷类型无效".to_string())?;
-                        let slotp = self.槽指针(base, i64t.into(), (k + 1) as u64)?;
+                        let slotp = self.slot_ptr(base, i64t.into(), (k + 1) as u64)?;
                         let val = self
                             .builder
                             .build_load(llvmt, slotp, &name)
                             .map_err(|e| e.to_string())?;
-                        let local = self.入口块alloca(llvmt, &name)?;
+                        let local = self.entry_block_alloca(llvmt, &name)?;
                         // RC 载荷绑定：retain +1（出口/fall-through -1 平衡），借用不动 scrutinee
-                        if self.弧开() && super::ownership::是RC类型(*ft) && val.is_pointer_value()
+                        if self.arc_enabled()
+                            && super::ownership::is_rc_type(*ft)
+                            && val.is_pointer_value()
                         {
-                            self.弧retain任意(val, *ft);
+                            self.arc_retain_any(val, *ft);
                             rc槽.push((local, *ft));
                         }
                         self.builder
                             .build_store(local, val)
                             .map_err(|e| e.to_string())?;
                         let old = self.变量表.insert(name.clone(), (local, *ft));
-                        self.符号.声明变量(&name, *ft);
+                        self.符号.declare_var(&name, *ft);
                         旧绑定.push((name.clone(), old));
                     }
                 }
@@ -485,7 +487,7 @@ impl<'ctx> 后端<'ctx> {
             // 守卫：命中后再测；不中 → 下一分支。守卫失败路径必须平衡释放已 retain
             // 的 RC 载荷绑定（否则守卫落空时泄漏），故经 guard_fail 清理块再入 next。
             if let Some(g) = &arm.guard {
-                let gv = self.生成条件(g)?;
+                let gv = self.emit_cond(g)?;
                 let guard_ok = self
                     .ctx
                     .append_basic_block(func, &format!("ematch.guard{}", i));
@@ -507,7 +509,7 @@ impl<'ctx> 后端<'ctx> {
                             .builder
                             .build_load(ptrt, *slot, "arc.gfail")
                             .map_err(|e| e.to_string())?;
-                        self.弧release任意(cur, *t);
+                        self.arc_release_any(cur, *t);
                     }
                     self.builder
                         .build_unconditional_branch(next_bb)
@@ -516,17 +518,17 @@ impl<'ctx> 后端<'ctx> {
                 self.builder.position_at_end(guard_ok);
             }
 
-            let r = self.生成匹配分支体(&arm.body, func);
+            let r = self.emit_match_arm_body(&arm.body, func);
             // fall-through（体未终结）：平衡释放 RC 绑定（+1 归还）；
             // 注意 生成匹配分支体 已对返回的 BORROWED RC 值完成 retain(+1)，此处释放安全。
-            if r.is_ok() && !self.当前块已终结() {
+            if r.is_ok() && !self.cur_block_terminated() {
                 for (slot, t) in &rc槽 {
                     let ptrt = self.ctx.ptr_type(inkwell::AddressSpace::default());
                     let cur = self
                         .builder
                         .build_load(ptrt, *slot, "arc.bind")
                         .map_err(|e| e.to_string())?;
-                    self.弧release任意(cur, *t);
+                    self.arc_release_any(cur, *t);
                 }
             }
             // 恢复旧绑定（无论体是否终结）：匹配 之后作用域不被污染
@@ -541,7 +543,7 @@ impl<'ctx> 后端<'ctx> {
                 }
             }
             let 分支结果 = r?;
-            if !self.当前块已终结() {
+            if !self.cur_block_terminated() {
                 有分支汇入 = true;
                 if let Some(cur_bb) = self.builder.get_insert_block() {
                     match 分支结果 {
@@ -550,7 +552,7 @@ impl<'ctx> 后端<'ctx> {
                     }
                 }
             }
-            self.跳转若未终结(end_bb)?;
+            self.branch_if_unterminated(end_bb)?;
 
             self.builder.position_at_end(next_bb);
         }
@@ -570,85 +572,85 @@ impl<'ctx> 后端<'ctx> {
         }
 
         let 合并结果 =
-            self.合并匹配分支值(分支值, 有空分支, 落空可达, fallthrough_bb, end_bb)?;
+            self.merge_match_arm_values(分支值, 有空分支, 落空可达, fallthrough_bb, end_bb)?;
 
         // ARC：scrutinee 若是 OWNED 临时（如就地构造的装箱枚举）→ 释放
-        self.弧消费后释放2(v, vt, &m.value);
+        self.arc_release_if_owned(v, vt, &m.value);
         Ok(合并结果)
     }
 
     /// 执行单个匹配分支体，并提取尾表达式的值（若末尾是 `表达式语句` 且块未终结）。
     /// ARC 纪律：若产出的是 BORROWED RC 值，在此立即 retain 为 OWNED(+1)，
     /// 保证无论后续释放枚举载荷绑定还是 PHI 合并，分支产出的 RC 值统一为 OWNED(+1)。
-    fn 生成匹配分支体(
+    fn emit_match_arm_body(
         &mut self,
         stmts: &[AstNode],
         func: FunctionValue<'ctx>,
-    ) -> Result<Option<(BasicValueEnum<'ctx>, Qi类型)>, String> {
-        self.符号.进入作用域();
+    ) -> Result<Option<(BasicValueEnum<'ctx>, QiType)>, String> {
+        self.符号.enter_scope();
         self.作用域遮蔽栈.push(Vec::new());
         if stmts.is_empty() {
-            self.弹作用域帧();
-            self.符号.退出作用域();
+            self.pop_scope_frame();
+            self.符号.exit_scope();
             return Ok(None);
         }
         for s in &stmts[..stmts.len() - 1] {
-            let r = self.生成语句(s, func);
+            let r = self.emit_stmt(s, func);
             if r.is_err() {
-                self.弹作用域帧();
-                self.符号.退出作用域();
+                self.pop_scope_frame();
+                self.符号.exit_scope();
                 return r.map(|_| None);
             }
-            if self.当前块已终结() {
-                self.弹作用域帧();
-                self.符号.退出作用域();
+            if self.cur_block_terminated() {
+                self.pop_scope_frame();
+                self.符号.exit_scope();
                 return Ok(None);
             }
         }
         let last = &stmts[stmts.len() - 1];
         let res = match last {
-            AstNode::表达式语句(es) => match self.生成表达式(&es.expression) {
+            AstNode::表达式语句(es) => match self.emit_expr(&es.expression) {
                 Ok(Some((v, t))) => {
-                    if !self.当前块已终结()
-                        && self.弧开()
-                        && super::ownership::是RC类型(t)
+                    if !self.cur_block_terminated()
+                        && self.arc_enabled()
+                        && super::ownership::is_rc_type(t)
                         && v.is_pointer_value()
-                        && !self.表达式拥有RC(&es.expression, t)
+                        && !self.expr_owns_rc(&es.expression, t)
                     {
-                        self.弧retain任意(v, t);
+                        self.arc_retain_any(v, t);
                     }
                     Ok(Some((v, t)))
                 }
                 Ok(None) => Ok(None),
                 Err(e) => Err(e),
             },
-            _ => self.生成语句(last, func).map(|_| None),
+            _ => self.emit_stmt(last, func).map(|_| None),
         };
-        self.弹作用域帧();
-        self.符号.退出作用域();
+        self.pop_scope_frame();
+        self.符号.exit_scope();
         res
     }
 
     /// 合并所有非终结分支的值为 end_bb 的 PHI 节点；若含空分支或分支类型不兼容，
     /// 则视作语句式匹配：在各分支跳转前释放已持有的 OWNED RC 值并返回 Ok(None)。
-    fn 合并匹配分支值(
+    fn merge_match_arm_values(
         &mut self,
-        分支值: Vec<(BasicValueEnum<'ctx>, Qi类型, BasicBlock<'ctx>)>,
+        分支值: Vec<(BasicValueEnum<'ctx>, QiType, BasicBlock<'ctx>)>,
         有空分支: bool,
         落空可达: bool,
         fallthrough_bb: Option<BasicBlock<'ctx>>,
         end_bb: BasicBlock<'ctx>,
-    ) -> Result<Option<(BasicValueEnum<'ctx>, Qi类型)>, String> {
+    ) -> Result<Option<(BasicValueEnum<'ctx>, QiType)>, String> {
         let 清理已产出rc =
-            |this: &mut Self, items: &[(BasicValueEnum<'ctx>, Qi类型, BasicBlock<'ctx>)]| {
-                if !this.弧开() {
+            |this: &mut Self, items: &[(BasicValueEnum<'ctx>, QiType, BasicBlock<'ctx>)]| {
+                if !this.arc_enabled() {
                     return;
                 }
                 for &(av, at, bb) in items {
-                    if super::ownership::是RC类型(at) && av.is_pointer_value() {
+                    if super::ownership::is_rc_type(at) && av.is_pointer_value() {
                         if let Some(term) = bb.get_terminator() {
                             this.builder.position_before(&term);
-                            this.弧release任意(av, at);
+                            this.arc_release_any(av, at);
                         }
                     }
                 }
@@ -667,16 +669,14 @@ impl<'ctx> 后端<'ctx> {
                 continue;
             }
             match (目标, t) {
-                (Qi类型::整数, Qi类型::浮点数) | (Qi类型::浮点数, Qi类型::整数) =>
-                {
-                    目标 = Qi类型::浮点数;
+                (QiType::整数, QiType::浮点数) | (QiType::浮点数, QiType::整数) => {
+                    目标 = QiType::浮点数;
                 }
-                (Qi类型::布尔, Qi类型::整数) | (Qi类型::整数, Qi类型::布尔) => {
-                    目标 = Qi类型::整数;
+                (QiType::布尔, QiType::整数) | (QiType::整数, QiType::布尔) => {
+                    目标 = QiType::整数;
                 }
-                (Qi类型::布尔, Qi类型::浮点数) | (Qi类型::浮点数, Qi类型::布尔) =>
-                {
-                    目标 = Qi类型::浮点数;
+                (QiType::布尔, QiType::浮点数) | (QiType::浮点数, QiType::布尔) => {
+                    目标 = QiType::浮点数;
                 }
                 _ => {
                     兼容 = false;
@@ -684,7 +684,7 @@ impl<'ctx> 后端<'ctx> {
                 }
             }
         }
-        let Some(目标llvm) = self.llvm基础类型(目标) else {
+        let Some(目标llvm) = self.llvm_basic_type(目标) else {
             清理已产出rc(self, &分支值);
             return Ok(None);
         };
@@ -700,7 +700,7 @@ impl<'ctx> 后端<'ctx> {
                 if let Some(term) = bb.get_terminator() {
                     self.builder.position_before(&term);
                 }
-                self.协调到类型(av, at, 目标)?
+                self.coerce_to_type(av, at, 目标)?
             } else {
                 av
             };
@@ -725,14 +725,14 @@ impl<'ctx> 后端<'ctx> {
     }
 
     /// 单个模式 → i1 命中条件（仅字面量 / 或模式；兜底模式恒真；其余报错）。
-    fn 匹配模式条件(
+    fn match_pattern_cond(
         &mut self,
         p: &MatchPattern,
         v: BasicValueEnum<'ctx>,
-        vt: Qi类型,
+        vt: QiType,
     ) -> Result<IntValue<'ctx>, String> {
         match p {
-            MatchPattern::字面量(lit) => self.匹配字面量条件(lit, v, vt),
+            MatchPattern::字面量(lit) => self.match_literal_cond(lit, v, vt),
             MatchPattern::范围模式 {
                 start,
                 end,
@@ -792,7 +792,7 @@ impl<'ctx> 后端<'ctx> {
             MatchPattern::或模式(ps) => {
                 let mut acc: Option<IntValue<'ctx>> = None;
                 for sub in ps {
-                    let c = self.匹配模式条件(sub, v, vt)?;
+                    let c = self.match_pattern_cond(sub, v, vt)?;
                     acc = Some(match acc {
                         None => c,
                         Some(a) => self
@@ -814,11 +814,11 @@ impl<'ctx> 后端<'ctx> {
     }
 
     /// 字面量模式 → i1 相等条件。
-    fn 匹配字面量条件(
+    fn match_literal_cond(
         &mut self,
         lit: &LiteralValue,
         v: BasicValueEnum<'ctx>,
-        vt: Qi类型,
+        vt: QiType,
     ) -> Result<IntValue<'ctx>, String> {
         match lit {
             LiteralValue::整数(n) => {
@@ -862,7 +862,7 @@ impl<'ctx> 后端<'ctx> {
                     .map_err(|e| e.to_string())
             }
             LiteralValue::字符串(s) => {
-                if vt != Qi类型::字符串 || !v.is_pointer_value() {
+                if vt != QiType::字符串 || !v.is_pointer_value() {
                     return Err("匹配：字符串模式但目标不是字符串".to_string());
                 }
                 let lit_ptr = self.emit_immortal_string(s, "qi.match.str")?;

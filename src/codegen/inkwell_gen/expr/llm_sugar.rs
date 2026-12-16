@@ -1,24 +1,24 @@
 //! Compile-time LLM / tool / prompt sugar code generation (`工具模式`, `工具描述`, `工具风险`, `工具适配`, `询问`, `解码为`, `尝试询问`, `异步询问`, `填充模板`).
 
-use super::super::types::Qi类型;
-use super::super::后端;
+use super::super::types::QiType;
+use super::super::CodegenBackend;
 use crate::parser::ast::{AstNode, BinaryOperator, LiteralValue};
 use inkwell::values::BasicValueEnum;
 
 // ───── 询问/工具 脱糖用的 AST 构造小工具（模块级自由函数，供递归 helper 复用）─────
-fn 询_id(name: &str) -> AstNode {
+fn ask_id_node(name: &str) -> AstNode {
     AstNode::标识符表达式(crate::parser::ast::IdentifierExpression {
         name: name.to_string(),
         span: Default::default(),
     })
 }
-fn 询_str(s: &str) -> AstNode {
+fn ask_str_node(s: &str) -> AstNode {
     AstNode::字面量表达式(crate::parser::ast::LiteralExpression {
         value: LiteralValue::字符串(s.to_string()),
         span: Default::default(),
     })
 }
-fn 询_mcall(obj: AstNode, m: &str, args: Vec<AstNode>) -> AstNode {
+fn ask_mcall_node(obj: AstNode, m: &str, args: Vec<AstNode>) -> AstNode {
     AstNode::方法调用表达式(crate::parser::ast::MethodCallExpression {
         object: Box::new(obj),
         method_name: m.to_string(),
@@ -27,14 +27,14 @@ fn 询_mcall(obj: AstNode, m: &str, args: Vec<AstNode>) -> AstNode {
     })
 }
 
-impl<'ctx> 后端<'ctx> {
+impl<'ctx> CodegenBackend<'ctx> {
     /// `工具模式(函数名)` —— 编译期从函数签名生成 OpenAI tool 的 parameters JSON schema。
     /// 参数（标量）→ JSON 类型：整数/浮点数→number、字符串→string、布尔→boolean。
     /// 返回该 schema 字符串常量（复用字符串字面量 codegen）。非「工具模式(标识符)」→ Ok(None)。
-    pub(in crate::codegen::inkwell_gen) fn 生成工具模式(
+    pub(in crate::codegen::inkwell_gen) fn emit_tool_schema(
         &mut self,
         call: &crate::parser::ast::FunctionCallExpression,
-    ) -> Result<Option<(BasicValueEnum<'ctx>, Qi类型)>, String> {
+    ) -> Result<Option<(BasicValueEnum<'ctx>, QiType)>, String> {
         use crate::parser::ast::LiteralExpression;
         let 函数名 = match &call.arguments[0] {
             AstNode::标识符表达式(id) => id.name.clone(),
@@ -48,7 +48,7 @@ impl<'ctx> 后端<'ctx> {
             .ok_or_else(|| format!("工具模式：找不到函数「{}」的形参信息", 函数名))?;
         let sig = self
             .符号
-            .解析函数(&函数名)
+            .resolve_fn(&函数名)
             .cloned()
             .ok_or_else(|| format!("工具模式：找不到函数「{}」的签名", 函数名))?;
 
@@ -57,21 +57,21 @@ impl<'ctx> 后端<'ctx> {
         let mut 属性项: Vec<String> = Vec::new();
         let mut 必需项: Vec<String> = Vec::new();
         for (i, 名) in 参数名.iter().enumerate() {
-            let t = sig.参数.get(i).copied().unwrap_or(Qi类型::字符串);
+            let t = sig.参数.get(i).copied().unwrap_or(QiType::字符串);
             let mut 基础 = match t {
-                Qi类型::整数 => "{\"type\":\"integer\"}".to_string(),
-                Qi类型::浮点数 => "{\"type\":\"number\"}".to_string(),
-                Qi类型::字符串 => "{\"type\":\"string\"}".to_string(),
-                Qi类型::布尔 => "{\"type\":\"boolean\"}".to_string(),
-                Qi类型::结构体(sidx) => self.询问schema(sidx, 0)?,
-                Qi类型::数组(元素) => {
-                    use super::super::types::元素类型;
+                QiType::整数 => "{\"type\":\"integer\"}".to_string(),
+                QiType::浮点数 => "{\"type\":\"number\"}".to_string(),
+                QiType::字符串 => "{\"type\":\"string\"}".to_string(),
+                QiType::布尔 => "{\"type\":\"boolean\"}".to_string(),
+                QiType::结构体(sidx) => self.ask_schema(sidx, 0)?,
+                QiType::数组(元素) => {
+                    use super::super::types::ElemType;
                     let item = match 元素 {
-                        元素类型::整数 => "{\"type\":\"integer\"}".to_string(),
-                        元素类型::浮点数 => "{\"type\":\"number\"}".to_string(),
-                        元素类型::布尔 => "{\"type\":\"boolean\"}".to_string(),
-                        元素类型::指针 => "{\"type\":\"string\"}".to_string(),
-                        元素类型::结构体(sidx) => self.询问schema(sidx, 0)?,
+                        ElemType::整数 => "{\"type\":\"integer\"}".to_string(),
+                        ElemType::浮点数 => "{\"type\":\"number\"}".to_string(),
+                        ElemType::布尔 => "{\"type\":\"boolean\"}".to_string(),
+                        ElemType::指针 => "{\"type\":\"string\"}".to_string(),
+                        ElemType::结构体(sidx) => self.ask_schema(sidx, 0)?,
                         _ => {
                             return Err(format!(
                                 "工具模式：函数「{}」数组参数「{}」元素暂不支持 schema 生成",
@@ -112,20 +112,20 @@ impl<'ctx> 后端<'ctx> {
             value: LiteralValue::字符串(schema),
             span: Default::default(),
         });
-        self.生成表达式(&lit)
+        self.emit_expr(&lit)
     }
 
     /// `工具描述(函数名)` —— 编译期读取函数上的 `@工具("...")` 或 `@描述("...")` 注解文案。
-    pub(in crate::codegen::inkwell_gen) fn 生成工具描述(
+    pub(in crate::codegen::inkwell_gen) fn emit_tool_desc(
         &mut self,
         call: &crate::parser::ast::FunctionCallExpression,
-    ) -> Result<Option<(BasicValueEnum<'ctx>, Qi类型)>, String> {
+    ) -> Result<Option<(BasicValueEnum<'ctx>, QiType)>, String> {
         use crate::parser::ast::LiteralExpression;
         let 函数名 = match &call.arguments[0] {
             AstNode::标识符表达式(id) => id.name.clone(),
             _ => return Ok(None),
         };
-        if self.符号.解析函数(&函数名).is_none() {
+        if self.符号.resolve_fn(&函数名).is_none() {
             return Err(format!("工具描述：找不到函数「{}」", 函数名));
         }
         let desc = self
@@ -138,33 +138,33 @@ impl<'ctx> 后端<'ctx> {
             value: LiteralValue::字符串(desc),
             span: Default::default(),
         });
-        self.生成表达式(&lit)
+        self.emit_expr(&lit)
     }
 
     /// `工具风险(函数名)` —— 编译期读取工具风险等级：0=只读(@只读/默认), 1=需审批(@需审批), 2=禁止(@禁止)。
-    pub(in crate::codegen::inkwell_gen) fn 生成工具风险(
+    pub(in crate::codegen::inkwell_gen) fn emit_tool_risk(
         &mut self,
         call: &crate::parser::ast::FunctionCallExpression,
-    ) -> Result<Option<(BasicValueEnum<'ctx>, Qi类型)>, String> {
+    ) -> Result<Option<(BasicValueEnum<'ctx>, QiType)>, String> {
         let 函数名 = match &call.arguments[0] {
             AstNode::标识符表达式(id) => id.name.clone(),
             _ => return Ok(None),
         };
-        if self.符号.解析函数(&函数名).is_none() {
+        if self.符号.resolve_fn(&函数名).is_none() {
             return Err(format!("工具风险：找不到函数「{}」", 函数名));
         }
         let risk = self.符号.函数注解.get(&函数名).map(|m| m.风险).unwrap_or(0);
         let v = self.ctx.i64_type().const_int(risk as u64, true);
-        Ok(Some((v.into(), Qi类型::整数)))
+        Ok(Some((v.into(), QiType::整数)))
     }
 
     /// `工具适配(函数名)` —— 合成一个 `函数(字符串): 字符串` 适配器闭包：
     /// 收到模型的 JSON args → JSON.解码 → 逐参数 JSON.获取X 拆成类型化实参 → 调原函数。
     /// 复用闭包 codegen 生成函数值。要求原函数返回 字符串（工具处理约定）、参数为标量。
-    pub(in crate::codegen::inkwell_gen) fn 生成工具适配(
+    pub(in crate::codegen::inkwell_gen) fn emit_tool_adapter(
         &mut self,
         call: &crate::parser::ast::FunctionCallExpression,
-    ) -> Result<Option<(BasicValueEnum<'ctx>, Qi类型)>, String> {
+    ) -> Result<Option<(BasicValueEnum<'ctx>, QiType)>, String> {
         use crate::parser::ast::{
             BasicType, ClosureExpression, FunctionCallExpression, IdentifierExpression,
             LiteralExpression, MethodCallExpression, Parameter, ReturnStatement, TypeNode,
@@ -182,10 +182,10 @@ impl<'ctx> 后端<'ctx> {
             .ok_or_else(|| format!("工具适配：找不到函数「{}」的形参信息", 函数名))?;
         let sig = self
             .符号
-            .解析函数(&函数名)
+            .resolve_fn(&函数名)
             .cloned()
             .ok_or_else(|| format!("工具适配：找不到函数「{}」的签名", 函数名))?;
-        if sig.返回 != Qi类型::字符串 {
+        if sig.返回 != QiType::字符串 {
             return Err(format!(
                 "工具适配：工具函数「{}」必须返回 字符串（工具结果约定）",
                 函数名
@@ -216,11 +216,11 @@ impl<'ctx> 后端<'ctx> {
         // 每个参数：J.获取X(__args_j, "参数名")
         let mut 实参: Vec<AstNode> = Vec::new();
         for (i, 名) in 参数名.iter().enumerate() {
-            let getter = match sig.参数.get(i).copied().unwrap_or(Qi类型::字符串) {
-                Qi类型::整数 => "获取整数",
-                Qi类型::浮点数 => "获取浮点数",
-                Qi类型::字符串 => "获取字符串",
-                Qi类型::布尔 => "获取布尔",
+            let getter = match sig.参数.get(i).copied().unwrap_or(QiType::字符串) {
+                QiType::整数 => "获取整数",
+                QiType::浮点数 => "获取浮点数",
+                QiType::字符串 => "获取字符串",
+                QiType::布尔 => "获取布尔",
                 _ => {
                     return Err(format!(
                         "工具适配：函数「{}」含非标量参数，v1 仅支持标量",
@@ -267,13 +267,13 @@ impl<'ctx> 后端<'ctx> {
             weak_captures: vec![],
             span: Default::default(),
         };
-        self.生成闭包表达式(&闭包).map(Some)
+        self.emit_closure_expr(&闭包).map(Some)
     }
 
     /// 递归构造「从 JSON 句柄反序列化出结构体」的 AST（结构体实例化表达式）。
     /// 标量→JSON.获取X；无载荷枚举→枚举序号；**嵌套结构体→递归**（句柄换成 JSON.获取对象）。
     /// 句柄 是产出该 JSON 对象的表达式（顶层 = id(临时j)，嵌套 = 获取对象(父句柄,字段)）。
-    pub(in crate::codegen::inkwell_gen) fn 询问建结构体(
+    pub(in crate::codegen::inkwell_gen) fn ask_build_struct(
         &mut self,
         idx: u32,
         句柄: crate::parser::ast::AstNode,
@@ -288,21 +288,27 @@ impl<'ctx> 后端<'ctx> {
         let mut 字段值: Vec<StructFieldValue> = Vec::new();
         for (名, ty) in 信息.字段名.iter().zip(信息.字段类型.iter()) {
             let 值 = match ty {
-                Qi类型::整数 => {
-                    询_mcall(询_id("JSON"), "获取整数", vec![句柄.clone(), 询_str(名)])
-                }
-                Qi类型::浮点数 => {
-                    询_mcall(询_id("JSON"), "获取浮点数", vec![句柄.clone(), 询_str(名)])
-                }
-                Qi类型::字符串 => {
-                    询_mcall(询_id("JSON"), "获取字符串", vec![句柄.clone(), 询_str(名)])
-                }
-                Qi类型::布尔 => crate::parser::ast::AstNode::二元操作表达式(
+                QiType::整数 => ask_mcall_node(
+                    ask_id_node("JSON"),
+                    "获取整数",
+                    vec![句柄.clone(), ask_str_node(名)],
+                ),
+                QiType::浮点数 => ask_mcall_node(
+                    ask_id_node("JSON"),
+                    "获取浮点数",
+                    vec![句柄.clone(), ask_str_node(名)],
+                ),
+                QiType::字符串 => ask_mcall_node(
+                    ask_id_node("JSON"),
+                    "获取字符串",
+                    vec![句柄.clone(), ask_str_node(名)],
+                ),
+                QiType::布尔 => crate::parser::ast::AstNode::二元操作表达式(
                     crate::parser::ast::BinaryExpression {
-                        left: Box::new(询_mcall(
-                            询_id("JSON"),
+                        left: Box::new(ask_mcall_node(
+                            ask_id_node("JSON"),
                             "获取布尔",
-                            vec![句柄.clone(), 询_str(名)],
+                            vec![句柄.clone(), ask_str_node(名)],
                         )),
                         operator: BinaryOperator::不等于,
                         right: Box::new(crate::parser::ast::AstNode::字面量表达式(
@@ -314,34 +320,37 @@ impl<'ctx> 后端<'ctx> {
                         span: Default::default(),
                     },
                 ),
-                Qi类型::枚举(eidx) | Qi类型::装箱枚举(eidx) => {
+                QiType::枚举(eidx) | QiType::装箱枚举(eidx) => {
                     let 装箱 = self
                         .符号
                         .枚举
                         .get(*eidx as usize)
                         .ok_or_else(|| format!("询问：字段「{}」枚举未登记", 名))?
                         .装箱;
-                    if let Some(内) = self.选项内类型(*eidx) {
+                    if let Some(内) = self.option_inner_type(*eidx) {
                         // 选项<T> 可选字段：缺键/null → 无，存在 → 有(值)。
                         // 辅助函数按内类型复用（键名作参数）：__询问选项$字符串(句柄, 键)
                         let 函数名 = self
-                            .登记询问选项(内)
+                            .register_ask_option(内)
                             .map_err(|e| format!("询问：字段「{}」：{}", 名, e))?;
                         crate::parser::ast::AstNode::函数调用表达式(
                             crate::parser::ast::FunctionCallExpression {
                                 module_qualifier: None,
                                 callee: 函数名,
                                 type_arguments: vec![],
-                                arguments: vec![句柄.clone(), 询_str(名)],
+                                arguments: vec![句柄.clone(), ask_str_node(名)],
                                 span: Default::default(),
                             },
                         )
                     } else if 装箱 {
                         // 带载荷枚举：合成一个 if 链辅助函数按判别键构造对应变体，
                         // 字段值 = 辅助函数(获取该字段对应的 JSON 子对象)
-                        let 函数名 = self.登记询问枚举(*eidx)?;
-                        let 子对象 =
-                            询_mcall(询_id("JSON"), "获取对象", vec![句柄.clone(), 询_str(名)]);
+                        let 函数名 = self.register_ask_enum(*eidx)?;
+                        let 子对象 = ask_mcall_node(
+                            ask_id_node("JSON"),
+                            "获取对象",
+                            vec![句柄.clone(), ask_str_node(名)],
+                        );
                         crate::parser::ast::AstNode::函数调用表达式(
                             crate::parser::ast::FunctionCallExpression {
                                 module_qualifier: None,
@@ -360,36 +369,42 @@ impl<'ctx> 后端<'ctx> {
                             .map(|v| v.名字.clone())
                             .collect::<Vec<_>>()
                             .join(",");
-                        询_mcall(
-                            询_id("JSON"),
+                        ask_mcall_node(
+                            ask_id_node("JSON"),
                             "枚举序号",
                             vec![
-                                询_str(&csv),
-                                询_mcall(
-                                    询_id("JSON"),
+                                ask_str_node(&csv),
+                                ask_mcall_node(
+                                    ask_id_node("JSON"),
                                     "获取字符串",
-                                    vec![句柄.clone(), 询_str(名)],
+                                    vec![句柄.clone(), ask_str_node(名)],
                                 ),
                             ],
                         )
                     }
                 }
-                Qi类型::结构体(子idx) => {
+                QiType::结构体(子idx) => {
                     // 嵌套：递归从子对象句柄建子结构体
-                    let 子句柄 =
-                        询_mcall(询_id("JSON"), "获取对象", vec![句柄.clone(), 询_str(名)]);
+                    let 子句柄 = ask_mcall_node(
+                        ask_id_node("JSON"),
+                        "获取对象",
+                        vec![句柄.clone(), ask_str_node(名)],
+                    );
                     crate::parser::ast::AstNode::结构体实例化表达式(
-                        self.询问建结构体(*子idx, 子句柄)?,
+                        self.ask_build_struct(*子idx, 子句柄)?,
                     )
                 }
-                Qi类型::数组(元素) => {
-                    use super::super::types::元素类型;
-                    if let 元素类型::结构体(子idx) = 元素 {
+                QiType::数组(元素) => {
+                    use super::super::types::ElemType;
+                    if let ElemType::结构体(子idx) = 元素 {
                         // 数组of结构体：合成 __询问数组$ 辅助函数，逐元素递归建结构体。
                         // 字段值 = 辅助函数(该字段对应的 JSON 子数组句柄)
-                        let 函数名 = self.登记询问数组(*子idx)?;
-                        let 子数组 =
-                            询_mcall(询_id("JSON"), "获取数组", vec![句柄.clone(), 询_str(名)]);
+                        let 函数名 = self.register_ask_array(*子idx)?;
+                        let 子数组 = ask_mcall_node(
+                            ask_id_node("JSON"),
+                            "获取数组",
+                            vec![句柄.clone(), ask_str_node(名)],
+                        );
                         crate::parser::ast::AstNode::函数调用表达式(
                             crate::parser::ast::FunctionCallExpression {
                                 module_qualifier: None,
@@ -402,9 +417,9 @@ impl<'ctx> 后端<'ctx> {
                     } else {
                         // 标量数组字段：runtime 一步转成 Qi 原生数组（rc=1 交出）
                         let getter = match 元素 {
-                            元素类型::整数 => "字段整数数组",
-                            元素类型::浮点数 => "字段浮点数组",
-                            元素类型::指针 => "字段字符串数组",
+                            ElemType::整数 => "字段整数数组",
+                            ElemType::浮点数 => "字段浮点数组",
+                            ElemType::指针 => "字段字符串数组",
                             _ => {
                                 return Err(format!(
                                     "询问：数组字段「{}」元素仅支持 整数/浮点数/字符串/结构体",
@@ -412,7 +427,11 @@ impl<'ctx> 后端<'ctx> {
                                 ))
                             }
                         };
-                        询_mcall(询_id("JSON"), getter, vec![句柄.clone(), 询_str(名)])
+                        ask_mcall_node(
+                            ask_id_node("JSON"),
+                            getter,
+                            vec![句柄.clone(), ask_str_node(名)],
+                        )
                     }
                 }
                 _ => {
@@ -440,7 +459,7 @@ impl<'ctx> 后端<'ctx> {
     /// 结构体是否（递归）含数组字段。含则不宜用 json_schema strict：实测部分 provider
     /// （qwen3.7-plus）在 strict 下对**中文字符串数组**输出乱码空串，而 json_object 模式
     /// 靠文字 hint 反而正常。→ 含数组时退回 json_object。
-    pub(in crate::codegen::inkwell_gen) fn 询问含数组(&self, idx: u32, 深: u32) -> bool {
+    pub(in crate::codegen::inkwell_gen) fn ask_contains_array(&self, idx: u32, 深: u32) -> bool {
         if 深 > 5 {
             return false;
         }
@@ -450,12 +469,12 @@ impl<'ctx> 后端<'ctx> {
         };
         for ty in 信息.字段类型.iter() {
             match ty {
-                Qi类型::数组(_) => return true,
+                QiType::数组(_) => return true,
                 // 带载荷枚举：oneOf/判别在 strict 下 provider 支持不一，退 json_object+hint。
                 // 选项<T> 可选字段也走这条：OpenAI 系 strict 要求 required 列全字段、
                 // 可选性只能用 type:[X,"null"] 表达，而缺键语义靠 json_object+hint
                 // （「不知道就省略这个键」）实测最稳，故统一退 json_object。
-                Qi类型::枚举(eidx) | Qi类型::装箱枚举(eidx) => {
+                QiType::枚举(eidx) | QiType::装箱枚举(eidx) => {
                     if self
                         .符号
                         .枚举
@@ -466,8 +485,8 @@ impl<'ctx> 后端<'ctx> {
                         return true;
                     }
                 }
-                Qi类型::结构体(子) => {
-                    if self.询问含数组(*子, 深 + 1) {
+                QiType::结构体(子) => {
+                    if self.ask_contains_array(*子, 深 + 1) {
                         return true;
                     }
                 }
@@ -479,16 +498,16 @@ impl<'ctx> 后端<'ctx> {
 
     /// 结构化输出的 response_format 配置值：含数组 → "json_object"（hint 兜底，兼容性好）；
     /// 否则 → 完整 json_schema strict 对象（服务端语法级保证）。
-    pub(in crate::codegen::inkwell_gen) fn 询问响应格式(
+    pub(in crate::codegen::inkwell_gen) fn ask_response_format(
         &self,
         idx: u32,
     ) -> Result<String, String> {
-        if self.询问含数组(idx, 0) {
+        if self.ask_contains_array(idx, 0) {
             Ok("json_object".to_string())
         } else {
             Ok(format!(
                 "{{\"type\":\"json_schema\",\"json_schema\":{{\"name\":\"resp\",\"strict\":true,\"schema\":{}}}}}",
-                self.询问schema(idx, 0)?
+                self.ask_schema(idx, 0)?
             ))
         }
     }
@@ -496,7 +515,7 @@ impl<'ctx> 后端<'ctx> {
     /// 递归生成结构体的 **JSON Schema**（strict 模式用）：标量映射 string/integer/number/boolean，
     /// 无载荷枚举 → {"type":"string","enum":[...变体名]}，嵌套结构体递归；
     /// 每层都 required 全字段 + additionalProperties:false（OpenAI strict 要求）。
-    pub(in crate::codegen::inkwell_gen) fn 询问schema(
+    pub(in crate::codegen::inkwell_gen) fn ask_schema(
         &self,
         idx: u32,
         深: u32,
@@ -514,11 +533,11 @@ impl<'ctx> 后端<'ctx> {
         let mut req: Vec<String> = Vec::new();
         for (i, (名, ty)) in 信息.字段名.iter().zip(信息.字段类型.iter()).enumerate() {
             let mut 子 = match ty {
-                Qi类型::整数 => "{\"type\":\"integer\"}".to_string(),
-                Qi类型::浮点数 => "{\"type\":\"number\"}".to_string(),
-                Qi类型::字符串 => "{\"type\":\"string\"}".to_string(),
-                Qi类型::布尔 => "{\"type\":\"boolean\"}".to_string(),
-                Qi类型::枚举(eidx) => {
+                QiType::整数 => "{\"type\":\"integer\"}".to_string(),
+                QiType::浮点数 => "{\"type\":\"number\"}".to_string(),
+                QiType::字符串 => "{\"type\":\"string\"}".to_string(),
+                QiType::布尔 => "{\"type\":\"boolean\"}".to_string(),
+                QiType::枚举(eidx) => {
                     let ei = self
                         .符号
                         .枚举
@@ -528,15 +547,15 @@ impl<'ctx> 后端<'ctx> {
                         ei.变体.iter().map(|v| format!("\"{}\"", v.名字)).collect();
                     format!("{{\"type\":\"string\",\"enum\":[{}]}}", 候选.join(","))
                 }
-                Qi类型::结构体(子idx) => self.询问schema(*子idx, 深 + 1)?,
-                Qi类型::数组(元素) => {
-                    use super::super::types::元素类型;
+                QiType::结构体(子idx) => self.ask_schema(*子idx, 深 + 1)?,
+                QiType::数组(元素) => {
+                    use super::super::types::ElemType;
                     let item = match 元素 {
-                        元素类型::整数 => "{\"type\":\"integer\"}".to_string(),
-                        元素类型::浮点数 => "{\"type\":\"number\"}".to_string(),
-                        元素类型::布尔 => "{\"type\":\"boolean\"}".to_string(),
-                        元素类型::指针 => "{\"type\":\"string\"}".to_string(),
-                        元素类型::结构体(子idx) => self.询问schema(*子idx, 深 + 1)?,
+                        ElemType::整数 => "{\"type\":\"integer\"}".to_string(),
+                        ElemType::浮点数 => "{\"type\":\"number\"}".to_string(),
+                        ElemType::布尔 => "{\"type\":\"boolean\"}".to_string(),
+                        ElemType::指针 => "{\"type\":\"string\"}".to_string(),
+                        ElemType::结构体(子idx) => self.ask_schema(*子idx, 深 + 1)?,
                         _ => {
                             return Err(format!(
                                 "询问：数组字段「{}」元素仅支持 整数/浮点数/布尔/字符串/结构体",
@@ -569,7 +588,7 @@ impl<'ctx> 后端<'ctx> {
     }
 
     /// 递归生成给模型看的字段结构说明（嵌套结构体展开成「(含：…)」，枚举列出候选）。
-    pub(in crate::codegen::inkwell_gen) fn 询问字段说明(
+    pub(in crate::codegen::inkwell_gen) fn ask_field_desc(
         &self,
         idx: u32,
         深: u32,
@@ -587,13 +606,14 @@ impl<'ctx> 后端<'ctx> {
         for (i, (名, ty)) in 信息.字段名.iter().zip(信息.字段类型.iter()).enumerate() {
             let mut 描述 = match ty {
                 // 选项<T> 可选字段：明示「可省略」——不知道就整个键不输出（也别写 null）
-                Qi类型::枚举(eidx) | Qi类型::装箱枚举(eidx) if self.选项内类型(*eidx).is_some() =>
+                QiType::枚举(eidx) | QiType::装箱枚举(eidx)
+                    if self.option_inner_type(*eidx).is_some() =>
                 {
-                    let 内名 = match self.选项内类型(*eidx).unwrap() {
-                        Qi类型::字符串 => "字符串",
-                        Qi类型::整数 => "整数",
-                        Qi类型::浮点数 => "数字",
-                        Qi类型::布尔 => "布尔(true/false)",
+                    let 内名 = match self.option_inner_type(*eidx).unwrap() {
+                        QiType::字符串 => "字符串",
+                        QiType::整数 => "整数",
+                        QiType::浮点数 => "数字",
+                        QiType::布尔 => "布尔(true/false)",
                         _ => "值",
                     };
                     format!(
@@ -601,7 +621,7 @@ impl<'ctx> 后端<'ctx> {
                         名, 内名
                     )
                 }
-                Qi类型::枚举(eidx) | Qi类型::装箱枚举(eidx) => {
+                QiType::枚举(eidx) | QiType::装箱枚举(eidx) => {
                     let ei = self.符号.枚举.get(*eidx as usize);
                     match ei {
                         // 带载荷枚举：字段是对象 {变体, 参数1, ...}。候选名保持**裸名**
@@ -640,19 +660,19 @@ impl<'ctx> 后端<'ctx> {
                         None => format!("\"{}\"", 名),
                     }
                 }
-                Qi类型::结构体(子idx) => {
+                QiType::结构体(子idx) => {
                     format!(
                         "\"{}\"(对象，含 {})",
                         名,
-                        self.询问字段说明(*子idx, 深 + 1)?
+                        self.ask_field_desc(*子idx, 深 + 1)?
                     )
                 }
                 // 数组of结构体：说明每项的对象结构（递归展开）
-                Qi类型::数组(super::super::types::元素类型::结构体(子idx)) => {
+                QiType::数组(super::super::types::ElemType::结构体(子idx)) => {
                     format!(
                         "\"{}\"(数组，每项是对象，含 {})",
                         名,
-                        self.询问字段说明(*子idx, 深 + 1)?
+                        self.ask_field_desc(*子idx, 深 + 1)?
                     )
                 }
                 _ => format!("\"{}\"", 名),
@@ -679,7 +699,7 @@ impl<'ctx> 后端<'ctx> {
     /// 追问提示把上次原始回复截断（文本.子串 0..200，字节安全）拼进反馈，诱导模型只出 JSON。
     /// 局部：`__提示`(mut) / `__r`(mut 最近回复) / `__j`(mut 解码句柄，≤0 视为失败) / `__次`(mut 已重试)。
     /// 尾部（成功建结构体 / 失败返回）由各调用方追加。裸赋值一律包 表达式语句（否则被静默跳过）。
-    fn 询问重试前缀(strict: &str, hint: &str) -> Vec<AstNode> {
+    fn ask_retry_prefix(strict: &str, hint: &str) -> Vec<AstNode> {
         use crate::parser::ast::{
             AssignmentExpression, BasicType, BinaryExpression, ExpressionStatement,
             LiteralExpression, TypeNode, VariableDeclaration, WhileStatement,
@@ -723,56 +743,60 @@ impl<'ctx> 后端<'ctx> {
         };
         let 赋 = |名: &str, v: AstNode| {
             语句(AstNode::赋值表达式(AssignmentExpression {
-                target: Box::new(询_id(名)),
+                target: Box::new(ask_id_node(名)),
                 value: Box::new(v),
                 span: Default::default(),
             }))
         };
         let 对话 = || {
-            询_mcall(
-                询_id("大模型"),
+            ask_mcall_node(
+                ask_id_node("大模型"),
                 "对话",
-                vec![询_id("会话"), 询_id("__提示")],
+                vec![ask_id_node("会话"), ask_id_node("__提示")],
             )
         };
-        let 解码 = || 询_mcall(询_id("JSON"), "解码", vec![询_id("__r")]);
+        let 解码 = || ask_mcall_node(ask_id_node("JSON"), "解码", vec![ask_id_node("__r")]);
         let 设格式 = |v: &str| {
-            语句(询_mcall(
-                询_id("大模型"),
+            语句(ask_mcall_node(
+                ask_id_node("大模型"),
                 "设置配置",
-                vec![询_id("会话"), 询_str("response_format"), 询_str(v)],
+                vec![
+                    ask_id_node("会话"),
+                    ask_str_node("response_format"),
+                    ask_str_node(v),
+                ],
             ))
         };
 
         // 首问提示 = 提示 + hint
-        let 首问提示 = 加(询_id("提示"), 询_str(hint));
+        let 首问提示 = 加(ask_id_node("提示"), ask_str_node(hint));
         // 追问提示 = 提示 + hint + 反馈前缀 + 文本.子串(__r,0,200) + 反馈后缀
         let 追问提示 = 加(
             加(
                 加(
-                    加(询_id("提示"), 询_str(hint)),
-                    询_str("\n\n注意：你上次的输出无法解析为 JSON（片段："),
+                    加(ask_id_node("提示"), ask_str_node(hint)),
+                    ask_str_node("\n\n注意：你上次的输出无法解析为 JSON（片段："),
                 ),
-                询_mcall(
-                    询_id("文本"),
+                ask_mcall_node(
+                    ask_id_node("文本"),
                     "子串",
-                    vec![询_id("__r"), 整数字面(0), 整数字面(200)],
+                    vec![ask_id_node("__r"), 整数字面(0), 整数字面(200)],
                 ),
             ),
-            询_str("）。请严格只输出一个合法 JSON 对象。"),
+            ask_str_node("）。请严格只输出一个合法 JSON 对象。"),
         );
 
         let 循环 = AstNode::当语句(WhileStatement {
             condition: Box::new(比较(
-                比较(询_id("__j"), BinaryOperator::小于, 整数字面(1)),
+                比较(ask_id_node("__j"), BinaryOperator::小于, 整数字面(1)),
                 BinaryOperator::与,
-                比较(询_id("__次"), BinaryOperator::小于, 整数字面(2)),
+                比较(ask_id_node("__次"), BinaryOperator::小于, 整数字面(2)),
             )),
             body: vec![
                 赋("__提示", 追问提示),
                 赋("__r", 对话()),
                 赋("__j", 解码()),
-                赋("__次", 加(询_id("__次"), 整数字面(1))),
+                赋("__次", 加(ask_id_node("__次"), 整数字面(1))),
             ],
             span: Default::default(),
         });
@@ -792,7 +816,7 @@ impl<'ctx> 后端<'ctx> {
     /// 体走 询问重试前缀（校验反馈重试 ≤2 次），末尾 `返回 T{…递归反序列化…}`。
     /// 与 尝试询问 对称（都走 待合成询问 队列延迟生成体），调用点改写成普通函数调用。
     /// 最终仍失败 → 用 ≤0 句柄建空结构体（getter 取默认值），保持既有兜底行为。
-    pub(in crate::codegen::inkwell_gen) fn 登记询问(
+    pub(in crate::codegen::inkwell_gen) fn register_ask(
         &mut self,
         call: &crate::parser::ast::FunctionCallExpression,
     ) -> Result<crate::parser::ast::FunctionCallExpression, String> {
@@ -803,8 +827,8 @@ impl<'ctx> 后端<'ctx> {
         if call.arguments.len() != 2 {
             return Err("询问<T>(会话, 提示) 需要正好 2 个实参（会话句柄, 提示）".to_string());
         }
-        let idx = match self.符号.解析类型(&call.type_arguments[0]) {
-            Qi类型::结构体(i) => i,
+        let idx = match self.符号.resolve_type(&call.type_arguments[0]) {
+            QiType::结构体(i) => i,
             _ => return Err("询问<T> 的 T 必须是结构体类型".to_string()),
         };
         let t名 = self
@@ -826,16 +850,16 @@ impl<'ctx> 后端<'ctx> {
         }
 
         // 结构化输出格式 + 递归结构说明 hint（含嵌套结构体展开 + 枚举候选）
-        let strict = self.询问响应格式(idx)?;
+        let strict = self.ask_response_format(idx)?;
         let hint = format!(
             "\n\n严格要求：只输出一个 JSON 对象，含字段：{}。不要任何解释、不要代码块标记。",
-            self.询问字段说明(idx, 0)?
+            self.ask_field_desc(idx, 0)?
         );
-        let mut body = Self::询问重试前缀(&strict, &hint);
+        let mut body = Self::ask_retry_prefix(&strict, &hint);
         // 返回 T{…递归反序列化（嵌套结构体自动递归）…}
         body.push(AstNode::返回语句(ReturnStatement {
             value: Some(Box::new(AstNode::结构体实例化表达式(
-                self.询问建结构体(idx, 询_id("__j"))?,
+                self.ask_build_struct(idx, ask_id_node("__j"))?,
             ))),
             span: Default::default(),
         }));
@@ -859,7 +883,7 @@ impl<'ctx> 后端<'ctx> {
             annotations: vec![],
             span: Default::default(),
         };
-        self.声明函数原型(&f)?;
+        self.declare_fn_proto(&f)?;
         self.待合成询问.push((f, self.当前包.clone()));
         self.已合成询问.insert(函数名);
         Ok(改写)
@@ -869,7 +893,7 @@ impl<'ctx> 后端<'ctx> {
     ///
     /// 复用 询问建结构体：整数/浮点/字符串/布尔/嵌套结构体/枚举/选项<T> 都按字段名
     /// 递归取。合成 `__解码为$T(句柄: 整数) : T`，调用点改写成普通调用。
-    pub(in crate::codegen::inkwell_gen) fn 登记解码为(
+    pub(in crate::codegen::inkwell_gen) fn register_decode_as(
         &mut self,
         call: &crate::parser::ast::FunctionCallExpression,
     ) -> Result<crate::parser::ast::FunctionCallExpression, String> {
@@ -880,8 +904,8 @@ impl<'ctx> 后端<'ctx> {
         if call.arguments.len() != 1 {
             return Err("解码为<T>(JSON对象句柄) 需要正好 1 个实参".to_string());
         }
-        let idx = match self.符号.解析类型(&call.type_arguments[0]) {
-            Qi类型::结构体(i) => i,
+        let idx = match self.符号.resolve_type(&call.type_arguments[0]) {
+            QiType::结构体(i) => i,
             _ => return Err("解码为<T> 的 T 必须是结构体类型".to_string()),
         };
         let t名 = self
@@ -903,7 +927,7 @@ impl<'ctx> 后端<'ctx> {
         }
         let body = vec![AstNode::返回语句(ReturnStatement {
             value: Some(Box::new(AstNode::结构体实例化表达式(
-                self.询问建结构体(idx, 询_id("__j"))?,
+                self.ask_build_struct(idx, ask_id_node("__j"))?,
             ))),
             span: Default::default(),
         })];
@@ -926,7 +950,7 @@ impl<'ctx> 后端<'ctx> {
             annotations: vec![],
             span: Default::default(),
         };
-        self.声明函数原型(&f)?;
+        self.declare_fn_proto(&f)?;
         self.待合成询问.push((f, self.当前包.clone()));
         self.已合成询问.insert(函数名);
         Ok(改写)
@@ -948,22 +972,22 @@ impl<'ctx> 后端<'ctx> {
     ///   会把并行收割点变成阻塞重问；解码失败按 询问 兜底语义给空结构体；
     /// - API 失败的 future 被 等待 时沿既有语义抛 Qi 异常（尝试 可捕获），
     ///   与 大模型.异步对话 行为一致。
-    pub(in crate::codegen::inkwell_gen) fn 生成异步询问(
+    pub(in crate::codegen::inkwell_gen) fn emit_async_ask(
         &mut self,
         call: &crate::parser::ast::FunctionCallExpression,
-    ) -> Result<(BasicValueEnum<'ctx>, Qi类型), String> {
+    ) -> Result<(BasicValueEnum<'ctx>, QiType), String> {
         use crate::parser::ast::BinaryExpression;
         if call.arguments.len() != 2 {
             return Err("异步询问<T>(会话, 提示) 需要正好 2 个实参（会话句柄, 提示）".to_string());
         }
-        let idx = match self.符号.解析类型(&call.type_arguments[0]) {
-            Qi类型::结构体(i) => i,
+        let idx = match self.符号.resolve_type(&call.type_arguments[0]) {
+            QiType::结构体(i) => i,
             _ => return Err("异步询问<T> 的 T 必须是结构体类型".to_string()),
         };
-        let strict = self.询问响应格式(idx)?;
+        let strict = self.ask_response_format(idx)?;
         let hint = format!(
             "\n\n严格要求：只输出一个 JSON 对象，含字段：{}。不要任何解释、不要代码块标记。",
-            self.询问字段说明(idx, 0)?
+            self.ask_field_desc(idx, 0)?
         );
 
         // 会话落 i64 临时（多处引用不重复求值）
@@ -971,7 +995,7 @@ impl<'ctx> 后端<'ctx> {
         self.询问计数 += 1;
         let 会话名 = format!("__aw_s{}", n);
         let (sess_v, _) = self
-            .生成表达式(&call.arguments[0])?
+            .emit_expr(&call.arguments[0])?
             .ok_or_else(|| "异步询问：会话参数无值".to_string())?;
         let s_ptr = self
             .builder
@@ -980,50 +1004,58 @@ impl<'ctx> 后端<'ctx> {
         self.builder
             .build_store(s_ptr, sess_v)
             .map_err(|e| e.to_string())?;
-        self.变量表.insert(会话名.clone(), (s_ptr, Qi类型::整数));
+        self.变量表.insert(会话名.clone(), (s_ptr, QiType::整数));
 
         // 开结构化输出 → 异步对话（同步克隆会话配置后 spawn，立即返回）→ 复原
-        let 开 = 询_mcall(
-            询_id("大模型"),
+        let 开 = ask_mcall_node(
+            ask_id_node("大模型"),
             "设置配置",
-            vec![询_id(&会话名), 询_str("response_format"), 询_str(&strict)],
+            vec![
+                ask_id_node(&会话名),
+                ask_str_node("response_format"),
+                ask_str_node(&strict),
+            ],
         );
-        self.生成表达式(&开)?;
+        self.emit_expr(&开)?;
         let 提示加提示 = AstNode::二元操作表达式(BinaryExpression {
             left: Box::new(call.arguments[1].clone()),
             operator: BinaryOperator::加,
-            right: Box::new(询_str(&hint)),
+            right: Box::new(ask_str_node(&hint)),
             span: Default::default(),
         });
-        let 发 = 询_mcall(
-            询_id("大模型"),
+        let 发 = ask_mcall_node(
+            ask_id_node("大模型"),
             "异步对话",
-            vec![询_id(&会话名), 提示加提示],
+            vec![ask_id_node(&会话名), 提示加提示],
         );
         let (fut_v, _) = self
-            .生成表达式(&发)?
+            .emit_expr(&发)?
             .ok_or_else(|| "异步询问：异步对话无值".to_string())?;
-        let 关 = 询_mcall(
-            询_id("大模型"),
+        let 关 = ask_mcall_node(
+            ask_id_node("大模型"),
             "设置配置",
-            vec![询_id(&会话名), 询_str("response_format"), 询_str("")],
+            vec![
+                ask_id_node(&会话名),
+                ask_str_node("response_format"),
+                ask_str_node(""),
+            ],
         );
-        self.生成表达式(&关)?;
+        self.emit_expr(&关)?;
 
         // 预登记解码接收器（幂等）—— 等待 处也会登记；这里先登记保证 T 的
         // 嵌套辅助（枚举/数组/选项）在 ask 编译单元内就绪。
-        self.登记异步询问收(idx)?;
+        self.register_async_ask_recv(idx)?;
 
         Ok((
             fut_v,
-            Qi类型::未来(super::super::types::元素类型::结构体(idx)),
+            QiType::未来(super::super::types::ElemType::结构体(idx)),
         ))
     }
 
     /// 异步询问 的延迟解码接收器：合成 `__异步询问收$T(__r: 字符串) : T`
     ///   变量 __j = JSON.解码(__r); 返回 T{…递归反序列化…};
     /// `等待 未来<T>` 的 IR 在 payload 是字符串时调它。幂等，入 待合成询问 队列。
-    pub(in crate::codegen::inkwell_gen) fn 登记异步询问收(
+    pub(in crate::codegen::inkwell_gen) fn register_async_ask_recv(
         &mut self,
         idx: u32,
     ) -> Result<String, String> {
@@ -1044,17 +1076,17 @@ impl<'ctx> 后端<'ctx> {
         let 解码 = AstNode::变量声明(VariableDeclaration {
             name: "__j".to_string(),
             type_annotation: Some(TypeNode::基础类型(BasicType::整数)),
-            initializer: Some(Box::new(询_mcall(
-                询_id("JSON"),
+            initializer: Some(Box::new(ask_mcall_node(
+                ask_id_node("JSON"),
                 "解码",
-                vec![询_id("__r")],
+                vec![ask_id_node("__r")],
             ))),
             is_mutable: false,
             span: Default::default(),
         });
         let 返回 = AstNode::返回语句(ReturnStatement {
             value: Some(Box::new(AstNode::结构体实例化表达式(
-                self.询问建结构体(idx, 询_id("__j"))?,
+                self.ask_build_struct(idx, ask_id_node("__j"))?,
             ))),
             span: Default::default(),
         });
@@ -1077,7 +1109,7 @@ impl<'ctx> 后端<'ctx> {
             annotations: vec![],
             span: Default::default(),
         };
-        self.声明函数原型(&f)?;
+        self.declare_fn_proto(&f)?;
         self.待合成询问.push((f, self.当前包.clone()));
         self.已合成询问.insert(函数名.clone());
         Ok(函数名)
@@ -1085,7 +1117,7 @@ impl<'ctx> 后端<'ctx> {
 
     /// 判定枚举实例是否为内建 选项<T>（实例名 `选项$…`、无包、有/无 双变体），
     /// 是则返回内类型 T。用户枚举不可能撞名（标识符里不含 `$`）。
-    pub(in crate::codegen::inkwell_gen) fn 选项内类型(&self, eidx: u32) -> Option<Qi类型> {
+    pub(in crate::codegen::inkwell_gen) fn option_inner_type(&self, eidx: u32) -> Option<QiType> {
         let ei = self.符号.枚举.get(eidx as usize)?;
         if ei.包.is_none()
             && ei.名字.starts_with("选项$")
@@ -1106,19 +1138,19 @@ impl<'ctx> 后端<'ctx> {
     /// 键名作参数 ⇒ 同内类型全局复用同一个辅助函数。v1 内类型仅标量
     /// （字符串/整数/浮点数/布尔）；选项<结构体>/选项<数组>/选项<枚举> 留 v2。
     /// 函数体入 待合成询问 队列延迟生成（与 登记询问枚举 同款）。
-    pub(in crate::codegen::inkwell_gen) fn 登记询问选项(
+    pub(in crate::codegen::inkwell_gen) fn register_ask_option(
         &mut self,
-        内: Qi类型,
+        内: QiType,
     ) -> Result<String, String> {
         use crate::parser::ast::{
             AstNode, BasicType, BinaryExpression, FunctionDeclaration, IfStatement,
             LiteralExpression, OptionType, Parameter, ReturnStatement, TypeNode, Visibility,
         };
         let (标, 内节点, getter) = match 内 {
-            Qi类型::字符串 => ("字符串", BasicType::字符串, "获取字符串"),
-            Qi类型::整数 => ("整数", BasicType::整数, "获取整数"),
-            Qi类型::浮点数 => ("浮点数", BasicType::浮点数, "获取浮点数"),
-            Qi类型::布尔 => ("布尔", BasicType::布尔, "获取布尔"),
+            QiType::字符串 => ("字符串", BasicType::字符串, "获取字符串"),
+            QiType::整数 => ("整数", BasicType::整数, "获取整数"),
+            QiType::浮点数 => ("浮点数", BasicType::浮点数, "获取浮点数"),
+            QiType::布尔 => ("布尔", BasicType::布尔, "获取布尔"),
             _ => return Err(
                 "选项字段 v1 仅支持 选项<字符串/整数/浮点数/布尔>（选项<结构体>/选项<数组> 留 v2）"
                     .to_string(),
@@ -1137,17 +1169,17 @@ impl<'ctx> 后端<'ctx> {
         // 如果 (JSON.是否包含键(__句柄, __键) == 0) { 返回 无; }
         let 缺键分支 = AstNode::如果语句(IfStatement {
             condition: Box::new(AstNode::二元操作表达式(BinaryExpression {
-                left: Box::new(询_mcall(
-                    询_id("JSON"),
+                left: Box::new(ask_mcall_node(
+                    ask_id_node("JSON"),
                     "是否包含键",
-                    vec![询_id("__句柄"), 询_id("__键")],
+                    vec![ask_id_node("__句柄"), ask_id_node("__键")],
                 )),
                 operator: BinaryOperator::等于,
                 right: Box::new(整数字面(0)),
                 span: Default::default(),
             })),
             then_branch: vec![AstNode::返回语句(ReturnStatement {
-                value: Some(Box::new(询_id("无"))),
+                value: Some(Box::new(ask_id_node("无"))),
                 span: Default::default(),
             })],
             else_branch: None,
@@ -1155,8 +1187,12 @@ impl<'ctx> 后端<'ctx> {
         });
         // 取值：布尔 getter 返回 整数(0/1)，比较成真布尔再进 有()
         let 取值 = {
-            let g = 询_mcall(询_id("JSON"), getter, vec![询_id("__句柄"), 询_id("__键")]);
-            if matches!(内, Qi类型::布尔) {
+            let g = ask_mcall_node(
+                ask_id_node("JSON"),
+                getter,
+                vec![ask_id_node("__句柄"), ask_id_node("__键")],
+            );
+            if matches!(内, QiType::布尔) {
                 AstNode::二元操作表达式(BinaryExpression {
                     left: Box::new(g),
                     operator: BinaryOperator::等于,
@@ -1202,7 +1238,7 @@ impl<'ctx> 后端<'ctx> {
             annotations: vec![],
             span: Default::default(),
         };
-        self.声明函数原型(&f)?;
+        self.declare_fn_proto(&f)?;
         self.待合成询问.push((f, self.当前包.clone()));
         self.已合成询问.insert(函数名.clone());
         Ok(函数名)
@@ -1216,11 +1252,11 @@ impl<'ctx> 后端<'ctx> {
     /// 无载荷用 枚举名.变体）。位置载荷在 JSON 里用键「参数1/参数2/…」。
     /// 兜底走第一个无载荷变体（要求枚举至少有一个无载荷变体）。函数体入
     /// 待合成询问 队列，与 尝试询问 同款延迟合成。返回辅助函数名。
-    pub(in crate::codegen::inkwell_gen) fn 登记询问枚举(
+    pub(in crate::codegen::inkwell_gen) fn register_ask_enum(
         &mut self,
         eidx: u32,
     ) -> Result<String, String> {
-        use super::super::types::元素类型;
+        use super::super::types::ElemType;
         use crate::parser::ast::{
             AstNode, BasicType, BinaryExpression, FunctionDeclaration, IfStatement,
             LiteralExpression, Parameter, ReturnStatement, TypeNode, VariableDeclaration,
@@ -1257,11 +1293,11 @@ impl<'ctx> 后端<'ctx> {
             .join(",");
         // 变体构造 AST：无载荷 → 枚举名.变体（字段访问）；带载荷 → 变体名(载荷getter…)
         let 枚举名 = ei.名字.clone();
-        let 建变体 = |v: &super::super::type_check::枚举变体信息| -> Result<AstNode, String> {
+        let 建变体 = |v: &super::super::type_check::EnumVariantInfo| -> Result<AstNode, String> {
             if v.载荷.is_empty() {
                 Ok(AstNode::字段访问表达式(
                     crate::parser::ast::FieldAccessExpression {
-                        object: Box::new(询_id(&枚举名)),
+                        object: Box::new(ask_id_node(&枚举名)),
                         field: v.名字.clone(),
                         span: Default::default(),
                     },
@@ -1271,31 +1307,31 @@ impl<'ctx> 后端<'ctx> {
                 for (i, ty) in v.载荷.iter().enumerate() {
                     let 键 = format!("参数{}", i + 1);
                     let 值 = match ty {
-                        Qi类型::整数 => {
-                            询_mcall(询_id("JSON"), "获取整数", vec![询_id("__对象"), 询_str(&键)])
+                        QiType::整数 => {
+                            ask_mcall_node(ask_id_node("JSON"), "获取整数", vec![ask_id_node("__对象"), ask_str_node(&键)])
                         }
-                        Qi类型::浮点数 => 询_mcall(
-                            询_id("JSON"),
+                        QiType::浮点数 => ask_mcall_node(
+                            ask_id_node("JSON"),
                             "获取浮点数",
-                            vec![询_id("__对象"), 询_str(&键)],
+                            vec![ask_id_node("__对象"), ask_str_node(&键)],
                         ),
-                        Qi类型::字符串 => 询_mcall(
-                            询_id("JSON"),
+                        QiType::字符串 => ask_mcall_node(
+                            ask_id_node("JSON"),
                             "获取字符串",
-                            vec![询_id("__对象"), 询_str(&键)],
+                            vec![ask_id_node("__对象"), ask_str_node(&键)],
                         ),
-                        Qi类型::布尔 => {
-                            询_mcall(询_id("JSON"), "获取布尔", vec![询_id("__对象"), 询_str(&键)])
+                        QiType::布尔 => {
+                            ask_mcall_node(ask_id_node("JSON"), "获取布尔", vec![ask_id_node("__对象"), ask_str_node(&键)])
                         }
-                        Qi类型::数组(元素类型::指针) => 询_mcall(
-                            询_id("JSON"),
+                        QiType::数组(ElemType::指针) => ask_mcall_node(
+                            ask_id_node("JSON"),
                             "字段字符串数组",
-                            vec![询_id("__对象"), 询_str(&键)],
+                            vec![ask_id_node("__对象"), ask_str_node(&键)],
                         ),
-                        Qi类型::数组(元素类型::整数) => 询_mcall(
-                            询_id("JSON"),
+                        QiType::数组(ElemType::整数) => ask_mcall_node(
+                            ask_id_node("JSON"),
                             "字段整数数组",
-                            vec![询_id("__对象"), 询_str(&键)],
+                            vec![ask_id_node("__对象"), ask_str_node(&键)],
                         ),
                         _ => {
                             return Err(format!(
@@ -1310,7 +1346,7 @@ impl<'ctx> 后端<'ctx> {
                 // 用「方法调用表达式」表达 枚举名.变体名(...)。
                 Ok(AstNode::方法调用表达式(
                     crate::parser::ast::MethodCallExpression {
-                        object: Box::new(询_id(&枚举名)),
+                        object: Box::new(ask_id_node(&枚举名)),
                         method_name: v.名字.clone(),
                         arguments: 实参,
                         span: Default::default(),
@@ -1323,15 +1359,15 @@ impl<'ctx> 后端<'ctx> {
         body.push(AstNode::变量声明(VariableDeclaration {
             name: "__t".to_string(),
             type_annotation: Some(TypeNode::基础类型(BasicType::整数)),
-            initializer: Some(Box::new(询_mcall(
-                询_id("JSON"),
+            initializer: Some(Box::new(ask_mcall_node(
+                ask_id_node("JSON"),
                 "枚举序号",
                 vec![
-                    询_str(&csv),
-                    询_mcall(
-                        询_id("JSON"),
+                    ask_str_node(&csv),
+                    ask_mcall_node(
+                        ask_id_node("JSON"),
                         "获取字符串",
-                        vec![询_id("__对象"), 询_str("变体")],
+                        vec![ask_id_node("__对象"), ask_str_node("变体")],
                     ),
                 ],
             ))),
@@ -1341,7 +1377,7 @@ impl<'ctx> 后端<'ctx> {
         for v in ei.变体.iter() {
             body.push(AstNode::如果语句(IfStatement {
                 condition: Box::new(AstNode::二元操作表达式(BinaryExpression {
-                    left: Box::new(询_id("__t")),
+                    left: Box::new(ask_id_node("__t")),
                     operator: BinaryOperator::等于,
                     right: Box::new(AstNode::字面量表达式(LiteralExpression {
                         value: LiteralValue::整数(v.tag),
@@ -1383,7 +1419,7 @@ impl<'ctx> 后端<'ctx> {
             annotations: vec![],
             span: Default::default(),
         };
-        self.声明函数原型(&f)?;
+        self.declare_fn_proto(&f)?;
         self.待合成询问.push((f, self.当前包.clone()));
         self.已合成询问.insert(函数名.clone());
         Ok(函数名)
@@ -1395,7 +1431,7 @@ impl<'ctx> 后端<'ctx> {
     /// 构造结构体字面量存槽（rc=1 转移进槽）→ 返回 out（返回约定 +1，转移给
     /// 字段槽；数组释放走类型化 qi.release.arr.s<idx> 级联）。函数体入
     /// 待合成询问 队列延迟合成。幂等；先占坑再建体防自引用无限递归。
-    pub(in crate::codegen::inkwell_gen) fn 登记询问数组(
+    pub(in crate::codegen::inkwell_gen) fn register_ask_array(
         &mut self,
         idx: u32,
     ) -> Result<String, String> {
@@ -1412,7 +1448,7 @@ impl<'ctx> 后端<'ctx> {
         }
         // 先占坑：元素结构体里再嵌 数组<同结构体>（自引用）时直接复用名字，不无限递归
         self.已合成询问.insert(函数名.clone());
-        match self.登记询问数组体(idx, &结构体名, &函数名) {
+        match self.register_ask_array_body(idx, &结构体名, &函数名) {
             Ok(()) => Ok(函数名),
             Err(e) => {
                 self.已合成询问.remove(&函数名);
@@ -1422,7 +1458,7 @@ impl<'ctx> 后端<'ctx> {
     }
 
     /// 登记询问数组 的函数体构造（拆出来便于失败时回滚占坑）。
-    fn 登记询问数组体(
+    fn register_ask_array_body(
         &mut self,
         idx: u32,
         结构体名: &str,
@@ -1458,18 +1494,19 @@ impl<'ctx> 后端<'ctx> {
         });
 
         // 元素结构体字面量（句柄 = __元素）——递归支持嵌套结构体/枚举/数组字段
-        let 元素字面量 =
-            AstNode::结构体实例化表达式(self.询问建结构体(idx, 询_id("__元素"))?);
+        let 元素字面量 = AstNode::结构体实例化表达式(
+            self.ask_build_struct(idx, ask_id_node("__元素"))?,
+        );
 
         let mut body: Vec<AstNode> = Vec::new();
         // 变量 __n: 整数 = JSON.数组长度(__数组)
         body.push(AstNode::变量声明(VariableDeclaration {
             name: "__n".to_string(),
             type_annotation: Some(整数节点()),
-            initializer: Some(Box::new(询_mcall(
-                询_id("JSON"),
+            initializer: Some(Box::new(ask_mcall_node(
+                ask_id_node("JSON"),
                 "数组长度",
-                vec![询_id("__数组")],
+                vec![ask_id_node("__数组")],
             ))),
             is_mutable: false,
             span: Default::default(),
@@ -1478,10 +1515,10 @@ impl<'ctx> 后端<'ctx> {
         body.push(AstNode::变量声明(VariableDeclaration {
             name: "__出".to_string(),
             type_annotation: Some(数组类型节点()),
-            initializer: Some(Box::new(询_mcall(
-                询_id("JSON"),
+            initializer: Some(Box::new(ask_mcall_node(
+                ask_id_node("JSON"),
                 "分配对象数组",
-                vec![询_id("__n")],
+                vec![ask_id_node("__n")],
             ))),
             is_mutable: true,
             span: Default::default(),
@@ -1500,27 +1537,27 @@ impl<'ctx> 后端<'ctx> {
             AstNode::变量声明(VariableDeclaration {
                 name: "__元素".to_string(),
                 type_annotation: Some(整数节点()),
-                initializer: Some(Box::new(询_mcall(
-                    询_id("JSON"),
+                initializer: Some(Box::new(ask_mcall_node(
+                    ask_id_node("JSON"),
                     "数组获取对象",
-                    vec![询_id("__数组"), 询_id("__i")],
+                    vec![ask_id_node("__数组"), ask_id_node("__i")],
                 ))),
                 is_mutable: false,
                 span: Default::default(),
             }),
             语句(AstNode::赋值表达式(AssignmentExpression {
                 target: Box::new(AstNode::数组访问表达式(ArrayAccessExpression {
-                    array: Box::new(询_id("__出")),
-                    index: Box::new(询_id("__i")),
+                    array: Box::new(ask_id_node("__出")),
+                    index: Box::new(ask_id_node("__i")),
                     span: Default::default(),
                 })),
                 value: Box::new(元素字面量),
                 span: Default::default(),
             })),
             语句(AstNode::赋值表达式(AssignmentExpression {
-                target: Box::new(询_id("__i")),
+                target: Box::new(ask_id_node("__i")),
                 value: Box::new(AstNode::二元操作表达式(BinaryExpression {
-                    left: Box::new(询_id("__i")),
+                    left: Box::new(ask_id_node("__i")),
                     operator: BinaryOperator::加,
                     right: Box::new(一),
                     span: Default::default(),
@@ -1530,9 +1567,9 @@ impl<'ctx> 后端<'ctx> {
         ];
         body.push(AstNode::当语句(WhileStatement {
             condition: Box::new(AstNode::二元操作表达式(BinaryExpression {
-                left: Box::new(询_id("__i")),
+                left: Box::new(ask_id_node("__i")),
                 operator: BinaryOperator::小于,
-                right: Box::new(询_id("__n")),
+                right: Box::new(ask_id_node("__n")),
                 span: Default::default(),
             })),
             body: 循环体,
@@ -1540,7 +1577,7 @@ impl<'ctx> 后端<'ctx> {
         }));
         // 返回 __出
         body.push(AstNode::返回语句(ReturnStatement {
-            value: Some(Box::new(询_id("__出"))),
+            value: Some(Box::new(ask_id_node("__出"))),
             span: Default::default(),
         }));
 
@@ -1563,12 +1600,12 @@ impl<'ctx> 后端<'ctx> {
             annotations: vec![],
             span: Default::default(),
         };
-        self.声明函数原型(&f)?;
+        self.declare_fn_proto(&f)?;
         self.待合成询问.push((f, self.当前包.clone()));
         Ok(())
     }
 
-    pub(in crate::codegen::inkwell_gen) fn 登记尝试询问(
+    pub(in crate::codegen::inkwell_gen) fn register_try_ask(
         &mut self,
         call: &crate::parser::ast::FunctionCallExpression,
     ) -> Result<crate::parser::ast::FunctionCallExpression, String> {
@@ -1579,8 +1616,8 @@ impl<'ctx> 后端<'ctx> {
         if call.arguments.len() != 2 {
             return Err("尝试询问<T>(会话, 提示) 需要正好 2 个实参".to_string());
         }
-        let idx = match self.符号.解析类型(&call.type_arguments[0]) {
-            Qi类型::结构体(i) => i,
+        let idx = match self.符号.resolve_type(&call.type_arguments[0]) {
+            QiType::结构体(i) => i,
             _ => return Err("尝试询问<T> 的 T 必须是结构体类型".to_string()),
         };
         let t名 = self
@@ -1605,10 +1642,10 @@ impl<'ctx> 后端<'ctx> {
 
         // ── 构造包装函数 AST ──
         // 前缀（首问 + 校验反馈重试 ≤2 次）与 询问 完全共用；本函数只追加成/败尾部。
-        let strict = self.询问响应格式(idx)?;
+        let strict = self.ask_response_format(idx)?;
         let hint = format!(
             "\n\n严格要求：只输出一个 JSON 对象，含字段：{}。不要任何解释、不要代码块标记。",
-            self.询问字段说明(idx, 0)?
+            self.ask_field_desc(idx, 0)?
         );
         let 参 = |n: &str, t: BasicType| Parameter {
             name: n.to_string(),
@@ -1618,7 +1655,7 @@ impl<'ctx> 后端<'ctx> {
             annotations: vec![],
             span: Default::default(),
         };
-        let 前缀 = Self::询问重试前缀(&strict, &hint);
+        let 前缀 = Self::ask_retry_prefix(&strict, &hint);
         let 构造子 = |名: &str, 实参: AstNode| {
             AstNode::函数调用表达式(FunctionCallExpression {
                 module_qualifier: None,
@@ -1631,7 +1668,7 @@ impl<'ctx> 后端<'ctx> {
         // 如果 (__j < 1) { 返回 败(__r); }
         let 失败分支 = AstNode::如果语句(IfStatement {
             condition: Box::new(AstNode::二元操作表达式(BinaryExpression {
-                left: Box::new(询_id("__j")),
+                left: Box::new(ask_id_node("__j")),
                 operator: BinaryOperator::小于,
                 right: Box::new(AstNode::字面量表达式(
                     crate::parser::ast::LiteralExpression {
@@ -1642,7 +1679,7 @@ impl<'ctx> 后端<'ctx> {
                 span: Default::default(),
             })),
             then_branch: vec![AstNode::返回语句(ReturnStatement {
-                value: Some(Box::new(构造子("败", 询_id("__r")))),
+                value: Some(Box::new(构造子("败", ask_id_node("__r")))),
                 span: Default::default(),
             })],
             else_branch: None,
@@ -1652,7 +1689,9 @@ impl<'ctx> 后端<'ctx> {
         let 成功返回 = AstNode::返回语句(ReturnStatement {
             value: Some(Box::new(构造子(
                 "成",
-                AstNode::结构体实例化表达式(self.询问建结构体(idx, 询_id("__j"))?),
+                AstNode::结构体实例化表达式(
+                    self.ask_build_struct(idx, ask_id_node("__j"))?,
+                ),
             ))),
             span: Default::default(),
         });
@@ -1678,7 +1717,7 @@ impl<'ctx> 后端<'ctx> {
             span: Default::default(),
         };
         // 声明原型（签名进符号表 + LLVM 原型，供本次调用点解析）；体入队稍后统一生成
-        self.声明函数原型(&f)?;
+        self.declare_fn_proto(&f)?;
         self.待合成询问.push((f, self.当前包.clone()));
         self.已合成询问.insert(函数名);
         Ok(改写)
@@ -1687,10 +1726,10 @@ impl<'ctx> 后端<'ctx> {
     /// `填充模板(模板字面量, 实参...)` —— 编译期类型安全插值。
     /// 模板必须是字符串**字面量**（编译期能看见才能查洞）；`{洞名}` 按出现序对应
     /// 后续实参；洞数≠实参数 → **编译错误**（报出洞清单）。脱糖成 段+实参+段… 拼接。
-    pub(in crate::codegen::inkwell_gen) fn 生成填充模板(
+    pub(in crate::codegen::inkwell_gen) fn emit_fill_template(
         &mut self,
         call: &crate::parser::ast::FunctionCallExpression,
-    ) -> Result<(BasicValueEnum<'ctx>, Qi类型), String> {
+    ) -> Result<(BasicValueEnum<'ctx>, QiType), String> {
         let 模板 = match &call.arguments[0] {
             AstNode::字面量表达式(l) => match &l.value {
                 LiteralValue::字符串(s) => s.clone(),
@@ -1754,12 +1793,12 @@ impl<'ctx> 后端<'ctx> {
 
     /// 生成所有待合成 `尝试询问` 包装函数的函数体（循环到清空；体内的结构体字面量
     /// 不会再产生新的 询问，但保持与闭包/泛型同款的循环调用习惯）。
-    pub(in crate::codegen::inkwell_gen) fn 合成待处理询问(&mut self) -> Result<(), String> {
+    pub(in crate::codegen::inkwell_gen) fn synth_pending_asks(&mut self) -> Result<(), String> {
         while let Some((f, 包)) = self.待合成询问.pop() {
             let 原包 = self.当前包.clone();
-            self.设当前包(包);
-            let r = self.生成函数体(&f);
-            self.设当前包(原包);
+            self.set_current_pkg(包);
+            let r = self.emit_fn_body(&f);
+            self.set_current_pkg(原包);
             r?;
         }
         Ok(())

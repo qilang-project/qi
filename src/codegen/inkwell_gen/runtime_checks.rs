@@ -29,7 +29,7 @@
 //! 与显式 `抛出` 相同（见 异常.rs）：try 深度 0 时先释放本帧 RC 局部再抛。
 //! 释放序列在每个检查点的冷块里各展开一份 —— 只占代码体积，不进热路径。
 
-use super::后端;
+use super::CodegenBackend;
 use inkwell::attributes::{Attribute, AttributeLoc};
 use inkwell::module::Linkage;
 use inkwell::values::{BasicValue, FunctionValue, IntValue, PointerValue};
@@ -40,7 +40,7 @@ const INDEX_OOB_HELPER: &str = "qi.rt.index_oob";
 /// 除零辅助函数：`void qi.rt.div_zero()`，不返回。
 const DIV_ZERO_HELPER: &str = "qi.rt.div_zero";
 
-impl<'ctx> 后端<'ctx> {
+impl<'ctx> CodegenBackend<'ctx> {
     /// 给辅助函数挂 noreturn / cold / noinline。
     /// 不挂 nounwind：goroutine 里未捕获时 qi_exc_throw 会 panic 展开穿过它。
     fn mark_cold_noreturn(&self, f: FunctionValue<'ctx>) {
@@ -73,7 +73,7 @@ impl<'ctx> 后端<'ctx> {
         self.mark_cold_noreturn(f);
 
         let saved_block = self.builder.get_insert_block();
-        let saved_loc = self.调试_暂离();
+        let saved_loc = self.dbg_suspend_loc();
         let entry = self.ctx.append_basic_block(f, "entry");
         self.builder.position_at_end(entry);
 
@@ -84,27 +84,27 @@ impl<'ctx> 后端<'ctx> {
                 let prefix = self.emit_immortal_string("下标越界：下标 ", "oob.msg0")?;
                 let infix = self.emit_immortal_string("，长度 ", "oob.msg1")?;
                 let index_str =
-                    self.调用返回指针("qi_runtime_int_to_string", &[index.into()])?;
-                let len_str = self.调用返回指针("qi_runtime_int_to_string", &[len.into()])?;
-                let part1 = self.调用返回指针(
+                    self.call_returning_ptr("qi_runtime_int_to_string", &[index.into()])?;
+                let len_str = self.call_returning_ptr("qi_runtime_int_to_string", &[len.into()])?;
+                let part1 = self.call_returning_ptr(
                     "qi_runtime_string_concat",
                     &[prefix.into(), index_str.into()],
                 )?;
-                let part2 = self.调用返回指针(
+                let part2 = self.call_returning_ptr(
                     "qi_runtime_string_concat",
                     &[part1.into(), infix.into()],
                 )?;
-                let message = self.调用返回指针(
+                let message = self.call_returning_ptr(
                     "qi_runtime_string_concat",
                     &[part2.into(), len_str.into()],
                 )?;
                 // stage 把消息拷进运行时，之后这几条临时串就可以放掉了
-                let stage = self.取异常运行时("qi_exc_stage")?;
+                let stage = self.get_exc_runtime("qi_exc_stage")?;
                 self.builder
                     .build_call(stage, &[message.into()], "")
                     .map_err(|e| e.to_string())?;
                 // wasm 运行时没有 qi_rc_release_any
-                if !self.目标是Wasm() {
+                if !self.is_wasm_target() {
                     if let Some(rel) = self.module.get_function("qi_rc_release_any") {
                         for s in [index_str, len_str, part1, part2, message] {
                             self.builder
@@ -113,13 +113,13 @@ impl<'ctx> 后端<'ctx> {
                         }
                     }
                 }
-                let throw = self.取异常运行时("qi_exc_throw_staged")?;
+                let throw = self.get_exc_runtime("qi_exc_throw_staged")?;
                 self.builder
                     .build_call(throw, &[], "")
                     .map_err(|e| e.to_string())?;
             } else {
                 let message = self.emit_immortal_string("整数除以零", "divzero.msg")?;
-                let throw = self.取异常运行时("qi_exc_throw")?;
+                let throw = self.get_exc_runtime("qi_exc_throw")?;
                 self.builder
                     .build_call(throw, &[message.into()], "")
                     .map_err(|e| e.to_string())?;
@@ -133,7 +133,7 @@ impl<'ctx> 后端<'ctx> {
         if let Some(b) = saved_block {
             self.builder.position_at_end(b);
         }
-        self.调试_归位(saved_loc);
+        self.dbg_restore_loc(saved_loc);
         built?;
         Ok(f)
     }
@@ -167,8 +167,8 @@ impl<'ctx> 后端<'ctx> {
         // 异常帧时，这次抛出必然跳出本函数，先释放本帧 RC 局部，否则被外层
         // 接住后每次都漏（实测：循环里反复越界取参数数组，数组永远回收不掉）。
         // 消息只由整数拼成，不依赖任何局部，先放后抛安全。
-        if self.弧开() && self.try深度 == 0 && self.协程当前.is_none() {
-            self.弧释放局部()?;
+        if self.arc_enabled() && self.try深度 == 0 && self.协程当前.is_none() {
+            self.arc_release_locals()?;
         }
         self.builder
             .build_call(helper, args, "")
@@ -189,17 +189,17 @@ impl<'ctx> 后端<'ctx> {
     ) -> Result<IntValue<'ctx>, String> {
         let i64t = self.ctx.i64_type();
         let index = if index.get_type().get_bit_width() < 64 {
-            self.整数加宽到i64(index)?
+            self.widen_int_to_i64(index)?
         } else {
             index
         };
-        let head = self.槽指针(base, i64t.into(), 0)?;
+        let head = self.slot_ptr(base, i64t.into(), 0)?;
         let len_val = self
             .builder
             .build_load(i64t, head, "arr.len")
             .map_err(|e| e.to_string())?;
         if let Some(inst) = len_val.as_instruction_value() {
-            self.标记数组长度tbaa(inst);
+            self.tag_array_len_tbaa(inst);
         }
         let len = len_val.into_int_value();
         // 无符号比较：负下标看作巨大的无符号数，一条比较同时挡住两头

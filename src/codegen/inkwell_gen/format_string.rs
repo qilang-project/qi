@@ -18,8 +18,8 @@
 //! 所有洞先求值成 SSA 值，最后才写段数组并调用 —— 洞里再嵌插值（各自有自己的
 //! 段数组）或挂起点（协程帧自动溢出）都不会踩到这里的数组。
 
-use super::types::Qi类型;
-use super::后端;
+use super::types::QiType;
+use super::CodegenBackend;
 use crate::parser::ast::{AstNode, FormatStringExpression, FormatStringPart, LiteralValue};
 use inkwell::values::{BasicValueEnum, IntValue, PointerValue};
 
@@ -45,12 +45,12 @@ fn string_literal(s: &str) -> AstNode {
     })
 }
 
-impl<'ctx> 后端<'ctx> {
+impl<'ctx> CodegenBackend<'ctx> {
     /// `f"文本{表达式}更多{另一个}"` / `"文本${表达式}"` 格式字符串。
     pub(super) fn gen_format_string(
         &mut self,
         fs: &FormatStringExpression,
-    ) -> Result<(BasicValueEnum<'ctx>, Qi类型), String> {
+    ) -> Result<(BasicValueEnum<'ctx>, QiType), String> {
         // parse_format_string 解析失败的洞会退回「名字是洞原文」的裸标识符 ——
         // 名字含非标识符字符（调用/运算/索引…）时用 LALRPOP 的 pub Expr 入口重解析，
         // 解析不了就在这里报「不是合法表达式」。
@@ -84,7 +84,7 @@ impl<'ctx> 后端<'ctx> {
     pub(super) fn gen_interpolation(
         &mut self,
         parts: &[InterpPart],
-    ) -> Result<(BasicValueEnum<'ctx>, Qi类型), String> {
+    ) -> Result<(BasicValueEnum<'ctx>, QiType), String> {
         if !parts.iter().any(|p| matches!(p, InterpPart::Expr(_))) {
             let text: String = parts
                 .iter()
@@ -94,7 +94,7 @@ impl<'ctx> 后端<'ctx> {
                 })
                 .collect();
             return self
-                .生成表达式(&string_literal(&text))?
+                .emit_expr(&string_literal(&text))?
                 .ok_or_else(|| "格式字符串：字面量无值".to_string());
         }
 
@@ -129,7 +129,7 @@ impl<'ctx> 后端<'ctx> {
         // 2) entry 块里的段数组：[2N x i64]，偶数位 kind、奇数位值
         let n = slots.len() as u32;
         let array_type = i64t.array_type(2 * n);
-        let array = self.入口块alloca(array_type.into(), "fmt.parts")?;
+        let array = self.entry_block_alloca(array_type.into(), "fmt.parts")?;
         for (i, (kind, value)) in slots.iter().enumerate() {
             let kind_slot = self.i64_slot(array, array_type, 2 * i as u64)?;
             self.builder
@@ -142,7 +142,7 @@ impl<'ctx> 后端<'ctx> {
         }
 
         // 3) 一次分配拼完；随后释放本次新建的字符串临时值
-        let result = self.调用返回指针(
+        let result = self.call_returning_ptr(
             "qi_string_format_parts",
             &[array.into(), i64t.const_int(n as u64, false).into()],
         )?;
@@ -157,7 +157,7 @@ impl<'ctx> 后端<'ctx> {
                     .map_err(|e| e.to_string())?;
             }
         }
-        Ok((result.into(), Qi类型::字符串))
+        Ok((result.into(), QiType::字符串))
     }
 
     /// 一个洞 → (kind, 值, 调用后要释放的临时串)。
@@ -169,27 +169,27 @@ impl<'ctx> 后端<'ctx> {
         node: &AstNode,
     ) -> Result<(u64, IntValue<'ctx>, Option<PointerValue<'ctx>>), String> {
         let is_char = self.is_char_expr(node);
-        let owned = if self.弧开() {
-            self.表达式拥有字符串(node)
+        let owned = if self.arc_enabled() {
+            self.expr_owns_str(node)
         } else {
-            super::expr::是新建字符串表达式(node)
+            super::expr::is_fresh_string_expr(node)
         };
         let (v, t) = self
-            .生成表达式(node)?
+            .emit_expr(node)?
             .ok_or_else(|| "字符串插值的洞无值".to_string())?;
         match t {
-            Qi类型::字符串 => {
+            QiType::字符串 => {
                 let p = v.into_pointer_value();
                 Ok((PART_STR, self.ptr_as_i64(p)?, owned.then_some(p)))
             }
-            Qi类型::整数 | Qi类型::布尔 | Qi类型::未知 => {
+            QiType::整数 | QiType::布尔 | QiType::未知 => {
                 if !v.is_int_value() {
                     return Err("字符串插值：洞的值类型无法确定，无法转成字符串".to_string());
                 }
-                let iv = self.整数加宽到i64(v.into_int_value())?;
+                let iv = self.widen_int_to_i64(v.into_int_value())?;
                 Ok((if is_char { PART_CHAR } else { PART_INT }, iv, None))
             }
-            Qi类型::浮点数 => {
+            QiType::浮点数 => {
                 let bits = self
                     .builder
                     .build_bit_cast(v.into_float_value(), self.ctx.i64_type(), "f2bits")
@@ -199,7 +199,7 @@ impl<'ctx> 后端<'ctx> {
             }
             // 结构体 / 数组 / 函数值 / 空 … 报与 `+` 拼接同样的错
             _ => {
-                self.生成为字符串_旧(node, v, t)?;
+                self.emit_as_string_legacy(node, v, t)?;
                 Err("字符串插值：不支持的洞类型".to_string())
             }
         }
@@ -211,9 +211,9 @@ impl<'ctx> 后端<'ctx> {
         code: IntValue<'ctx>,
     ) -> Result<PointerValue<'ctx>, String> {
         let i64t = self.ctx.i64_type();
-        let code = self.整数加宽到i64(code)?;
+        let code = self.widen_int_to_i64(code)?;
         let array_type = i64t.array_type(2);
-        let array = self.入口块alloca(array_type.into(), "char.part")?;
+        let array = self.entry_block_alloca(array_type.into(), "char.part")?;
         let kind_slot = self.i64_slot(array, array_type, 0)?;
         self.builder
             .build_store(kind_slot, i64t.const_int(PART_CHAR, false))
@@ -222,7 +222,7 @@ impl<'ctx> 后端<'ctx> {
         self.builder
             .build_store(value_slot, code)
             .map_err(|e| e.to_string())?;
-        self.调用返回指针(
+        self.call_returning_ptr(
             "qi_string_format_parts",
             &[array.into(), i64t.const_int(1, false).into()],
         )

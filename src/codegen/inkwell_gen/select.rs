@@ -4,8 +4,8 @@
 //! 发送值按位模式装进 i64，两边都复用 并发.rs 的 value_to_channel_bits /
 //! channel_bits_to_value，跟 `ch <- v` / `<- ch` 走同一套规则。
 
-use super::types::{Qi类型, 元素类型};
-use super::后端;
+use super::types::{ElemType, QiType};
+use super::CodegenBackend;
 use crate::parser::ast::{SelectCaseKind, SelectExpression};
 use inkwell::basic_block::BasicBlock;
 use inkwell::values::{BasicValueEnum, FunctionValue, IntValue, PointerValue};
@@ -19,12 +19,12 @@ struct SelectArm<'ctx> {
     send_bits: Option<IntValue<'ctx>>,
     /// 发送分支里的 RC 值（字符串/结构体/数组）：进 选择 前已 +1，
     /// 没被选中时要还回去。
-    send_rc: Option<(BasicValueEnum<'ctx>, Qi类型)>,
+    send_rc: Option<(BasicValueEnum<'ctx>, QiType)>,
     /// 接收分支：通道元素类型（还原收到的位模式用）。
-    element: Option<元素类型>,
+    element: Option<ElemType>,
 }
 
-impl<'ctx> 后端<'ctx> {
+impl<'ctx> CodegenBackend<'ctx> {
     /// 最小可用降级：非阻塞轮询各通道 case（协程通道 `qi_coro_chan_try_*`，
     /// eager 通道 `qi_runtime_channel_try_*`）：
     ///   - 有 `默认` 分支：单轮轮询，全部未就绪立刻走 默认（Go 语义）。
@@ -35,7 +35,7 @@ impl<'ctx> 后端<'ctx> {
     /// 通道表达式 / 发送值 / 超时毫秒只在进入 选择 时求值一次。
     /// 接收 case 的 `变量 := <-ch` 按通道元素类型绑定（字符串通道绑字符串；
     /// 以前一律绑成整数，打印出来是指针地址）。
-    pub(super) fn 生成选择(
+    pub(super) fn emit_select(
         &mut self,
         s: &SelectExpression,
         func: FunctionValue<'ctx>,
@@ -47,8 +47,8 @@ impl<'ctx> 后端<'ctx> {
         // FFI 原型（幂等声明）。协程模式下通道由 qi_coro_chan_new 创建（QiCoroChan
         // 布局），必须用协程原生非阻塞收发；否则把 QiCoroChan* 当 eager 通道解引用 → 类型
         // 混淆。签名一致：try_recv=(ptr,ptr)->i32、try_send=(ptr,i64)->i32。
-        let coro_channel = self.协程开();
-        let try_recv = self.取或声明函数(
+        let coro_channel = self.coro_enabled();
+        let try_recv = self.get_or_declare_fn(
             if coro_channel {
                 "qi_coro_chan_try_recv"
             } else {
@@ -56,7 +56,7 @@ impl<'ctx> 后端<'ctx> {
             },
             i32t.fn_type(&[ptrt.into(), ptrt.into()], false),
         );
-        let try_send = self.取或声明函数(
+        let try_send = self.get_or_declare_fn(
             if coro_channel {
                 "qi_coro_chan_try_send"
             } else {
@@ -64,14 +64,14 @@ impl<'ctx> 后端<'ctx> {
             },
             i32t.fn_type(&[ptrt.into(), i64t.into()], false),
         );
-        let backoff = self.取或声明函数(
+        let backoff = self.get_or_declare_fn(
             "qi_runtime_select_backoff",
             self.ctx.void_type().fn_type(&[], false),
         );
         // 协程模式顶层 select 需驱动执行器（否则发送方协程永不运行 → 全未就绪空转）。
         // 运行时在协程 resume 中被调时什么也不做（不嵌套 resume）。
         let step_once = if coro_channel {
-            Some(self.取或声明函数("qi_coro_step_once", i64t.fn_type(&[], false)))
+            Some(self.get_or_declare_fn("qi_coro_step_once", i64t.fn_type(&[], false)))
         } else {
             None
         };
@@ -81,30 +81,31 @@ impl<'ctx> 后端<'ctx> {
             match &case.kind {
                 SelectCaseKind::通道接收 { channel, .. } => {
                     let (chv, cht) = self
-                        .生成表达式(channel)?
+                        .emit_expr(channel)?
                         .ok_or_else(|| "选择 通道表达式无值".to_string())?;
-                    let channel = self.通道值转指针(chv)?;
+                    let channel = self.channel_val_to_ptr(chv)?;
                     arms.push(SelectArm {
                         channel,
                         send_bits: None,
                         send_rc: None,
-                        element: cht.通道元素(),
+                        element: cht.channel_elem(),
                     });
                 }
                 SelectCaseKind::通道发送 { channel, value } => {
-                    let channel = self.求通道指针(channel)?;
+                    let channel = self.eval_channel_ptr(channel)?;
                     let (v, t) = self
-                        .生成表达式(value)?
+                        .emit_expr(value)?
                         .ok_or_else(|| "选择 发送值无值".to_string())?;
                     // ARC：同 `ch <- v` —— 借用的 RC 值先 +1，随值移交接收方。
-                    let send_rc =
-                        if self.弧开() && v.is_pointer_value() && super::ownership::是RC类型(t)
-                        {
-                            self.弧存入槽2(v, value, t);
-                            Some((v, t))
-                        } else {
-                            None
-                        };
+                    let send_rc = if self.arc_enabled()
+                        && v.is_pointer_value()
+                        && super::ownership::is_rc_type(t)
+                    {
+                        self.arc_store_rc_slot(v, value, t);
+                        Some((v, t))
+                    } else {
+                        None
+                    };
                     let bits = self.value_to_channel_bits(v)?;
                     arms.push(SelectArm {
                         channel,
@@ -125,9 +126,9 @@ impl<'ctx> 后端<'ctx> {
                     return Err("选择：超时分支结构异常".to_string());
                 };
                 let get_ms =
-                    self.取或声明函数("qi_runtime_get_time_ms", i64t.fn_type(&[], false));
+                    self.get_or_declare_fn("qi_runtime_get_time_ms", i64t.fn_type(&[], false));
                 let (msv, _) = self
-                    .生成表达式(millis)?
+                    .emit_expr(millis)?
                     .ok_or_else(|| "选择 超时毫秒无值".to_string())?;
                 let start = self
                     .builder
@@ -149,9 +150,9 @@ impl<'ctx> 后端<'ctx> {
         // 接收 slot（entry 块 alloca，轮询循环里复用不吃栈）。协程通道 try_recv 写裸 i64
         // （单层）；eager try_receive 写 boxed 指针（双层）。故槽类型按模式分。
         let slot = if coro_channel {
-            self.入口块alloca(i64t.into(), "sel.slot")?
+            self.entry_block_alloca(i64t.into(), "sel.slot")?
         } else {
-            self.入口块alloca(ptrt.into(), "sel.slot")?
+            self.entry_block_alloca(ptrt.into(), "sel.slot")?
         };
 
         let poll_bb = self.ctx.append_basic_block(func, "select.poll");
@@ -200,8 +201,8 @@ impl<'ctx> 后端<'ctx> {
         if let Some(dc) = &s.default_case {
             // 默认：单轮判定，立刻走 默认 体（不退避不循环）
             self.release_unsent_select_values(&arms, None);
-            self.生成块(&dc.body, func)?;
-            self.跳转若未终结(end_bb)?;
+            self.emit_block(&dc.body, func)?;
+            self.branch_if_unterminated(end_bb)?;
         } else if let Some((get_ms, deadline, tc)) = &timeout {
             let now = self
                 .builder
@@ -224,8 +225,8 @@ impl<'ctx> 后端<'ctx> {
             self.select_wait_round(step_once, backoff, poll_bb)?;
             self.builder.position_at_end(timeout_bb);
             self.release_unsent_select_values(&arms, None);
-            self.生成块(&tc.body, func)?;
-            self.跳转若未终结(end_bb)?;
+            self.emit_block(&tc.body, func)?;
+            self.branch_if_unterminated(end_bb)?;
         } else {
             // 无 默认/超时：退避后再轮询（阻塞语义）。
             self.select_wait_round(step_once, backoff, poll_bb)?;
@@ -236,8 +237,8 @@ impl<'ctx> 后端<'ctx> {
             self.builder.position_at_end(body_bb);
             self.release_unsent_select_values(&arms, Some(i));
             let SelectCaseKind::通道接收 { variable, .. } = &case.kind else {
-                self.生成块(&case.body, func)?;
-                self.跳转若未终结(end_bb)?;
+                self.emit_block(&case.body, func)?;
+                self.branch_if_unterminated(end_bb)?;
                 continue;
             };
             // 协程通道：slot 直接是 i64（单层）；eager：slot 是 boxed 指针（双层）。
@@ -260,21 +261,21 @@ impl<'ctx> 后端<'ctx> {
             let (value, value_type) = self.channel_bits_to_value(bits, arms[i].element)?;
             let Some(name) = variable else {
                 // `情况 <- ch:` 不绑定：收到的 RC 值（发送方移交的 +1）没人要，还掉。
-                self.弧release任意(value, value_type);
-                self.生成块(&case.body, func)?;
-                self.跳转若未终结(end_bb)?;
+                self.arc_release_any(value, value_type);
+                self.emit_block(&case.body, func)?;
+                self.branch_if_unterminated(end_bb)?;
                 continue;
             };
             // 绑定只在本分支可见：自己一层作用域。
-            self.符号.进入作用域();
+            self.符号.enter_scope();
             self.作用域遮蔽栈.push(Vec::new());
             let result = self
                 .bind_select_receive(func, name, value, value_type)
-                .and_then(|_| self.生成块(&case.body, func));
-            self.弹作用域帧();
-            self.符号.退出作用域();
+                .and_then(|_| self.emit_block(&case.body, func));
+            self.pop_scope_frame();
+            self.符号.exit_scope();
             result?;
-            self.跳转若未终结(end_bb)?;
+            self.branch_if_unterminated(end_bb)?;
         }
 
         self.builder.position_at_end(end_bb);
@@ -289,24 +290,24 @@ impl<'ctx> 后端<'ctx> {
         func: FunctionValue<'ctx>,
         name: &str,
         value: BasicValueEnum<'ctx>,
-        value_type: Qi类型,
+        value_type: QiType,
     ) -> Result<(), String> {
-        let rc_slot = self.弧开() && super::ownership::是RC类型(value_type);
+        let rc_slot = self.arc_enabled() && super::ownership::is_rc_type(value_type);
         let slot = if rc_slot {
-            let slot = self.弧字符串槽(func, name)?;
-            self.弧释放槽旧值2(slot, value_type)?;
+            let slot = self.arc_rc_slot(func, name)?;
+            self.arc_release_old_rc_slot(slot, value_type)?;
             slot
         } else {
             let llvm_type = self
-                .llvm基础类型(value_type)
+                .llvm_basic_type(value_type)
                 .ok_or_else(|| format!("选择 绑定 {} 类型无效", name))?;
-            self.入口块alloca(llvm_type, name)?
+            self.entry_block_alloca(llvm_type, name)?
         };
         self.builder
             .build_store(slot, value)
             .map_err(|e| e.to_string())?;
-        self.声明局部槽(name, slot, value_type);
-        self.符号.声明变量(name, value_type);
+        self.declare_local_slot(name, slot, value_type);
+        self.符号.declare_var(name, value_type);
         Ok(())
     }
 
@@ -318,7 +319,7 @@ impl<'ctx> 后端<'ctx> {
                 continue;
             }
             if let Some((v, t)) = arm.send_rc {
-                self.弧release任意(v, t);
+                self.arc_release_any(v, t);
             }
         }
     }

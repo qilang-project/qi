@@ -10,21 +10,21 @@
 //! - 间接调用：局部/全局/参数变量持 fat obj → fat call。
 
 pub(super) mod cycle;
-use super::type_check::函数签名;
-use super::types::Qi类型;
-use super::后端;
+use super::type_check::FnSignature;
+use super::types::QiType;
+use super::CodegenBackend;
 use crate::parser::ast::{AstNode, ClosureExpression};
 use inkwell::types::{BasicMetadataTypeEnum, BasicType};
 use inkwell::values::{BasicMetadataValueEnum, BasicValueEnum, PointerValue};
 use std::collections::HashSet;
 
 /// 待合成的闭包：合成函数所需的全部信息（表达式位置先登记，末尾统一生成体）。
-pub(super) struct 待合成闭包 {
+pub(super) struct PendingClosure {
     pub 符号名: String,
-    pub 参数类型: Vec<Qi类型>,
+    pub 参数类型: Vec<QiType>,
     pub 参数名: Vec<String>,
-    pub 返回类型: Qi类型,
-    pub 捕获: Vec<(String, Qi类型)>,
+    pub 返回类型: QiType,
+    pub 捕获: Vec<(String, QiType)>,
     /// 弱捕获名单（`闭包 [弱 x]`）：这些名字的捕获走 unowned 语义 ——
     /// 不 retain、env dtor 不 release、闭包体出口不 release，用于打破引用环。
     pub 弱名单: std::collections::HashSet<String>,
@@ -41,21 +41,21 @@ pub(super) struct 待合成闭包 {
     pub 显示名: String,
 }
 
-impl<'ctx> 后端<'ctx> {
+impl<'ctx> CodegenBackend<'ctx> {
     /// 标识符作为函数值：不是变量但是顶层函数 → box 成 fat obj（带 trampoline）。
-    pub(super) fn 标识符作为函数值(
+    pub(super) fn ident_as_fn_value(
         &mut self,
         name: &str,
-    ) -> Result<Option<(BasicValueEnum<'ctx>, Qi类型)>, String> {
+    ) -> Result<Option<(BasicValueEnum<'ctx>, QiType)>, String> {
         if self.变量表.contains_key(name) || self.全局变量表.contains_key(name) {
             return Ok(None);
         }
-        let t = match self.符号.函数为值(name) {
+        let t = match self.符号.fn_as_value(name) {
             Some(t) => t,
             None => return Ok(None),
         };
         // 重载函数当值会有歧义（不知道取哪个元数的那个）—— 直接报错。
-        if let Some(集) = self.符号.重载集(name) {
+        if let Some(集) = self.符号.overload_set(name) {
             if 集.len() > 1 {
                 return Err(format!(
                     "重载函数「{}」不能作为函数值/指针传递（有多个元数版本，无法确定取哪个）。请改名区分，或包装成闭包。",
@@ -63,15 +63,17 @@ impl<'ctx> 后端<'ctx> {
                 ));
             }
         }
-        let idx = t.函数值索引().ok_or_else(|| "函数值索引缺失".to_string())?;
+        let idx = t
+            .fn_value_index()
+            .ok_or_else(|| "函数值索引缺失".to_string())?;
         let sig = self
             .符号
-            .函数值签名(idx)
+            .fn_value_sig(idx)
             .cloned()
             .ok_or_else(|| "函数值签名缺失".to_string())?;
         // 目标真函数符号：当前包优先，否则任意包，否则裸符号（按该函数形参个数 mangle）
-        let mangled = self.解析函数符号名(name, sig.参数.len());
-        let tramp = self.生成trampoline(&mangled, &sig)?;
+        let mangled = self.resolve_fn_symbol_name(name, sig.参数.len());
+        let tramp = self.emit_trampoline(&mangled, &sig)?;
         // 顶层函数无捕获 → 走不朽单例缓存（qi_closure_intern）：同一函数全程序共享一个
         // 闭包、不重复分配、不朽不计泄漏。免了「存进指针列表(图/工具注册表)漏闭包」。
         let intern = self.module.get_function("qi_closure_intern").unwrap();
@@ -89,74 +91,74 @@ impl<'ctx> 后端<'ctx> {
 
     /// 找一个顶层函数的实际 LLVM 符号名（当前包 → destructure 导入来源包 →
     /// 全局唯一定义包 → 裸）。多包同名不猜（与 尝试解析用户函数 同规则）。
-    fn 解析函数符号名(&self, name: &str, 元数: usize) -> String {
-        let 当前 = super::包内符号名(self.当前包.as_deref(), name, 元数);
+    fn resolve_fn_symbol_name(&self, name: &str, 元数: usize) -> String {
+        let 当前 = super::pkg_symbol_name(self.当前包.as_deref(), name, 元数);
         if self.module.get_function(&当前).is_some() {
             return 当前;
         }
         // 模块路径 ≠ 真实包名（见 符号表::导入来源候选），全路径/各段逐个试
-        for src in self.符号.导入来源候选(name) {
-            let sym = super::包内符号名(Some(&src), name, 元数);
+        for src in self.符号.import_source_candidates(name) {
+            let sym = super::pkg_symbol_name(Some(&src), name, 元数);
             if self.module.get_function(&sym).is_some() {
                 return sym;
             }
         }
-        if let [唯一] = self.符号.函数候选包(name).as_slice() {
-            let sym = super::包内符号名(Some(唯一), name, 元数);
+        if let [唯一] = self.符号.fn_candidate_pkgs(name).as_slice() {
+            let sym = super::pkg_symbol_name(Some(唯一), name, 元数);
             if self.module.get_function(&sym).is_some() {
                 return sym;
             }
         }
-        super::包内符号名(None, name, 元数)
+        super::pkg_symbol_name(None, name, 元数)
     }
 
     /// 闭包的调试显示名：`<外层函数中文名>·闭包<编号>`。
     /// 外层名取自调试上下文（关调试信息时没有）—— 那种情况下退回合成符号，
     /// 反正也不生成 DISubprogram。
-    fn 闭包显示名(&self, 编号: u32) -> String {
-        match self.调试_当前函数名() {
+    fn closure_display_name(&self, 编号: u32) -> String {
+        match self.dbg_current_fn_name() {
             Some(外) => format!("{}·闭包{}", 外, 编号),
             None => format!("__closure_{}", 编号),
         }
     }
 
     /// 真闭包表达式 → 合成函数 + fat obj + 填捕获。
-    pub(super) fn 生成闭包表达式(
+    pub(super) fn emit_closure_expr(
         &mut self,
         c: &ClosureExpression,
-    ) -> Result<(BasicValueEnum<'ctx>, Qi类型), String> {
+    ) -> Result<(BasicValueEnum<'ctx>, QiType), String> {
         // 参数类型/名
-        let 参数类型: Vec<Qi类型> = c
+        let 参数类型: Vec<QiType> = c
             .parameters
             .iter()
             .map(|p| {
                 p.type_annotation
                     .as_ref()
-                    .map(|t| self.符号.解析类型(t))
-                    .unwrap_or(Qi类型::整数)
+                    .map(|t| self.符号.resolve_type(t))
+                    .unwrap_or(QiType::整数)
             })
             .collect();
         let 参数名: Vec<String> = c.parameters.iter().map(|p| p.name.clone()).collect();
         let 返回类型 = c
             .return_type
             .as_ref()
-            .map(|t| self.符号.解析类型(t))
-            .unwrap_or(Qi类型::空);
+            .map(|t| self.符号.resolve_type(t))
+            .unwrap_or(QiType::空);
 
         // 扫自由变量（捕获）：body 里引用、且当前 变量表 有记录、非参数/非 body 内声明/非函数/非模块。
         let mut 参数集: HashSet<String> = 参数名.iter().cloned().collect();
         let mut 本地声明: HashSet<String> = HashSet::new();
         for s in &c.body {
-            self.收集本地声明(s, &mut 本地声明);
+            self.collect_local_decls(s, &mut 本地声明);
         }
         let mut 自由: Vec<String> = Vec::new();
         let mut 已见: HashSet<String> = HashSet::new();
         for s in &c.body {
-            self.收集自由标识符(s, &参数集, &本地声明, &mut 自由, &mut 已见);
+            self.collect_free_idents(s, &参数集, &本地声明, &mut 自由, &mut 已见);
         }
         参数集.clear();
         // 只保留当前作用域里确有记录的（捕获值）
-        let 捕获: Vec<(String, Qi类型)> = 自由
+        let 捕获: Vec<(String, QiType)> = 自由
             .into_iter()
             .filter_map(|n| self.变量表.get(&n).map(|(_, t)| (n, *t)))
             .collect();
@@ -170,18 +172,18 @@ impl<'ctx> 后端<'ctx> {
             .collect();
 
         // 登记函数值签名
-        let sig = 函数签名 {
+        let sig = FnSignature {
             参数: 参数类型.clone(),
             返回: 返回类型,
         };
-        let idx = self.符号.登记函数值签名(sig);
+        let idx = self.符号.register_fn_value_sig(sig);
 
         // 生成唯一符号，登记到待合成列表
         let 编号 = self.闭包计数;
         let 符号名 = format!("__closure_{}", 编号);
         self.闭包计数 += 1;
-        let 显示名 = self.闭包显示名(编号);
-        self.待合成闭包.push(待合成闭包 {
+        let 显示名 = self.closure_display_name(编号);
+        self.pending_closures.push(PendingClosure {
             符号名: 符号名.clone(),
             参数类型,
             参数名,
@@ -196,7 +198,8 @@ impl<'ctx> 后端<'ctx> {
         });
 
         // 声明合成函数原型（body 稍后生成），建 fat obj
-        let fn_val = self.声明闭包原型(&符号名, &捕获, self.待合成闭包.last().unwrap())?;
+        let fn_val =
+            self.declare_closure_proto(&符号名, &捕获, self.pending_closures.last().unwrap())?;
         // 0 捕获闭包 = 无状态单例（如 工具适配 生成的适配器）→ 走不朽单例缓存，
         // 免「存进注册表/列表无人释放」的闭包泄漏；带捕获的按实例正常建。
         let obj = if 捕获.is_empty() {
@@ -210,7 +213,7 @@ impl<'ctx> 后端<'ctx> {
                 .map(|v| v.into_pointer_value())
                 .ok_or_else(|| "closure_intern 未返回".to_string())?
         } else {
-            self.创建闭包对象(fn_val, 捕获.len() as u64)?
+            self.create_closure_obj(fn_val, 捕获.len() as u64)?
         };
 
         // 填捕获：从当前作用域 load 值 → qi_closure_set_int/set_ptr
@@ -221,7 +224,7 @@ impl<'ctx> 后端<'ctx> {
                 .cloned()
                 .ok_or_else(|| format!("捕获变量 {} 缺失", 名))?;
             let llvmt = self
-                .llvm基础类型(*t)
+                .llvm_basic_type(*t)
                 .unwrap_or_else(|| self.ctx.i64_type().into());
             let v = self
                 .builder
@@ -231,21 +234,21 @@ impl<'ctx> 后端<'ctx> {
             // → retain（env 持有一份；env 归零时由下面挂的 dtor 级联归还）。
             // 弱捕获（unowned）：不 retain —— env 不顶住对象计数，环被打破。
             if !弱名单.contains(名) {
-                self.弧retain任意(v, *t);
+                self.arc_retain_any(v, *t);
             }
-            self.闭包填槽(obj, i as u64, v, *t)?;
+            self.closure_store_slot(obj, i as u64, v, *t)?;
         }
         // ARC（E1）：有 强 RC 捕获 → 合成 env dtor 并挂到 fat obj（refcount 归零
         // 时 runtime 调 dtor 释放捕获，再 free env 本体）。弱捕获不入 dtor（未 retain）。
-        self.弧挂env析构(obj, &符号名, &捕获, &弱名单)?;
+        self.arc_attach_env_dtor(obj, &符号名, &捕获, &弱名单)?;
 
-        Ok((obj.into(), Qi类型::函数值(idx)))
+        Ok((obj.into(), QiType::函数值(idx)))
     }
 
     /// 把一段语句体合成为 **nullary 闭包**（无参无返回），返回其 fat obj 指针。
     /// 复用闭包机制：扫自由变量 → 登记待合成闭包（body 稍后统一生成）→ 建 fat obj + 填捕获。
     /// 供 `启动`（协程）复用：协程体就是执行某表达式并丢弃结果。
-    pub(super) fn 合成nullary闭包(
+    pub(super) fn synth_nullary_closure(
         &mut self,
         body: Vec<AstNode>,
         span: crate::lexer::tokens::Span,
@@ -254,14 +257,14 @@ impl<'ctx> 后端<'ctx> {
         let 空参: HashSet<String> = HashSet::new();
         let mut 本地声明: HashSet<String> = HashSet::new();
         for s in &body {
-            self.收集本地声明(s, &mut 本地声明);
+            self.collect_local_decls(s, &mut 本地声明);
         }
         let mut 自由: Vec<String> = Vec::new();
         let mut 已见: HashSet<String> = HashSet::new();
         for s in &body {
-            self.收集自由标识符(s, &空参, &本地声明, &mut 自由, &mut 已见);
+            self.collect_free_idents(s, &空参, &本地声明, &mut 自由, &mut 已见);
         }
-        let 捕获: Vec<(String, Qi类型)> = 自由
+        let 捕获: Vec<(String, QiType)> = 自由
             .into_iter()
             .filter_map(|n| self.变量表.get(&n).map(|(_, t)| (n, *t)))
             .collect();
@@ -269,12 +272,12 @@ impl<'ctx> 后端<'ctx> {
         let 编号 = self.闭包计数;
         let 符号名 = format!("__closure_{}", 编号);
         self.闭包计数 += 1;
-        let 显示名 = self.闭包显示名(编号);
-        self.待合成闭包.push(待合成闭包 {
+        let 显示名 = self.closure_display_name(编号);
+        self.pending_closures.push(PendingClosure {
             符号名: 符号名.clone(),
             参数类型: Vec::new(),
             参数名: Vec::new(),
-            返回类型: Qi类型::空,
+            返回类型: QiType::空,
             捕获: 捕获.clone(),
             弱名单: std::collections::HashSet::new(), // nullary 协程闭包无捕获列表语法
             body,
@@ -284,8 +287,9 @@ impl<'ctx> 后端<'ctx> {
             显示名,
         });
 
-        let fn_val = self.声明闭包原型(&符号名, &捕获, self.待合成闭包.last().unwrap())?;
-        let obj = self.创建闭包对象(fn_val, 捕获.len() as u64)?;
+        let fn_val =
+            self.declare_closure_proto(&符号名, &捕获, self.pending_closures.last().unwrap())?;
+        let obj = self.create_closure_obj(fn_val, 捕获.len() as u64)?;
 
         for (i, (名, t)) in 捕获.iter().enumerate() {
             let (ptr, _) = self
@@ -294,7 +298,7 @@ impl<'ctx> 后端<'ctx> {
                 .cloned()
                 .ok_or_else(|| format!("捕获变量 {} 缺失", 名))?;
             let llvmt = self
-                .llvm基础类型(*t)
+                .llvm_basic_type(*t)
                 .unwrap_or_else(|| self.ctx.i64_type().into());
             let v = self
                 .builder
@@ -302,12 +306,12 @@ impl<'ctx> 后端<'ctx> {
                 .map_err(|e| e.to_string())?;
             // ARC：RC 捕获（含 spawn/协程捕获 —— 发送即转移）→ retain，
             // 同 生成闭包表达式
-            self.弧retain任意(v, *t);
-            self.闭包填槽(obj, i as u64, v, *t)?;
+            self.arc_retain_any(v, *t);
+            self.closure_store_slot(obj, i as u64, v, *t)?;
         }
         // ARC（E1）：挂 env dtor（goroutine 跑完 qi_go_tramp 尾部 release env
         // → 归零时级联释放捕获）。nullary 闭包无弱捕获。
-        self.弧挂env析构(obj, &符号名, &捕获, &std::collections::HashSet::new())?;
+        self.arc_attach_env_dtor(obj, &符号名, &捕获, &std::collections::HashSet::new())?;
         Ok(obj)
     }
 
@@ -315,21 +319,21 @@ impl<'ctx> 后端<'ctx> {
     /// fat obj 末槽（qi_closure_set_dtor）。dtor 只负责释放 RC 捕获槽 ——
     /// dec / free 本体由 runtime 的 qi_closure_release 统一管。
     /// 无 RC 捕获 / ARC 关 → 不合成不挂（dtor 槽保持 0，release 直接 free）。
-    fn 弧挂env析构(
+    fn arc_attach_env_dtor(
         &mut self,
         obj: PointerValue<'ctx>,
         闭包符号名: &str,
-        捕获: &[(String, Qi类型)],
+        捕获: &[(String, QiType)],
         弱名单: &std::collections::HashSet<String>,
     ) -> Result<(), String> {
-        if !self.弧开() {
+        if !self.arc_enabled() {
             return Ok(());
         }
         // 弱捕获（unowned）不入 dtor —— 填槽时未 retain，dtor 释放会 over-release。
-        let rc捕获: Vec<(usize, Qi类型)> = 捕获
+        let rc捕获: Vec<(usize, QiType)> = 捕获
             .iter()
             .enumerate()
-            .filter(|(_, (名, t))| super::ownership::是RC类型(*t) && !弱名单.contains(名))
+            .filter(|(_, (名, t))| super::ownership::is_rc_type(*t) && !弱名单.contains(名))
             .map(|(i, (_, t))| (i, *t))
             .collect();
         if rc捕获.is_empty() {
@@ -350,7 +354,7 @@ impl<'ctx> 后端<'ctx> {
                 // 生成 dtor 体（保存/恢复 builder 插入点，与 生成trampoline 同法）
                 let 保存 = self.builder.get_insert_block();
                 // 合成函数无 DISubprogram，位置要摘下再放回（见 调试信息.rs）
-                let 调试位置 = self.调试_暂离();
+                let 调试位置 = self.dbg_suspend_loc();
                 let entry = self.ctx.append_basic_block(f, "entry");
                 self.builder.position_at_end(entry);
                 let env = f.get_nth_param(0).unwrap().into_pointer_value();
@@ -364,13 +368,13 @@ impl<'ctx> 后端<'ctx> {
                         .try_as_basic_value()
                         .basic()
                         .ok_or_else(|| "get_ptr 未返回".to_string())?;
-                    self.弧release任意(v, *t);
+                    self.arc_release_any(v, *t);
                 }
                 self.builder.build_return(None).map_err(|e| e.to_string())?;
                 if let Some(bb) = 保存 {
                     self.builder.position_at_end(bb);
                 }
-                self.调试_归位(调试位置);
+                self.dbg_restore_loc(调试位置);
                 f
             }
         };
@@ -390,14 +394,14 @@ impl<'ctx> 后端<'ctx> {
     }
 
     /// 间接调用（fat call）：callee 是持 fat obj 的变量/全局/参数。
-    pub(super) fn 尝试间接调用(
+    pub(super) fn try_indirect_call(
         &mut self,
         callee: &str,
         arguments: &[AstNode],
-    ) -> Result<Option<Option<(BasicValueEnum<'ctx>, Qi类型)>>, String> {
+    ) -> Result<Option<Option<(BasicValueEnum<'ctx>, QiType)>>, String> {
         // 定位 fat obj 指针 + 函数值签名
         let (obj_ptr, sig) = if let Some((ptr, t)) = self.变量表.get(callee).cloned() {
-            match t.函数值索引() {
+            match t.fn_value_index() {
                 Some(idx) => {
                     let ptrt = self.ctx.ptr_type(inkwell::AddressSpace::default());
                     let obj = self
@@ -405,12 +409,12 @@ impl<'ctx> 后端<'ctx> {
                         .build_load(ptrt, ptr, callee)
                         .map_err(|e| e.to_string())?
                         .into_pointer_value();
-                    (obj, self.符号.函数值签名(idx).cloned().unwrap())
+                    (obj, self.符号.fn_value_sig(idx).cloned().unwrap())
                 }
                 None => return Ok(None),
             }
         } else if let Some((g, t)) = self.全局变量表.get(callee).map(|(g, t)| (*g, *t)) {
-            match t.函数值索引() {
+            match t.fn_value_index() {
                 Some(idx) => {
                     let ptrt = self.ctx.ptr_type(inkwell::AddressSpace::default());
                     let obj = self
@@ -418,7 +422,7 @@ impl<'ctx> 后端<'ctx> {
                         .build_load(ptrt, g.as_pointer_value(), callee)
                         .map_err(|e| e.to_string())?
                         .into_pointer_value();
-                    (obj, self.符号.函数值签名(idx).cloned().unwrap())
+                    (obj, self.符号.fn_value_sig(idx).cloned().unwrap())
                 }
                 None => return Ok(None),
             }
@@ -426,17 +430,17 @@ impl<'ctx> 后端<'ctx> {
             return Ok(None);
         };
 
-        let r = self.发射fat调用(obj_ptr, &sig, arguments)?;
+        let r = self.emit_fat_call(obj_ptr, &sig, arguments)?;
         Ok(Some(r))
     }
 
     /// fat 调用：`f = qi_closure_get_fn(obj); f(obj, args...)`。
-    pub(super) fn 发射fat调用(
+    pub(super) fn emit_fat_call(
         &mut self,
         obj: PointerValue<'ctx>,
-        sig: &函数签名,
+        sig: &FnSignature,
         arguments: &[AstNode],
-    ) -> Result<Option<(BasicValueEnum<'ctx>, Qi类型)>, String> {
+    ) -> Result<Option<(BasicValueEnum<'ctx>, QiType)>, String> {
         let getfn = self.module.get_function("qi_closure_get_fn").unwrap();
         let fptr = self
             .builder
@@ -452,41 +456,41 @@ impl<'ctx> 后端<'ctx> {
         let mut 参数llvm: Vec<BasicMetadataTypeEnum> = vec![ptrt.into()];
         for t in &sig.参数 {
             参数llvm.push(
-                self.llvm基础类型(*t)
+                self.llvm_basic_type(*t)
                     .map(|b| b.into())
                     .unwrap_or_else(|| self.ctx.i64_type().into()),
             );
         }
-        let fn_type = match self.llvm基础类型(sig.返回) {
+        let fn_type = match self.llvm_basic_type(sig.返回) {
             Some(rt) => rt.fn_type(&参数llvm, false),
             None => self.ctx.void_type().fn_type(&参数llvm, false),
         };
 
         let mut args: Vec<BasicMetadataValueEnum> = vec![obj.into()];
-        let mut 弧待释放: Vec<(BasicValueEnum, Qi类型)> = Vec::new();
+        let mut 弧待释放: Vec<(BasicValueEnum, QiType)> = Vec::new();
         for (i, a) in arguments.iter().enumerate() {
             let (mut v, at) = self
-                .生成表达式(a)?
+                .emit_expr(a)?
                 .ok_or_else(|| "fat 调用实参无值".to_string())?;
             // ARC：实参借用传递，OWNED RC 临时调用后释放。结构体/数组要求
             // 形参声明类型也是 RC（否则被调方不套 retain 纪律 —— 保守不释放）。
             let 形参rc = sig
                 .参数
                 .get(i)
-                .map(|pt| super::ownership::是RC类型(*pt))
+                .map(|pt| super::ownership::is_rc_type(*pt))
                 .unwrap_or(false);
             let 可释放 = match at {
-                Qi类型::字符串 => self.表达式拥有字符串(a),
-                Qi类型::结构体(_) | Qi类型::数组(_) | Qi类型::字典(_) | Qi类型::函数值(_) => {
-                    形参rc && self.表达式拥有RC(a, at)
+                QiType::字符串 => self.expr_owns_str(a),
+                QiType::结构体(_) | QiType::数组(_) | QiType::字典(_) | QiType::函数值(_) => {
+                    形参rc && self.expr_owns_rc(a, at)
                 }
                 _ => false,
             };
-            if self.弧开() && v.is_pointer_value() && 可释放 {
+            if self.arc_enabled() && v.is_pointer_value() && 可释放 {
                 弧待释放.push((v, at));
             }
             if let Some(pt) = sig.参数.get(i) {
-                if pt.是浮点() && !at.是浮点() {
+                if pt.is_float() && !at.is_float() {
                     v = self
                         .builder
                         .build_signed_int_to_float(
@@ -506,7 +510,7 @@ impl<'ctx> 后端<'ctx> {
             .build_indirect_call(fn_type, fptr, &args, "fatcall")
             .map_err(|e| e.to_string())?;
         for (v, vt) in 弧待释放 {
-            self.弧release任意(v, vt);
+            self.arc_release_any(v, vt);
         }
         match cs.try_as_basic_value().basic() {
             Some(v) => Ok(Some((v, sig.返回))),
@@ -515,9 +519,9 @@ impl<'ctx> 后端<'ctx> {
     }
 
     /// 生成所有待合成闭包的函数体（循环到清空；闭包体内可能再产生闭包）。
-    pub(super) fn 合成待处理闭包(&mut self) -> Result<(), String> {
-        while let Some(cl) = self.待合成闭包.pop() {
-            self.合成一个闭包(cl)?;
+    pub(super) fn synth_pending_closures(&mut self) -> Result<(), String> {
+        while let Some(cl) = self.pending_closures.pop() {
+            self.synth_one_closure(cl)?;
         }
         Ok(())
     }
@@ -525,10 +529,10 @@ impl<'ctx> 后端<'ctx> {
     // ───────── 内部工具 ─────────
 
     /// 为顶层函数生成 trampoline（吃掉 env 首参，转发到真函数）。幂等。
-    fn 生成trampoline(
+    fn emit_trampoline(
         &mut self,
         mangled: &str,
-        sig: &函数签名,
+        sig: &FnSignature,
     ) -> Result<PointerValue<'ctx>, String> {
         let tramp_name = format!("__tramp_{}", mangled);
         if let Some(f) = self.module.get_function(&tramp_name) {
@@ -543,12 +547,12 @@ impl<'ctx> 后端<'ctx> {
         let mut 参数llvm: Vec<BasicMetadataTypeEnum> = vec![ptrt.into()];
         for t in &sig.参数 {
             参数llvm.push(
-                self.llvm基础类型(*t)
+                self.llvm_basic_type(*t)
                     .map(|b| b.into())
                     .unwrap_or_else(|| self.ctx.i64_type().into()),
             );
         }
-        let fn_type = match self.llvm基础类型(sig.返回) {
+        let fn_type = match self.llvm_basic_type(sig.返回) {
             Some(rt) => rt.fn_type(&参数llvm, false),
             None => self.ctx.void_type().fn_type(&参数llvm, false),
         };
@@ -557,7 +561,7 @@ impl<'ctx> 后端<'ctx> {
         // 保存 builder 位置，生成 tramp 体，再恢复
         let 保存 = self.builder.get_insert_block();
         // 合成函数无 DISubprogram，位置要摘下再放回（见 调试信息.rs）
-        let 调试位置 = self.调试_暂离();
+        let 调试位置 = self.dbg_suspend_loc();
         let entry = self.ctx.append_basic_block(tramp, "entry");
         self.builder.position_at_end(entry);
 
@@ -587,16 +591,16 @@ impl<'ctx> 后端<'ctx> {
         if let Some(bb) = 保存 {
             self.builder.position_at_end(bb);
         }
-        self.调试_归位(调试位置);
+        self.dbg_restore_loc(调试位置);
         Ok(tramp.as_global_value().as_pointer_value())
     }
 
     /// 声明闭包合成函数原型：ret (ptr env, 参数...)。
-    fn 声明闭包原型(
+    fn declare_closure_proto(
         &self,
         符号名: &str,
-        _捕获: &[(String, Qi类型)],
-        cl: &待合成闭包,
+        _捕获: &[(String, QiType)],
+        cl: &PendingClosure,
     ) -> Result<PointerValue<'ctx>, String> {
         if let Some(f) = self.module.get_function(符号名) {
             return Ok(f.as_global_value().as_pointer_value());
@@ -605,12 +609,12 @@ impl<'ctx> 后端<'ctx> {
         let mut 参数llvm: Vec<BasicMetadataTypeEnum> = vec![ptrt.into()];
         for t in &cl.参数类型 {
             参数llvm.push(
-                self.llvm基础类型(*t)
+                self.llvm_basic_type(*t)
                     .map(|b| b.into())
                     .unwrap_or_else(|| self.ctx.i64_type().into()),
             );
         }
-        let fn_type = match self.llvm基础类型(cl.返回类型) {
+        let fn_type = match self.llvm_basic_type(cl.返回类型) {
             Some(rt) => rt.fn_type(&参数llvm, false),
             None => self.ctx.void_type().fn_type(&参数llvm, false),
         };
@@ -619,7 +623,7 @@ impl<'ctx> 后端<'ctx> {
     }
 
     /// 生成一个闭包的函数体（序言从 env 读捕获注入同名局部 + body）。
-    fn 合成一个闭包(&mut self, cl: 待合成闭包) -> Result<(), String> {
+    fn synth_one_closure(&mut self, cl: PendingClosure) -> Result<(), String> {
         let func = self
             .module
             .get_function(&cl.符号名)
@@ -638,12 +642,12 @@ impl<'ctx> 后端<'ctx> {
         let 保存try深度 = self.try深度;
         let 保存包 = self.当前包.clone();
         let 保存文件 = self.当前文件.clone();
-        self.设当前包(cl.包.clone());
+        self.set_current_pkg(cl.包.clone());
         // 调试信息按「登记闭包时那个文件」算行号 —— 体是在所有函数之后统一
         // 合成的，此刻 当前文件 指向最后处理的那个模块，用它算行号会串文件。
         self.当前文件 = cl.文件.clone();
 
-        self.符号.进入作用域();
+        self.符号.enter_scope();
         self.当前返回类型 = cl.返回类型;
         self.try深度 = 0; // E4：闭包体的异常 frame 独立平衡
 
@@ -654,7 +658,7 @@ impl<'ctx> 后端<'ctx> {
         // 「外层·闭包N」这种人能读的形式，linkage name 仍是 __closure_N。
         // 这一句同时把 builder 的调试位置设到闭包声明行 —— 下面 剖析入口 /
         // 闭包读槽 里的 call 靠它满足 verifier 的「有 dbg 的函数里调用要带 !dbg」。
-        self.调试_进入函数(
+        self.dbg_enter_fn(
             func,
             &cl.显示名,
             &cl.符号名,
@@ -665,16 +669,16 @@ impl<'ctx> 后端<'ctx> {
 
         // 剖析：序言计时（QI_PROF 关时空操作），显示名 = 闭包合成符号（__closure_N，天然唯一）
         let 剖析显示名 = cl.符号名.clone();
-        self.剖析入口(&剖析显示名)?;
+        self.prof_enter(&剖析显示名)?;
 
         let env = func.get_nth_param(0).unwrap().into_pointer_value();
 
         // 从 env 读捕获 → alloca 同名局部
         for (i, (名, t)) in cl.捕获.iter().enumerate() {
             let 是弱 = cl.弱名单.contains(名);
-            let v = self.闭包读槽(env, i as u64, *t)?;
+            let v = self.closure_load_slot(env, i as u64, *t)?;
             let llvmt = self
-                .llvm基础类型(*t)
+                .llvm_basic_type(*t)
                 .unwrap_or_else(|| self.ctx.i64_type().into());
             let a = self
                 .builder
@@ -687,20 +691,20 @@ impl<'ctx> 后端<'ctx> {
             if 是弱 {
                 self.弱局部.insert(名.clone());
             } else {
-                self.弧retain任意(v, *t);
+                self.arc_retain_any(v, *t);
             }
             // 捕获在 lldb 里当普通局部变量看 —— 它确实就是个局部槽，
             // 只是初值来自 env。不登记的话闭包帧里空空如也。
-            self.调试_局部变量(名, *t, a, cl.span, None);
+            self.dbg_local_var(名, *t, a, cl.span, None);
             self.变量表.insert(名.clone(), (a, *t));
-            self.符号.声明变量(名, *t);
+            self.符号.declare_var(名, *t);
         }
 
         // 参数（从 param1.. 落地）
         for (i, 名) in cl.参数名.iter().enumerate() {
-            let t = cl.参数类型.get(i).copied().unwrap_or(Qi类型::整数);
+            let t = cl.参数类型.get(i).copied().unwrap_or(QiType::整数);
             let llvmt = self
-                .llvm基础类型(t)
+                .llvm_basic_type(t)
                 .unwrap_or_else(|| self.ctx.i64_type().into());
             let a = self
                 .builder
@@ -711,24 +715,24 @@ impl<'ctx> 后端<'ctx> {
                 .ok_or_else(|| "闭包缺形参".to_string())?;
             self.builder.build_store(a, p).map_err(|e| e.to_string())?;
             // ARC：RC 参数（借用）→ retain，与出口释放平衡
-            self.弧retain任意(p, t);
+            self.arc_retain_any(p, t);
             // 形参序号是 1-based（env 是隐藏首参，不算用户形参）。
-            self.调试_局部变量(名, t, a, cl.span, Some(i as u32 + 1));
+            self.dbg_local_var(名, t, a, cl.span, Some(i as u32 + 1));
             self.变量表.insert(名.clone(), (a, t));
-            self.符号.声明变量(名, t);
+            self.符号.declare_var(名, t);
         }
 
         for stmt in &cl.body {
-            self.生成语句(stmt, func)?;
-            if self.当前块已终结() {
+            self.emit_stmt(stmt, func)?;
+            if self.cur_block_terminated() {
                 break;
             }
         }
-        if !self.当前块已终结() {
+        if !self.cur_block_terminated() {
             self.emit_defers(func)?;
-            self.剖析出口()?; // 剖析：闭包落底出口计时
-            self.弧释放局部()?; // ARC：闭包落底出口释放字符串局部
-            match self.llvm基础类型(cl.返回类型) {
+            self.prof_exit()?; // 剖析：闭包落底出口计时
+            self.arc_release_locals()?; // ARC：闭包落底出口释放字符串局部
+            match self.llvm_basic_type(cl.返回类型) {
                 Some(rt) => {
                     let z = rt.const_zero();
                     self.builder
@@ -743,9 +747,9 @@ impl<'ctx> 后端<'ctx> {
 
         // 调试位置必须在离开闭包体时清掉：下一个闭包/合成函数继承这个作用域，
         // verifier 会报「!dbg attachment points at wrong subprogram」。
-        self.调试_离开函数();
+        self.dbg_leave_fn();
 
-        self.符号.退出作用域();
+        self.符号.exit_scope();
         self.变量表 = 保存变量;
         self.弱局部 = 保存弱局部;
         self.作用域遮蔽栈 = 保存遮蔽栈;
@@ -754,7 +758,7 @@ impl<'ctx> 后端<'ctx> {
         self.in_defer = saved_in_defer;
         self.当前返回类型 = 保存返回;
         self.try深度 = 保存try深度;
-        self.设当前包(保存包);
+        self.set_current_pkg(保存包);
         self.当前文件 = 保存文件;
         if let Some(bb) = 保存位置 {
             self.builder.position_at_end(bb);
@@ -763,7 +767,7 @@ impl<'ctx> 后端<'ctx> {
     }
 
     /// qi_closure_create(fn_ptr, num_caps) → fat obj ptr。
-    fn 创建闭包对象(
+    fn create_closure_obj(
         &mut self,
         fn_ptr: PointerValue<'ctx>,
         num_caps: u64,
@@ -781,15 +785,15 @@ impl<'ctx> 后端<'ctx> {
     }
 
     /// 往 fat obj 填一个捕获槽（int 走 set_int，ptr 语义走 set_ptr）。
-    fn 闭包填槽(
+    fn closure_store_slot(
         &mut self,
         obj: PointerValue<'ctx>,
         idx: u64,
         v: BasicValueEnum<'ctx>,
-        t: Qi类型,
+        t: QiType,
     ) -> Result<(), String> {
         let idxv = self.ctx.i64_type().const_int(idx, false);
-        if 指针语义(t) {
+        if is_ptr_semantics(t) {
             let set = self.module.get_function("qi_closure_set_ptr").unwrap();
             let pv = if v.is_pointer_value() {
                 v.into_pointer_value()
@@ -827,14 +831,14 @@ impl<'ctx> 后端<'ctx> {
     }
 
     /// 从 fat obj 读一个捕获槽。
-    fn 闭包读槽(
+    fn closure_load_slot(
         &mut self,
         env: PointerValue<'ctx>,
         idx: u64,
-        t: Qi类型,
+        t: QiType,
     ) -> Result<BasicValueEnum<'ctx>, String> {
         let idxv = self.ctx.i64_type().const_int(idx, false);
-        if 指针语义(t) {
+        if is_ptr_semantics(t) {
             let get = self.module.get_function("qi_closure_get_ptr").unwrap();
             let cs = self
                 .builder
@@ -849,7 +853,7 @@ impl<'ctx> 后端<'ctx> {
                 .map_err(|e| e.to_string())?;
             let mut v = cs.try_as_basic_value().basic().unwrap().into_int_value();
             // 布尔捕获：截回 i1
-            if t == Qi类型::布尔 {
+            if t == QiType::布尔 {
                 v = self
                     .builder
                     .build_int_truncate(v, self.ctx.bool_type(), "trunc")
@@ -861,14 +865,14 @@ impl<'ctx> 后端<'ctx> {
 
     // ───────── 自由变量扫描 ─────────
 
-    fn 收集本地声明(&self, node: &AstNode, out: &mut HashSet<String>) {
+    fn collect_local_decls(&self, node: &AstNode, out: &mut HashSet<String>) {
         if let AstNode::变量声明(vd) = node {
             out.insert(vd.name.clone());
         }
     }
 
     #[allow(clippy::only_used_in_recursion)]
-    fn 收集自由标识符(
+    fn collect_free_idents(
         &self,
         node: &AstNode,
         参数: &HashSet<String>,
@@ -889,19 +893,19 @@ impl<'ctx> 后端<'ctx> {
                 }
             }
             AstNode::二元操作表达式(b) => {
-                self.收集自由标识符(&b.left, 参数, 本地, out, 已见);
-                self.收集自由标识符(&b.right, 参数, 本地, out, 已见);
+                self.collect_free_idents(&b.left, 参数, 本地, out, 已见);
+                self.collect_free_idents(&b.right, 参数, 本地, out, 已见);
             }
             AstNode::一元操作表达式(u) => {
-                self.收集自由标识符(&u.operand, 参数, 本地, out, 已见)
+                self.collect_free_idents(&u.operand, 参数, 本地, out, 已见)
             }
             AstNode::字符串连接表达式(s) => {
-                self.收集自由标识符(&s.left, 参数, 本地, out, 已见);
-                self.收集自由标识符(&s.right, 参数, 本地, out, 已见);
+                self.collect_free_idents(&s.left, 参数, 本地, out, 已见);
+                self.collect_free_idents(&s.right, 参数, 本地, out, 已见);
             }
             AstNode::赋值表达式(a) => {
-                self.收集自由标识符(&a.target, 参数, 本地, out, 已见);
-                self.收集自由标识符(&a.value, 参数, 本地, out, 已见);
+                self.collect_free_idents(&a.target, 参数, 本地, out, 已见);
+                self.collect_free_idents(&a.value, 参数, 本地, out, 已见);
             }
             AstNode::函数调用表达式(c) => {
                 // callee 也可能是被捕获的函数值变量
@@ -914,90 +918,90 @@ impl<'ctx> 后端<'ctx> {
                     out.push(c.callee.clone());
                 }
                 for a in &c.arguments {
-                    self.收集自由标识符(a, 参数, 本地, out, 已见);
+                    self.collect_free_idents(a, 参数, 本地, out, 已见);
                 }
             }
             AstNode::方法调用表达式(m) => {
-                self.收集自由标识符(&m.object, 参数, 本地, out, 已见);
+                self.collect_free_idents(&m.object, 参数, 本地, out, 已见);
                 for a in &m.arguments {
-                    self.收集自由标识符(a, 参数, 本地, out, 已见);
+                    self.collect_free_idents(a, 参数, 本地, out, 已见);
                 }
             }
             AstNode::间接调用表达式(ic) => {
-                self.收集自由标识符(&ic.callee, 参数, 本地, out, 已见);
+                self.collect_free_idents(&ic.callee, 参数, 本地, out, 已见);
                 for a in &ic.arguments {
-                    self.收集自由标识符(a, 参数, 本地, out, 已见);
+                    self.collect_free_idents(a, 参数, 本地, out, 已见);
                 }
             }
             AstNode::尝试传播表达式(tp) => {
-                self.收集自由标识符(&tp.expression, 参数, 本地, out, 已见);
+                self.collect_free_idents(&tp.expression, 参数, 本地, out, 已见);
             }
             AstNode::空合并表达式(nc) => {
-                self.收集自由标识符(&nc.left, 参数, 本地, out, 已见);
-                self.收集自由标识符(&nc.right, 参数, 本地, out, 已见);
+                self.collect_free_idents(&nc.left, 参数, 本地, out, 已见);
+                self.collect_free_idents(&nc.right, 参数, 本地, out, 已见);
             }
             AstNode::延迟语句(d) => {
                 for s in &d.body {
-                    self.收集自由标识符(s, 参数, 本地, out, 已见);
+                    self.collect_free_idents(s, 参数, 本地, out, 已见);
                 }
             }
             AstNode::元组字面量表达式(tup) => {
                 for e in &tup.elements {
-                    self.收集自由标识符(e, 参数, 本地, out, 已见);
+                    self.collect_free_idents(e, 参数, 本地, out, 已见);
                 }
             }
             AstNode::数组切片表达式(sl) => {
-                self.收集自由标识符(&sl.array, 参数, 本地, out, 已见);
+                self.collect_free_idents(&sl.array, 参数, 本地, out, 已见);
                 if let Some(s) = &sl.start {
-                    self.收集自由标识符(s, 参数, 本地, out, 已见);
+                    self.collect_free_idents(s, 参数, 本地, out, 已见);
                 }
                 if let Some(e) = &sl.end {
-                    self.收集自由标识符(e, 参数, 本地, out, 已见);
+                    self.collect_free_idents(e, 参数, 本地, out, 已见);
                 }
             }
             AstNode::元组解构声明(td) => {
-                self.收集自由标识符(&td.initializer, 参数, 本地, out, 已见);
+                self.collect_free_idents(&td.initializer, 参数, 本地, out, 已见);
             }
             AstNode::字段访问表达式(f) => {
-                self.收集自由标识符(&f.object, 参数, 本地, out, 已见)
+                self.collect_free_idents(&f.object, 参数, 本地, out, 已见)
             }
             AstNode::表达式语句(e) => {
-                self.收集自由标识符(&e.expression, 参数, 本地, out, 已见)
+                self.collect_free_idents(&e.expression, 参数, 本地, out, 已见)
             }
             AstNode::返回语句(r) => {
                 if let Some(v) = &r.value {
-                    self.收集自由标识符(v, 参数, 本地, out, 已见);
+                    self.collect_free_idents(v, 参数, 本地, out, 已见);
                 }
             }
             AstNode::变量声明(vd) => {
                 if let Some(init) = &vd.initializer {
-                    self.收集自由标识符(init, 参数, 本地, out, 已见);
+                    self.collect_free_idents(init, 参数, 本地, out, 已见);
                 }
             }
             AstNode::如果语句(i) => {
-                self.收集自由标识符(&i.condition, 参数, 本地, out, 已见);
+                self.collect_free_idents(&i.condition, 参数, 本地, out, 已见);
                 for s in &i.then_branch {
-                    self.收集自由标识符(s, 参数, 本地, out, 已见);
+                    self.collect_free_idents(s, 参数, 本地, out, 已见);
                 }
                 if let Some(e) = &i.else_branch {
-                    self.收集自由标识符(e, 参数, 本地, out, 已见);
+                    self.collect_free_idents(e, 参数, 本地, out, 已见);
                 }
             }
             AstNode::当语句(w) => {
-                self.收集自由标识符(&w.condition, 参数, 本地, out, 已见);
+                self.collect_free_idents(&w.condition, 参数, 本地, out, 已见);
                 for s in &w.body {
-                    self.收集自由标识符(s, 参数, 本地, out, 已见);
+                    self.collect_free_idents(s, 参数, 本地, out, 已见);
                 }
             }
             AstNode::对于语句(f) => {
-                self.收集自由标识符(&f.range, 参数, 本地, out, 已见);
+                self.collect_free_idents(&f.range, 参数, 本地, out, 已见);
                 for s in &f.body {
-                    self.收集自由标识符(s, 参数, 本地, out, 已见);
+                    self.collect_free_idents(s, 参数, 本地, out, 已见);
                 }
             }
             AstNode::块语句(b) => {
                 for s in &b.statements {
-                    self.收集自由标识符(s, 参数, 本地, out, 已见);
+                    self.collect_free_idents(s, 参数, 本地, out, 已见);
                 }
             }
             // ── 下面这些原来全落在 `_ => {}` 里被吞掉 ──
@@ -1013,98 +1017,98 @@ impl<'ctx> 后端<'ctx> {
             AstNode::格式字符串表达式(f) => {
                 for part in &f.parts {
                     if let crate::parser::ast::FormatStringPart::表达式 { expr, .. } = part {
-                        self.收集自由标识符(expr, 参数, 本地, out, 已见);
+                        self.collect_free_idents(expr, 参数, 本地, out, 已见);
                     }
                 }
             }
             AstNode::类型转换表达式(t) => {
-                self.收集自由标识符(&t.expression, 参数, 本地, out, 已见)
+                self.collect_free_idents(&t.expression, 参数, 本地, out, 已见)
             }
             AstNode::数组访问表达式(a) => {
-                self.收集自由标识符(&a.array, 参数, 本地, out, 已见);
-                self.收集自由标识符(&a.index, 参数, 本地, out, 已见);
+                self.collect_free_idents(&a.array, 参数, 本地, out, 已见);
+                self.collect_free_idents(&a.index, 参数, 本地, out, 已见);
             }
             AstNode::数组字面量表达式(a) => {
                 for e in &a.elements {
-                    self.收集自由标识符(e, 参数, 本地, out, 已见);
+                    self.collect_free_idents(e, 参数, 本地, out, 已见);
                 }
             }
             AstNode::结构体实例化表达式(s) => {
                 for f in &s.fields {
-                    self.收集自由标识符(&f.value, 参数, 本地, out, 已见);
+                    self.collect_free_idents(&f.value, 参数, 本地, out, 已见);
                 }
                 if let Some(base) = &s.spread_base {
-                    self.收集自由标识符(base, 参数, 本地, out, 已见);
+                    self.collect_free_idents(base, 参数, 本地, out, 已见);
                 }
             }
             AstNode::数组创建表达式(a) => {
-                self.收集自由标识符(&a.length, 参数, 本地, out, 已见)
+                self.collect_free_idents(&a.length, 参数, 本地, out, 已见)
             }
             AstNode::字典创建表达式(d) => {
                 for (k, v) in &d.entries {
-                    self.收集自由标识符(k, 参数, 本地, out, 已见);
-                    self.收集自由标识符(v, 参数, 本地, out, 已见);
+                    self.collect_free_idents(k, 参数, 本地, out, 已见);
+                    self.collect_free_idents(v, 参数, 本地, out, 已见);
                 }
             }
             AstNode::区间表达式(r) => {
-                self.收集自由标识符(&r.start, 参数, 本地, out, 已见);
-                self.收集自由标识符(&r.end, 参数, 本地, out, 已见);
+                self.collect_free_idents(&r.start, 参数, 本地, out, 已见);
+                self.collect_free_idents(&r.end, 参数, 本地, out, 已见);
             }
             AstNode::循环语句(l) => {
                 for s in &l.body {
-                    self.收集自由标识符(s, 参数, 本地, out, 已见);
+                    self.collect_free_idents(s, 参数, 本地, out, 已见);
                 }
             }
             AstNode::尝试语句(t) => {
                 for s in &t.try_body {
-                    self.收集自由标识符(s, 参数, 本地, out, 已见);
+                    self.collect_free_idents(s, 参数, 本地, out, 已见);
                 }
                 for c in &t.catch_clauses {
                     for s in &c.body {
-                        self.收集自由标识符(s, 参数, 本地, out, 已见);
+                        self.collect_free_idents(s, 参数, 本地, out, 已见);
                     }
                 }
                 if let Some(fin) = &t.finally_body {
                     for s in fin {
-                        self.收集自由标识符(s, 参数, 本地, out, 已见);
+                        self.collect_free_idents(s, 参数, 本地, out, 已见);
                     }
                 }
             }
             AstNode::抛出语句(t) => {
-                self.收集自由标识符(&t.expression, 参数, 本地, out, 已见)
+                self.collect_free_idents(&t.expression, 参数, 本地, out, 已见)
             }
             AstNode::等待表达式(a) => {
-                self.收集自由标识符(&a.expression, 参数, 本地, out, 已见)
+                self.collect_free_idents(&a.expression, 参数, 本地, out, 已见)
             }
             AstNode::协程启动表达式(g) => {
-                self.收集自由标识符(&g.expression, 参数, 本地, out, 已见)
+                self.collect_free_idents(&g.expression, 参数, 本地, out, 已见)
             }
             AstNode::异步块表达式(a) => {
                 for s in &a.body {
-                    self.收集自由标识符(s, 参数, 本地, out, 已见);
+                    self.collect_free_idents(s, 参数, 本地, out, 已见);
                 }
             }
             AstNode::取地址表达式(a) => {
-                self.收集自由标识符(&a.expression, 参数, 本地, out, 已见)
+                self.collect_free_idents(&a.expression, 参数, 本地, out, 已见)
             }
             AstNode::解引用表达式(d) => {
-                self.收集自由标识符(&d.expression, 参数, 本地, out, 已见)
+                self.collect_free_idents(&d.expression, 参数, 本地, out, 已见)
             }
             AstNode::通道发送表达式(c) => {
-                self.收集自由标识符(&c.channel, 参数, 本地, out, 已见);
-                self.收集自由标识符(&c.value, 参数, 本地, out, 已见);
+                self.collect_free_idents(&c.channel, 参数, 本地, out, 已见);
+                self.collect_free_idents(&c.value, 参数, 本地, out, 已见);
             }
             AstNode::通道接收表达式(c) => {
-                self.收集自由标识符(&c.channel, 参数, 本地, out, 已见)
+                self.collect_free_idents(&c.channel, 参数, 本地, out, 已见)
             }
             AstNode::匹配表达式(m) => {
-                self.收集自由标识符(&m.value, 参数, 本地, out, 已见);
+                self.collect_free_idents(&m.value, 参数, 本地, out, 已见);
                 for arm in &m.arms {
                     if let Some(g) = &arm.guard {
-                        self.收集自由标识符(g, 参数, 本地, out, 已见);
+                        self.collect_free_idents(g, 参数, 本地, out, 已见);
                     }
                     for s in &arm.body {
-                        self.收集自由标识符(s, 参数, 本地, out, 已见);
+                        self.collect_free_idents(s, 参数, 本地, out, 已见);
                     }
                 }
             }
@@ -1116,7 +1120,7 @@ impl<'ctx> 后端<'ctx> {
                     .chain(sel.timeout_case.iter())
                 {
                     for s in &c.body {
-                        self.收集自由标识符(s, 参数, 本地, out, 已见);
+                        self.collect_free_idents(s, 参数, 本地, out, 已见);
                     }
                 }
             }
@@ -1128,7 +1132,7 @@ impl<'ctx> 后端<'ctx> {
                     内参.insert(p.name.clone());
                 }
                 for s in &c.body {
-                    self.收集自由标识符(s, &内参, 本地, out, 已见);
+                    self.collect_free_idents(s, &内参, 本地, out, 已见);
                 }
             }
             _ => {}
@@ -1137,16 +1141,16 @@ impl<'ctx> 后端<'ctx> {
 }
 
 /// 该类型是否按指针存进 fat 槽（字符串/结构体/函数值/未知句柄按 ptr；整数/布尔按 int）。
-fn 指针语义(t: Qi类型) -> bool {
+fn is_ptr_semantics(t: QiType) -> bool {
     matches!(
         t,
-        Qi类型::字符串
-            | Qi类型::结构体(_)
-            | Qi类型::函数值(_)
-            | Qi类型::数组(_)
-            | Qi类型::字典(_)
-            | Qi类型::装箱枚举(_)
-            | Qi类型::通道(_)
-            | Qi类型::未来(_)
+        QiType::字符串
+            | QiType::结构体(_)
+            | QiType::函数值(_)
+            | QiType::数组(_)
+            | QiType::字典(_)
+            | QiType::装箱枚举(_)
+            | QiType::通道(_)
+            | QiType::未来(_)
     )
 }

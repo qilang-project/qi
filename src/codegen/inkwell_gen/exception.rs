@@ -24,14 +24,14 @@
 //! 再 throw 不会 longjmp 到已失效帧。catch/finally 体在外层深度生成（frame
 //! 已在 catch 入口弹掉），其内 `返回` 只弹外层帧，自然正确。
 
-use super::后端;
+use super::CodegenBackend;
 use crate::parser::ast::{ThrowStatement, TryStatement};
 use inkwell::values::FunctionValue;
 use inkwell::AddressSpace;
 
-impl<'ctx> 后端<'ctx> {
+impl<'ctx> CodegenBackend<'ctx> {
     /// 幂等声明一个异常运行时函数。
-    pub(super) fn 取异常运行时(&mut self, name: &str) -> Result<FunctionValue<'ctx>, String> {
+    pub(super) fn get_exc_runtime(&mut self, name: &str) -> Result<FunctionValue<'ctx>, String> {
         if let Some(f) = self.module.get_function(name) {
             return Ok(f);
         }
@@ -51,7 +51,7 @@ impl<'ctx> 后端<'ctx> {
     /// 幂等声明 libc `setjmp`（带 returns_twice —— LLVM 必须知道它会返回两次，
     /// 否则跨 setjmp 的寄存器缓存在 longjmp 回跳路径上是垃圾）。
     /// 目标是 Windows 吗（从 module 的 triple 判，交叉编译也对）。
-    fn 目标是Windows(&self) -> bool {
+    fn is_windows_target(&self) -> bool {
         self.module
             .get_triple()
             .as_str()
@@ -59,7 +59,7 @@ impl<'ctx> 后端<'ctx> {
             .contains("windows")
     }
 
-    fn 取setjmp(&mut self) -> FunctionValue<'ctx> {
+    fn get_setjmp_fn(&mut self) -> FunctionValue<'ctx> {
         // ── Windows 上 setjmp 不是函数，是宏 ──────────────────────────
         //
         // MSVC 的 <setjmp.h> 里 setjmp(env) 展开成 _setjmp(env, _AddressOfReturnAddress())
@@ -75,7 +75,7 @@ impl<'ctx> 后端<'ctx> {
         // 就跳过 unwind，只恢复寄存器。那正是这里要的语义 —— qi 的 抛出 是
         // 裸跳转，本来就没有 SEH 帧要展开（见 exception_ffi.rs 里
         // throw_with 的注释：longjmp 那条路径上一个拥有堆内存的局部都不许有）。
-        let win = self.目标是Windows();
+        let win = self.is_windows_target();
         let 名 = if win { "_setjmp" } else { "setjmp" };
         if let Some(f) = self.module.get_function(名) {
             return f;
@@ -97,14 +97,14 @@ impl<'ctx> 后端<'ctx> {
     }
 
     /// `抛出 表达式;` → qi_exc_throw(msg)。非字符串值先转成字符串。
-    pub(super) fn 生成抛出(&mut self, t: &ThrowStatement) -> Result<(), String> {
+    pub(super) fn emit_throw(&mut self, t: &ThrowStatement) -> Result<(), String> {
         let (v, vt) = self
-            .生成表达式(&t.expression)?
+            .emit_expr(&t.expression)?
             .ok_or_else(|| "抛出表达式无值".to_string())?;
         // 消息指针：字符串直接用；整数/浮点转成字符串
         let msg = if v.is_pointer_value() {
             v.into_pointer_value()
-        } else if vt.是浮点() {
+        } else if vt.is_float() {
             let f = match self.module.get_function("qi_runtime_float_to_string") {
                 Some(f) => f,
                 None => self.module.add_function(
@@ -162,24 +162,24 @@ impl<'ctx> 后端<'ctx> {
         //
         // 顺序：stage 把消息**拷进** LAST_ERROR（此后消息指针死活无关）→
         // 释放本帧局部（消息本身可能就是其中一个 RC 局部）→ throw_staged。
-        let 抛前释放 = (self.弧开() || !self.defer_stack.is_empty())
+        let 抛前释放 = (self.arc_enabled() || !self.defer_stack.is_empty())
             && self.try深度 == 0
             && self.协程当前.is_none();
         if 抛前释放 {
-            let stage_fn = self.取异常运行时("qi_exc_stage")?;
+            let stage_fn = self.get_exc_runtime("qi_exc_stage")?;
             self.builder
                 .build_call(stage_fn, &[msg.into()], "")
                 .map_err(|e| e.to_string())?;
             if let Some(cur_func) = self.builder.get_insert_block().and_then(|b| b.get_parent()) {
                 self.emit_defers(cur_func)?;
             }
-            self.弧释放局部()?;
-            let throw_fn = self.取异常运行时("qi_exc_throw_staged")?;
+            self.arc_release_locals()?;
+            let throw_fn = self.get_exc_runtime("qi_exc_throw_staged")?;
             self.builder
                 .build_call(throw_fn, &[], "")
                 .map_err(|e| e.to_string())?;
         } else {
-            let throw_fn = self.取异常运行时("qi_exc_throw")?;
+            let throw_fn = self.get_exc_runtime("qi_exc_throw")?;
             self.builder
                 .build_call(throw_fn, &[msg.into()], "")
                 .map_err(|e| e.to_string())?;
@@ -194,11 +194,11 @@ impl<'ctx> 后端<'ctx> {
     /// E4：`返回` 前按当前 try 嵌套深度补弹异常 frame（qi_exc_pop × N）。
     /// 深度 0（不在 try 体内）时零 IR。catch/finally 体生成时深度已回落，
     /// 其内 `返回` 只弹真正还压着的外层帧。
-    pub(super) fn 弹try帧(&mut self) -> Result<(), String> {
+    pub(super) fn pop_try_frames(&mut self) -> Result<(), String> {
         if self.try深度 == 0 {
             return Ok(());
         }
-        let pop_fn = self.取异常运行时("qi_exc_pop")?;
+        let pop_fn = self.get_exc_runtime("qi_exc_pop")?;
         for _ in 0..self.try深度 {
             self.builder
                 .build_call(pop_fn, &[], "")
@@ -209,13 +209,13 @@ impl<'ctx> 后端<'ctx> {
 
     /// 分配异常帧 + 调 setjmp + 按返回码分派到 `ok_bb`（正常=0）或 `catch_bb`（异常!=0）。
     /// 同时用于 `尝试` 入口与协程恢复后重装 enclosing `try` 帧。
-    pub(super) fn 发射setjmp分支(
+    pub(super) fn emit_setjmp_branch(
         &mut self,
         ok_bb: inkwell::basic_block::BasicBlock<'ctx>,
         catch_bb: inkwell::basic_block::BasicBlock<'ctx>,
     ) -> Result<(), String> {
-        let alloc_fn = self.取异常运行时("qi_exc_alloc_frame")?;
-        let setjmp_fn = self.取setjmp();
+        let alloc_fn = self.get_exc_runtime("qi_exc_alloc_frame")?;
+        let setjmp_fn = self.get_setjmp_fn();
 
         let buf = self
             .builder
@@ -225,7 +225,7 @@ impl<'ctx> 后端<'ctx> {
             .basic()
             .ok_or_else(|| "alloc_frame 未返回".to_string())?;
         // Windows 的 _setjmp 要第二个参数（帧指针），传 NULL = 不做 unwind
-        let setjmp实参: Vec<inkwell::values::BasicMetadataValueEnum> = if self.目标是Windows() {
+        let setjmp实参: Vec<inkwell::values::BasicMetadataValueEnum> = if self.is_windows_target() {
             let 空 = self.ctx.ptr_type(AddressSpace::default()).const_null();
             vec![buf.into(), 空.into()]
         } else {
@@ -258,7 +258,7 @@ impl<'ctx> 后端<'ctx> {
     /// 提升为 SSA 寄存器，导致 `try` 体内 `setjmp` 之后、`longjmp` 之前的赋值在
     /// `catch` 块里读回旧值（C 标准要求跨 setjmp 修改的局部必须是 volatile）。
     /// 不含 `尝试` 的函数不走此路径（零开销）。
-    pub(super) fn 保护setjmp局部(&self, func: FunctionValue<'ctx>) {
+    pub(super) fn protect_setjmp_locals(&self, func: FunctionValue<'ctx>) {
         use inkwell::values::{BasicValue, InstructionOpcode};
         for bb in func.get_basic_blocks() {
             for inst in bb.get_instructions() {
@@ -285,19 +285,19 @@ impl<'ctx> 后端<'ctx> {
     }
 
     /// `尝试 { } 捕获 错误 { } 最终 { }` 降级。
-    pub(super) fn 生成尝试(
+    pub(super) fn emit_try(
         &mut self,
         t: &TryStatement,
         func: FunctionValue<'ctx>,
     ) -> Result<(), String> {
         self.本函数用过尝试 = true;
-        let pop_fn = self.取异常运行时("qi_exc_pop")?;
+        let pop_fn = self.get_exc_runtime("qi_exc_pop")?;
 
         let try_bb = self.ctx.append_basic_block(func, "try.body");
         let catch_bb = self.ctx.append_basic_block(func, "try.catch");
         let cont_bb = self.ctx.append_basic_block(func, "try.cont");
 
-        self.发射setjmp分支(try_bb, catch_bb)?;
+        self.emit_setjmp_branch(try_bb, catch_bb)?;
 
         // ── try 体：正常走完弹 frame ────────────────────────────────
         // E4：体内深度 +1 —— `返回` 语句据此在 ret 前补弹本帧（嵌套累加）
@@ -307,13 +307,13 @@ impl<'ctx> 后端<'ctx> {
         if let Some(c) = self.协程当前.as_mut() {
             c.try_catch栈.push(catch_bb);
         }
-        let try_res = self.生成块(&t.try_body, func);
+        let try_res = self.emit_block(&t.try_body, func);
         if let Some(c) = self.协程当前.as_mut() {
             c.try_catch栈.pop();
         }
         self.try深度 -= 1;
         try_res?;
-        if !self.当前块已终结() {
+        if !self.cur_block_terminated() {
             self.builder
                 .build_call(pop_fn, &[], "")
                 .map_err(|e| e.to_string())?;
@@ -328,14 +328,14 @@ impl<'ctx> 后端<'ctx> {
             .build_call(pop_fn, &[], "")
             .map_err(|e| e.to_string())?;
         if let Some(clause) = t.catch_clauses.first() {
-            self.符号.进入作用域();
+            self.符号.enter_scope();
             // 错误变量自成一层作用域（同 对于 的循环变量）：出 catch 恢复外层同名
             // 变量，本 catch 的串槽记进隐藏槽由函数出口释放。以前直接覆盖 变量表，
             // 一个函数里几个 `捕获 错误` 用同一个名字时，先前几个槽从出口释放
             // 名单上掉了 —— N 个同名 catch 漏 N-1 条消息串。
             self.作用域遮蔽栈.push(Vec::new());
             if let Some(var) = &clause.error_var {
-                let msg_fn = self.取异常运行时("qi_exc_message")?;
+                let msg_fn = self.get_exc_runtime("qi_exc_message")?;
                 let msg = self
                     .builder
                     .build_call(msg_fn, &[], "exc.msg")
@@ -346,10 +346,10 @@ impl<'ctx> 后端<'ctx> {
                 // entry 块 alloca:尝试/捕获 嵌在循环里时不随迭代吃栈。
                 // ARC：错误变量是字符串局部槽，走 entry null 初始化 —— 函数从
                 // 未进 catch 也会在出口统一释放该槽，未初始化读到垃圾会崩。
-                let slot = if self.弧开() {
-                    self.弧字符串槽(func, var)?
+                let slot = if self.arc_enabled() {
+                    self.arc_rc_slot(func, var)?
                 } else {
-                    self.入口块alloca(self.ctx.ptr_type(AddressSpace::default()).into(), var)?
+                    self.entry_block_alloca(self.ctx.ptr_type(AddressSpace::default()).into(), var)?
                 };
                 // ARC：qi_exc_message 每次返回 rc=1 **新串**（OWNED，见 runtime
                 // exception_ffi::qi_exc_message → rc_cstr_from_string），所以存进
@@ -357,31 +357,31 @@ impl<'ctx> 后端<'ctx> {
                 // 循环里时这条槽被反复覆写，不放旧值就是每轮漏一条串（度量：100 轮
                 // 50 次捕获漏 49 条，最后一条由出口统一释放）。槽是 entry 块
                 // null 初始化，首轮 release(null) 是 no-op。
-                if self.弧开() {
-                    self.弧释放槽旧值(slot)?;
+                if self.arc_enabled() {
+                    self.arc_release_old_str_slot(slot)?;
                 }
                 self.builder
                     .build_store(slot, msg)
                     .map_err(|e| e.to_string())?;
-                self.声明局部槽(var, slot, super::types::Qi类型::字符串);
-                self.符号.声明变量(var, super::types::Qi类型::字符串);
+                self.declare_local_slot(var, slot, super::types::QiType::字符串);
+                self.符号.declare_var(var, super::types::QiType::字符串);
             }
             for s in &clause.body {
-                self.生成语句(s, func)?;
-                if self.当前块已终结() {
+                self.emit_stmt(s, func)?;
+                if self.cur_block_terminated() {
                     break;
                 }
             }
-            self.符号.退出作用域();
-            self.弹作用域帧();
-            if !self.当前块已终结() {
-                let clear_fn = self.取异常运行时("qi_exc_clear")?;
+            self.符号.exit_scope();
+            self.pop_scope_frame();
+            if !self.cur_block_terminated() {
+                let clear_fn = self.get_exc_runtime("qi_exc_clear")?;
                 self.builder
                     .build_call(clear_fn, &[], "")
                     .map_err(|e| e.to_string())?;
             }
         }
-        if !self.当前块已终结() {
+        if !self.cur_block_terminated() {
             self.builder
                 .build_unconditional_branch(cont_bb)
                 .map_err(|e| e.to_string())?;
@@ -390,7 +390,7 @@ impl<'ctx> 后端<'ctx> {
         // ── 最终（有则生成），后续语句继续在 cont 块 ────────────────
         self.builder.position_at_end(cont_bb);
         if let Some(fin) = &t.finally_body {
-            self.生成块(fin, func)?;
+            self.emit_block(fin, func)?;
         }
         Ok(())
     }
