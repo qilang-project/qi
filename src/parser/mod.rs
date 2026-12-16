@@ -945,6 +945,7 @@ impl Parser {
                     '（' => out.push_str("(  "),
                     '）' => out.push_str(")  "),
                     '！' => out.push_str("!  "),
+                    '＠' => out.push_str("@  "),
                     '《' => out.push_str("<  "),
                     '》' => out.push_str(">  "),
                     '【' | '｛' => out.push_str("{  "),

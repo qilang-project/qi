@@ -290,6 +290,32 @@ impl<'ctx> 后端<'ctx> {
             .函数参数名
             .entry(f.name.clone())
             .or_insert_with(|| f.parameters.iter().map(|p| p.name.clone()).collect());
+        // 记录函数与形参的编译期注解（@工具/@描述/@只读/@需审批/@禁止/@可选）
+        let mut 元 = super::类型检查::函数元数据::default();
+        for a in &f.annotations {
+            match a.name.as_str() {
+                "工具" | "描述" | "说明" => {
+                    if a.arg.is_some() {
+                        元.描述 = a.arg.clone();
+                    }
+                }
+                "只读" => 元.风险 = 0,
+                "需审批" | "写操作" => 元.风险 = 1,
+                "禁止" | "危险" => 元.风险 = 2,
+                _ => {}
+            }
+        }
+        for p in &f.parameters {
+            let p_desc = p
+                .annotations
+                .iter()
+                .find(|a| a.name == "描述" || a.name == "说明")
+                .and_then(|a| a.arg.clone());
+            let p_opt = p.annotations.iter().any(|a| a.name == "可选") || p.default_value.is_some();
+            元.参数描述.push(p_desc);
+            元.参数可选.push(p_opt);
+        }
+        self.符号.函数注解.entry(f.name.clone()).or_insert(元);
         // 记录默认参数值（供调用少传时补齐）
         let 默认: Vec<Option<crate::parser::ast::AstNode>> = f
             .parameters

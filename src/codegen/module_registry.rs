@@ -154,6 +154,7 @@ impl ModuleRegistry {
         self.register_web_runtime_module();
         self.register_tls_module();
         self.register_sync_module();
+        self.register_cancel_module();
         self.register_mailbox_module();
         self.register_reflect_module();
         self.register_plugin_module();
@@ -6736,6 +6737,63 @@ impl ModuleRegistry {
 
         self.modules.insert("同步".to_string(), m.clone());
         self.modules.insert("标准库.同步".to_string(), m);
+    }
+
+    /// Cooperative hierarchical cancellation tokens (`标准库.取消`).
+    fn register_cancel_module(&mut self) {
+        let mut m = Module::new("取消");
+        m.add_function(ModuleFunction::new("创建", "qi_cancel_new", vec![], "整数"));
+        m.add_function(ModuleFunction::new(
+            "带超时",
+            "qi_cancel_with_timeout",
+            vec!["整数".to_string()],
+            "整数",
+        ));
+        m.add_function(ModuleFunction::new(
+            "子令牌",
+            "qi_cancel_child",
+            vec!["整数".to_string()],
+            "整数",
+        ));
+        m.add_function(ModuleFunction::new(
+            "带超时子令牌",
+            "qi_cancel_child_with_timeout",
+            vec!["整数".to_string(), "整数".to_string()],
+            "整数",
+        ));
+        m.add_function(ModuleFunction::new(
+            "触发",
+            "qi_cancel_trigger",
+            vec!["整数".to_string(), "字符串".to_string()],
+            "整数",
+        ));
+        m.add_function(ModuleFunction::new(
+            "已取消",
+            "qi_cancel_is_cancelled",
+            vec!["整数".to_string()],
+            "整数",
+        ));
+        m.add_function(ModuleFunction::new(
+            "原因",
+            "qi_cancel_reason",
+            vec!["整数".to_string()],
+            "字符串",
+        ));
+        m.add_function(ModuleFunction::new(
+            "剩余毫秒",
+            "qi_cancel_remaining_ms",
+            vec!["整数".to_string()],
+            "整数",
+        ));
+        m.add_function(ModuleFunction::new(
+            "释放",
+            "qi_cancel_free",
+            vec!["整数".to_string()],
+            "整数",
+        ));
+
+        self.modules.insert("取消".to_string(), m.clone());
+        self.modules.insert("标准库.取消".to_string(), m);
     }
 
     /// 标准库.邮箱 —— 单消费者消息队列 + 定时投递。

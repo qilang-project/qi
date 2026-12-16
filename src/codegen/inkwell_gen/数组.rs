@@ -7,7 +7,6 @@
 
 use super::后端;
 use super::类型::{Qi类型, 元素类型};
-use super::类型检查::推断表达式类型;
 use crate::parser::ast::{ArrayAccessExpression, ArrayLiteralExpression, AstNode};
 use inkwell::values::{BasicValue, BasicValueEnum, IntValue, PointerValue};
 
@@ -17,12 +16,19 @@ impl<'ctx> 后端<'ctx> {
         &mut self,
         arr: &ArrayLiteralExpression,
     ) -> Result<(BasicValueEnum<'ctx>, Qi类型), String> {
-        // 元素类型：由首元素推断
-        let 元素 = arr
-            .elements
-            .first()
-            .map(|e| 元素类型::从标量(推断表达式类型(e, &self.符号)))
-            .unwrap_or(元素类型::整数);
+        // 先求值首元素，以实际降级结果定元素类型（兼容闭包字面量 `[闭包(...){...}]`、
+        // 泛型调用等 `推断表达式类型` 尚未登记签名的表达式）。
+        let mut 首值: Option<(BasicValueEnum<'ctx>, Qi类型)> = None;
+        let 元素 = if let Some(first) = arr.elements.first() {
+            let (v0, vt0) = self
+                .生成表达式(first)?
+                .ok_or_else(|| "数组元素无值".to_string())?;
+            let e = 元素类型::从标量(vt0);
+            首值 = Some((v0, vt0));
+            e
+        } else {
+            元素类型::整数
+        };
 
         let n = arr.elements.len() as u64;
         let i64t = self.ctx.i64_type();
@@ -57,12 +63,15 @@ impl<'ctx> 后端<'ctx> {
 
         let 元素llvm = self.元素llvm类型(元素);
         for (i, e) in arr.elements.iter().enumerate() {
-            let (mut v, vt) = self
-                .生成表达式(e)?
-                .ok_or_else(|| "数组元素无值".to_string())?;
+            let (mut v, vt) = if i == 0 {
+                首值.take().unwrap()
+            } else {
+                self.生成表达式(e)?
+                    .ok_or_else(|| "数组元素无值".to_string())?
+            };
             // 隐式协调：整数→浮点提升、布尔(i1)→整数(i64) 加宽（[1, x>0] 混填）
             v = self.协调到类型(v, vt, 元素.标量())?;
-            // ARC：RC 值（字符串/结构体/数组）存进元素槽 —— BORROWED retain /
+            // ARC：RC 值（字符串/结构体/数组/闭包）存进元素槽 —— BORROWED retain /
             // OWNED 转移。本体归零时 qi.release.arr.p 逐槽动态释放。
             if self.弧开() && v.is_pointer_value() {
                 self.弧存入槽2(v, e, vt);
@@ -92,7 +101,7 @@ impl<'ctx> 后端<'ctx> {
     ) -> Result<(BasicValueEnum<'ctx>, Qi类型), String> {
         let 元素 = match &cre.element_type {
             crate::parser::ast::TypeNode::数组类型(at) => {
-                super::类型检查::注解元素类型公开(&at.element_type, &self.符号)
+                元素类型::从标量(self.符号.解析类型(&at.element_type))
             }
             _ => 元素类型::整数,
         };
@@ -279,7 +288,11 @@ impl<'ctx> 后端<'ctx> {
         match e {
             元素类型::浮点数 => self.ctx.f64_type().into(),
             元素类型::布尔 => self.ctx.bool_type().into(),
-            元素类型::指针 | 元素类型::结构体(_) | 元素类型::Nested(_) | 元素类型::Dict(_) => {
+            元素类型::指针
+            | 元素类型::结构体(_)
+            | 元素类型::Nested(_)
+            | 元素类型::Dict(_)
+            | 元素类型::函数值(_) => {
                 self.ctx.ptr_type(inkwell::AddressSpace::default()).into()
             }
             元素类型::整数 => self.ctx.i64_type().into(),

@@ -112,6 +112,21 @@ pub struct VariableDeclaration {
     pub span: Span,
 }
 
+/// 编译期声明注解：`@描述("...")` / `@可选` / `@工具("...")` / `@只读` / `@需审批` / `@禁止`
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Annotation {
+    pub name: String,
+    pub arg: Option<String>,
+}
+
+/// 将前置注解列表附加到函数声明节点上（供 LALRPOP `AnnotatedFunctionDeclaration` 使用）。
+pub fn attach_fn_annotations(mut node: AstNode, attrs: Vec<Annotation>) -> AstNode {
+    if let AstNode::函数声明(ref mut fd) = node {
+        fd.annotations = attrs;
+    }
+    node
+}
+
 /// Function declaration
 #[derive(Debug, Clone)]
 pub struct FunctionDeclaration {
@@ -127,6 +142,8 @@ pub struct FunctionDeclaration {
     /// 异步函数标志：编译器把 body 转状态机，等待 表达式是真 yield 点。
     /// `异步 函数 f() : T` 自动等价于 `未来<T>`；已写 `未来<T>` 不重复包裹；无返回类型包成 `未来<空>`。
     pub is_async: bool,
+    /// 编译期注解（`@工具("...")` / `@描述("...")` / `@只读` / `@需审批` / `@禁止`）。
+    pub annotations: Vec<Annotation>,
     pub span: Span,
 }
 
@@ -192,6 +209,7 @@ pub struct Parameter {
     pub type_annotation: Option<TypeNode>,
     pub default_value: Option<Box<AstNode>>,
     pub is_variadic: bool,
+    pub annotations: Vec<Annotation>,
     pub span: Span,
 }
 
@@ -499,6 +517,8 @@ pub struct StructField {
     /// 字段默认值（`图宽: 整数 = 1200`）—— v1 仅限常量字面量（登记结构体时校验）；
     /// 无默认为 None。字面量字面量不参与相等比较（见下方手写 PartialEq）。
     pub default: Option<Box<AstNode>>,
+    /// 编译期注解（`@描述("...")` / `@可选`）。
+    pub annotations: Vec<Annotation>,
     pub span: Span,
 }
 

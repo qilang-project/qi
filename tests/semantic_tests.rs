@@ -156,6 +156,7 @@ fn test_function_declaration_in_analyzer() {
         span: Default::default(),
         is_inline: false,
         is_async: false,
+        annotations: vec![],
     };
 
     let mut analyzer = SemanticAnalyzer::new();

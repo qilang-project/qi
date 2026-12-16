@@ -49,7 +49,15 @@ impl<'ctx> 后端<'ctx> {
                         Some(init)
                             if self.识别构造子调用(init).is_some()
                                 || self.是泛型定型表达式(init)
-                                || matches!(&**init, AstNode::匹配表达式(_)) =>
+                                || matches!(&**init, AstNode::匹配表达式(_))
+                                || (注解已知.is_none()
+                                    && matches!(
+                                        &**init,
+                                        AstNode::数组字面量表达式(_)
+                                            | AstNode::数组创建表达式(_)
+                                            | AstNode::字典创建表达式(_)
+                                            | AstNode::闭包表达式(_)
+                                    )) =>
                         {
                             Some(
                                 self.生成带期望(init, 注解已知)?

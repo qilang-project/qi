@@ -79,6 +79,18 @@ impl<'ctx> 后端<'ctx> {
                         }
                     }
                 }
+                let mut 字段描述: Vec<Option<String>> = Vec::with_capacity(sd.fields.len());
+                let mut 字段可选: Vec<bool> = Vec::with_capacity(sd.fields.len());
+                for f in &sd.fields {
+                    let desc = f
+                        .annotations
+                        .iter()
+                        .find(|a| a.name == "描述" || a.name == "说明")
+                        .and_then(|a| a.arg.clone());
+                    let opt = f.annotations.iter().any(|a| a.name == "可选") || f.default.is_some();
+                    字段描述.push(desc);
+                    字段可选.push(opt);
+                }
                 // 登记结构体 按 (包, 名字) 幂等
                 self.符号.登记结构体(结构体信息 {
                     名字: sd.name.clone(),
@@ -86,6 +98,8 @@ impl<'ctx> 后端<'ctx> {
                     字段名,
                     字段类型: 占位,
                     字段默认,
+                    字段描述,
+                    字段可选,
                 });
             }
         }

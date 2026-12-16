@@ -1215,33 +1215,59 @@ impl<'ctx> 后端<'ctx> {
             .cloned()
             .ok_or_else(|| format!("工具模式：找不到函数「{}」的签名", 函数名))?;
 
-        let json类型 = |t: &Qi类型| -> Result<&'static str, String> {
-            match t {
-                Qi类型::整数 => Ok("integer"),
-                Qi类型::浮点数 => Ok("number"),
-                Qi类型::字符串 => Ok("string"),
-                Qi类型::布尔 => Ok("boolean"),
-                _ => Err(format!(
-                    "工具模式：函数「{}」含非标量参数，v1 仅支持 整数/浮点数/字符串/布尔",
-                    函数名
-                )),
-            }
-        };
+        let 元 = self.符号.函数注解.get(&函数名).cloned().unwrap_or_default();
 
-        let mut 属性 = String::new();
-        let mut 必需 = String::new();
+        let mut 属性项: Vec<String> = Vec::new();
+        let mut 必需项: Vec<String> = Vec::new();
         for (i, 名) in 参数名.iter().enumerate() {
             let t = sig.参数.get(i).copied().unwrap_or(Qi类型::字符串);
-            if i > 0 {
-                属性.push(',');
-                必需.push(',');
+            let mut 基础 = match t {
+                Qi类型::整数 => "{\"type\":\"integer\"}".to_string(),
+                Qi类型::浮点数 => "{\"type\":\"number\"}".to_string(),
+                Qi类型::字符串 => "{\"type\":\"string\"}".to_string(),
+                Qi类型::布尔 => "{\"type\":\"boolean\"}".to_string(),
+                Qi类型::结构体(sidx) => self.询问schema(sidx, 0)?,
+                Qi类型::数组(元素) => {
+                    use super::类型::元素类型;
+                    let item = match 元素 {
+                        元素类型::整数 => "{\"type\":\"integer\"}".to_string(),
+                        元素类型::浮点数 => "{\"type\":\"number\"}".to_string(),
+                        元素类型::布尔 => "{\"type\":\"boolean\"}".to_string(),
+                        元素类型::指针 => "{\"type\":\"string\"}".to_string(),
+                        元素类型::结构体(sidx) => self.询问schema(sidx, 0)?,
+                        _ => {
+                            return Err(format!(
+                                "工具模式：函数「{}」数组参数「{}」元素暂不支持 schema 生成",
+                                函数名, 名
+                            ))
+                        }
+                    };
+                    format!("{{\"type\":\"array\",\"items\":{}}}", item)
+                }
+                _ => {
+                    return Err(format!(
+                        "工具模式：函数「{}」参数「{}」类型 {:?} 暂不支持 schema 生成",
+                        函数名, 名, t
+                    ))
+                }
+            };
+            if let Some(Some(desc)) = 元.参数描述.get(i) {
+                let esc = serde_json::to_string(desc).unwrap_or_else(|_| format!("\"{}\"", desc));
+                if 基础.ends_with('}') {
+                    基础.pop();
+                    基础.push_str(&format!(",\"description\":{}}}", esc));
+                }
             }
-            属性.push_str(&format!("\"{}\":{{\"type\":\"{}\"}}", 名, json类型(&t)?));
-            必需.push_str(&format!("\"{}\"", 名));
+            属性项.push(format!("\"{}\":{}", 名, 基础));
+            let 是可选 = 元.参数可选.get(i).copied().unwrap_or(false);
+            if !是可选 {
+                必需项.push(format!("\"{}\"", 名));
+            }
         }
         let schema = format!(
             "{{\"type\":\"object\",\"properties\":{{{}}},\"required\":[{}]}}",
-            属性, 必需
+            属性项.join(","),
+            必需项.join(",")
         );
 
         // 复用字符串字面量 codegen（得到 RC 字符串值）
@@ -1250,6 +1276,49 @@ impl<'ctx> 后端<'ctx> {
             span: Default::default(),
         });
         self.生成表达式(&lit)
+    }
+
+    /// `工具描述(函数名)` —— 编译期读取函数上的 `@工具("...")` 或 `@描述("...")` 注解文案。
+    pub(super) fn 生成工具描述(
+        &mut self,
+        call: &crate::parser::ast::FunctionCallExpression,
+    ) -> Result<Option<(BasicValueEnum<'ctx>, Qi类型)>, String> {
+        use crate::parser::ast::LiteralExpression;
+        let 函数名 = match &call.arguments[0] {
+            AstNode::标识符表达式(id) => id.name.clone(),
+            _ => return Ok(None),
+        };
+        if self.符号.解析函数(&函数名).is_none() {
+            return Err(format!("工具描述：找不到函数「{}」", 函数名));
+        }
+        let desc = self
+            .符号
+            .函数注解
+            .get(&函数名)
+            .and_then(|m| m.描述.clone())
+            .unwrap_or_default();
+        let lit = AstNode::字面量表达式(LiteralExpression {
+            value: LiteralValue::字符串(desc),
+            span: Default::default(),
+        });
+        self.生成表达式(&lit)
+    }
+
+    /// `工具风险(函数名)` —— 编译期读取工具风险等级：0=只读(@只读/默认), 1=需审批(@需审批), 2=禁止(@禁止)。
+    pub(super) fn 生成工具风险(
+        &mut self,
+        call: &crate::parser::ast::FunctionCallExpression,
+    ) -> Result<Option<(BasicValueEnum<'ctx>, Qi类型)>, String> {
+        let 函数名 = match &call.arguments[0] {
+            AstNode::标识符表达式(id) => id.name.clone(),
+            _ => return Ok(None),
+        };
+        if self.符号.解析函数(&函数名).is_none() {
+            return Err(format!("工具风险：找不到函数「{}」", 函数名));
+        }
+        let risk = self.符号.函数注解.get(&函数名).map(|m| m.风险).unwrap_or(0);
+        let v = self.ctx.i64_type().const_int(risk as u64, true);
+        Ok(Some((v.into(), Qi类型::整数)))
     }
 
     /// `工具适配(函数名)` —— 合成一个 `函数(字符串): 字符串` 适配器闭包：
@@ -1352,6 +1421,7 @@ impl<'ctx> 后端<'ctx> {
                 type_annotation: Some(TypeNode::基础类型(BasicType::字符串)),
                 default_value: None,
                 is_variadic: false,
+                annotations: vec![],
                 span: Default::default(),
             }],
             return_type: Some(TypeNode::基础类型(BasicType::字符串)),
@@ -1390,9 +1460,23 @@ impl<'ctx> 后端<'ctx> {
                 Qi类型::字符串 => {
                     询_mcall(询_id("JSON"), "获取字符串", vec![句柄.clone(), 询_str(名)])
                 }
-                Qi类型::布尔 => {
-                    询_mcall(询_id("JSON"), "获取布尔", vec![句柄.clone(), 询_str(名)])
-                }
+                Qi类型::布尔 => crate::parser::ast::AstNode::二元操作表达式(
+                    crate::parser::ast::BinaryExpression {
+                        left: Box::new(询_mcall(
+                            询_id("JSON"),
+                            "获取布尔",
+                            vec![句柄.clone(), 询_str(名)],
+                        )),
+                        operator: BinaryOperator::不等于,
+                        right: Box::new(crate::parser::ast::AstNode::字面量表达式(
+                            crate::parser::ast::LiteralExpression {
+                                value: LiteralValue::整数(0),
+                                span: Default::default(),
+                            },
+                        )),
+                        span: Default::default(),
+                    },
+                ),
                 Qi类型::枚举(eidx) | Qi类型::装箱枚举(eidx) => {
                     let 装箱 = self
                         .符号
@@ -1584,8 +1668,8 @@ impl<'ctx> 后端<'ctx> {
             .clone();
         let mut props: Vec<String> = Vec::new();
         let mut req: Vec<String> = Vec::new();
-        for (名, ty) in 信息.字段名.iter().zip(信息.字段类型.iter()) {
-            let 子 = match ty {
+        for (i, (名, ty)) in 信息.字段名.iter().zip(信息.字段类型.iter()).enumerate() {
+            let mut 子 = match ty {
                 Qi类型::整数 => "{\"type\":\"integer\"}".to_string(),
                 Qi类型::浮点数 => "{\"type\":\"number\"}".to_string(),
                 Qi类型::字符串 => "{\"type\":\"string\"}".to_string(),
@@ -1604,12 +1688,14 @@ impl<'ctx> 后端<'ctx> {
                 Qi类型::数组(元素) => {
                     use super::类型::元素类型;
                     let item = match 元素 {
-                        元素类型::整数 => "{\"type\":\"integer\"}",
-                        元素类型::浮点数 => "{\"type\":\"number\"}",
-                        元素类型::指针 => "{\"type\":\"string\"}", // 数组<字符串>
+                        元素类型::整数 => "{\"type\":\"integer\"}".to_string(),
+                        元素类型::浮点数 => "{\"type\":\"number\"}".to_string(),
+                        元素类型::布尔 => "{\"type\":\"boolean\"}".to_string(),
+                        元素类型::指针 => "{\"type\":\"string\"}".to_string(),
+                        元素类型::结构体(子idx) => self.询问schema(*子idx, 深 + 1)?,
                         _ => {
                             return Err(format!(
-                                "询问：数组字段「{}」元素仅支持 整数/浮点数/字符串",
+                                "询问：数组字段「{}」元素仅支持 整数/浮点数/布尔/字符串/结构体",
                                 名
                             ))
                         }
@@ -1618,8 +1704,18 @@ impl<'ctx> 后端<'ctx> {
                 }
                 _ => return Err(format!("询问：字段「{}」类型不支持 schema 生成", 名)),
             };
+            if let Some(Some(desc)) = 信息.字段描述.get(i) {
+                let esc = serde_json::to_string(desc).unwrap_or_else(|_| format!("\"{}\"", desc));
+                if 子.ends_with('}') {
+                    子.pop();
+                    子.push_str(&format!(",\"description\":{}}}", esc));
+                }
+            }
             props.push(format!("\"{}\":{}", 名, 子));
-            req.push(format!("\"{}\"", 名));
+            let 是可选 = 信息.字段可选.get(i).copied().unwrap_or(false);
+            if !是可选 {
+                req.push(format!("\"{}\"", 名));
+            }
         }
         Ok(format!(
             "{{\"type\":\"object\",\"properties\":{{{}}},\"required\":[{}],\"additionalProperties\":false}}",
@@ -1640,8 +1736,8 @@ impl<'ctx> 后端<'ctx> {
             .ok_or_else(|| "询问：结构体未登记".to_string())?
             .clone();
         let mut 部件: Vec<String> = Vec::new();
-        for (名, ty) in 信息.字段名.iter().zip(信息.字段类型.iter()) {
-            let 描述 = match ty {
+        for (i, (名, ty)) in 信息.字段名.iter().zip(信息.字段类型.iter()).enumerate() {
+            let mut 描述 = match ty {
                 // 选项<T> 可选字段：明示「可省略」——不知道就整个键不输出（也别写 null）
                 Qi类型::枚举(eidx) | Qi类型::装箱枚举(eidx) if self.选项内类型(*eidx).is_some() =>
                 {
@@ -1713,6 +1809,12 @@ impl<'ctx> 后端<'ctx> {
                 }
                 _ => format!("\"{}\"", 名),
             };
+            if let Some(Some(desc)) = 信息.字段描述.get(i) {
+                描述.push_str(&format!("（{}）", desc));
+            }
+            if 信息.字段可选.get(i).copied().unwrap_or(false) && !描述.contains("可选") {
+                描述.push_str("（可选）");
+            }
             部件.push(描述);
         }
         Ok(部件.join("、"))
@@ -1894,6 +1996,7 @@ impl<'ctx> 后端<'ctx> {
             type_annotation: Some(TypeNode::基础类型(t)),
             default_value: None,
             is_variadic: false,
+            annotations: vec![],
             span: Default::default(),
         };
         let f = FunctionDeclaration {
@@ -1905,6 +2008,7 @@ impl<'ctx> 后端<'ctx> {
             visibility: Visibility::私有,
             is_inline: false,
             is_async: false,
+            annotations: vec![],
             span: Default::default(),
         };
         self.声明函数原型(&f)?;
@@ -1963,6 +2067,7 @@ impl<'ctx> 后端<'ctx> {
                 type_annotation: Some(TypeNode::基础类型(BasicType::整数)),
                 default_value: None,
                 is_variadic: false,
+                annotations: vec![],
                 span: Default::default(),
             }],
             return_type: Some(TypeNode::自定义类型(t名)),
@@ -1970,6 +2075,7 @@ impl<'ctx> 后端<'ctx> {
             visibility: Visibility::私有,
             is_inline: false,
             is_async: false,
+            annotations: vec![],
             span: Default::default(),
         };
         self.声明函数原型(&f)?;
@@ -2106,6 +2212,7 @@ impl<'ctx> 后端<'ctx> {
                 type_annotation: Some(TypeNode::基础类型(BasicType::字符串)),
                 default_value: None,
                 is_variadic: false,
+                annotations: vec![],
                 span: Default::default(),
             }],
             return_type: Some(TypeNode::自定义类型(t名)),
@@ -2113,6 +2220,7 @@ impl<'ctx> 后端<'ctx> {
             visibility: Visibility::私有,
             is_inline: false,
             is_async: false,
+            annotations: vec![],
             span: Default::default(),
         };
         self.声明函数原型(&f)?;
@@ -2220,6 +2328,7 @@ impl<'ctx> 后端<'ctx> {
             type_annotation: Some(TypeNode::基础类型(t)),
             default_value: None,
             is_variadic: false,
+            annotations: vec![],
             span: Default::default(),
         };
         let f = FunctionDeclaration {
@@ -2233,6 +2342,7 @@ impl<'ctx> 后端<'ctx> {
             visibility: Visibility::私有,
             is_inline: false,
             is_async: false,
+            annotations: vec![],
             span: Default::default(),
         };
         self.声明函数原型(&f)?;
@@ -2402,6 +2512,7 @@ impl<'ctx> 后端<'ctx> {
                 type_annotation: Some(TypeNode::基础类型(BasicType::整数)),
                 default_value: None,
                 is_variadic: false,
+                annotations: vec![],
                 span: Default::default(),
             }],
             return_type: Some(TypeNode::自定义类型(枚举名.clone())),
@@ -2409,6 +2520,7 @@ impl<'ctx> 后端<'ctx> {
             visibility: Visibility::私有,
             is_inline: false,
             is_async: false,
+            annotations: vec![],
             span: Default::default(),
         };
         self.声明函数原型(&f)?;
@@ -2577,6 +2689,7 @@ impl<'ctx> 后端<'ctx> {
                 type_annotation: Some(整数节点()),
                 default_value: None,
                 is_variadic: false,
+                annotations: vec![],
                 span: Default::default(),
             }],
             return_type: Some(数组类型节点()),
@@ -2584,6 +2697,7 @@ impl<'ctx> 后端<'ctx> {
             visibility: Visibility::私有,
             is_inline: false,
             is_async: false,
+            annotations: vec![],
             span: Default::default(),
         };
         self.声明函数原型(&f)?;
@@ -2638,6 +2752,7 @@ impl<'ctx> 后端<'ctx> {
             type_annotation: Some(TypeNode::基础类型(t)),
             default_value: None,
             is_variadic: false,
+            annotations: vec![],
             span: Default::default(),
         };
         let 前缀 = Self::询问重试前缀(&strict, &hint);
@@ -2696,6 +2811,7 @@ impl<'ctx> 后端<'ctx> {
             visibility: Visibility::私有,
             is_inline: false,
             is_async: false,
+            annotations: vec![],
             span: Default::default(),
         };
         // 声明原型（签名进符号表 + LLVM 原型，供本次调用点解析）；体入队稍后统一生成
@@ -2993,6 +3109,18 @@ impl<'ctx> 后端<'ctx> {
             return self.生成函数调用(&改写);
         }
 
+        // 编译期类型定向 JSON 序列化：`JSON编码(值) -> 字符串`
+        if call.callee == "JSON编码" && call.arguments.len() == 1 {
+            let 改写 = self.登记json编码(call)?;
+            return self.生成函数调用(&改写);
+        }
+
+        // 编译期类型定向 JSON 反序列化：`JSON解码::<T>(文本) -> T`（支持结构体与数组，自动释放句柄）
+        if call.callee == "JSON解码" && !call.type_arguments.is_empty() {
+            let 改写 = self.登记json解码(call)?;
+            return self.生成函数调用(&改写);
+        }
+
         // 可失败版：`尝试询问::<T>(会话, 提示)` 返回 结果<T, 字符串> —— 解析失败走 败(原始回复)，
         // 成功走 成(T)。合成一个带返回类型标注的包装函数（成/败 靠标注统一类型），
         // 体在所有函数后统一生成（同 待合成闭包 机制），调用点改写成普通调用。
@@ -3011,6 +3139,20 @@ impl<'ctx> 后端<'ctx> {
         // 生成 OpenAI tool 的 parameters JSON schema 字符串，免手写、免与函数漂移。
         if call.callee == "工具模式" && call.arguments.len() == 1 {
             if let Some(v) = self.生成工具模式(call)? {
+                return Ok(Some(v));
+            }
+        }
+
+        // 工具描述读取：`工具描述(某函数)` → 编译期返回 `@工具("...")` / `@描述("...")` 文案
+        if call.callee == "工具描述" && call.arguments.len() == 1 {
+            if let Some(v) = self.生成工具描述(call)? {
+                return Ok(Some(v));
+            }
+        }
+
+        // 工具风险等级：`工具风险(某函数)` → 编译期返回 0(只读) / 1(需审批) / 2(禁止)
+        if call.callee == "工具风险" && call.arguments.len() == 1 {
+            if let Some(v) = self.生成工具风险(call)? {
                 return Ok(Some(v));
             }
         }

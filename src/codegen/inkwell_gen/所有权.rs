@@ -752,8 +752,8 @@ impl<'ctx> 后端<'ctx> {
         if matches!(callee, "打印行" | "println" | "打印" | "print" | "printf") {
             return false;
         }
-        // 2.1) 工具模式(f)：返回编译期生成的 rc=1 新字符串（schema），自有。
-        if callee == "工具模式" {
+        // 2.1) 工具模式(f) / 工具描述(f) / JSON编码(v)：返回编译期生成或合成的 rc=1 新字符串，自有。
+        if matches!(callee, "工具模式" | "工具描述" | "JSON编码") {
             return true;
         }
         // HTML 模板值包装器会拼出带内部类型标签的新字符串，返回 +1 OWNED。
@@ -1016,7 +1016,7 @@ impl<'ctx> 后端<'ctx> {
         // 2.1) 询问::<结构体>(...)：脱糖后返回一个 rc=1 的新结构体（自有），赋值不应再 retain。
         //      尝试询问::<T>(...)：改写为合成包装函数调用，返回自有 结果<T,字符串>（装箱枚举）
         //      —— 匹配/赋值按自有处理，否则匹配临时不释放，枚举本体+载荷级联泄漏。
-        if callee == "询问" || callee == "尝试询问" {
+        if matches!(callee, "询问" | "尝试询问" | "解码为" | "JSON解码") {
             return true;
         }
         // 2.5) 泛型函数模板：实例是普通用户函数，遵守返回约定 +1（插桩点先验
@@ -1334,8 +1334,8 @@ pub(super) fn 结构体释放名(idx: u32) -> String {
 ///   结构体元素（E2 类型化）→ arr.s<idx>（逐槽 qi.release.s<idx> 级联）
 pub(super) fn 数组释放名(e: 元素类型) -> String {
     match e {
-        // 嵌套数组 / 字典元素走动态释放（qi_rc_release_any 认得数组与字典对象）
-        元素类型::指针 | 元素类型::Nested(_) | 元素类型::Dict(_) => {
+        // 嵌套数组 / 字典 / 函数值元素走动态释放（qi_rc_release_any 认得数组、字典与闭包对象）
+        元素类型::指针 | 元素类型::Nested(_) | 元素类型::Dict(_) | 元素类型::函数值(_) => {
             "qi.release.arr.p".to_string()
         }
         元素类型::结构体(i) => format!("qi.release.arr.s{}", i),

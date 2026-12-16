@@ -14,7 +14,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
 /// 函数签名：参数类型 + 返回类型。
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct 函数签名 {
     pub 参数: Vec<Qi类型>,
     pub 返回: Qi类型,
@@ -32,6 +32,20 @@ pub struct 结构体信息 {
     /// 字段默认值（与 字段名/字段类型 逐位对齐）：常量字面量 AstNode，无默认为 None。
     /// 生成结构体字面量 时用于填充「未显式提供且无 spread 覆盖」的字段。
     pub 字段默认: Vec<Option<crate::parser::ast::AstNode>>,
+    /// 字段 `@描述("...")` 注解（与 字段名 对齐），供 `询问schema` / `询问字段说明` 使用。
+    pub 字段描述: Vec<Option<String>>,
+    /// 字段 `@可选` 注解（与 字段名 对齐），为 true 时在 schema `required` 中省略。
+    pub 字段可选: Vec<bool>,
+}
+
+/// 编译期函数/工具元数据（由 `@工具("...")` / `@描述("...")` / `@只读` / `@需审批` / `@禁止` 与参数注解填充）。
+#[derive(Debug, Clone, Default)]
+pub struct 函数元数据 {
+    pub 描述: Option<String>,
+    /// 风险等级：0=只读（默认/@只读），1=需审批（@需审批），2=禁止（@禁止）
+    pub 风险: i64,
+    pub 参数描述: Vec<Option<String>>,
+    pub 参数可选: Vec<bool>,
 }
 
 impl 结构体信息 {
@@ -175,6 +189,8 @@ pub struct 符号表 {
     pub 函数默认值: HashMap<String, Vec<Option<crate::parser::ast::AstNode>>>,
     /// 函数形参名：函数名 → 形参名列表（签名只存类型，`工具模式` 生成 schema 需要名字）。
     pub 函数参数名: HashMap<String, Vec<String>>,
+    /// 函数编译期注解元数据（`工具模式`/`工具描述`/`工具风险` 消费）。
+    pub 函数注解: HashMap<String, 函数元数据>,
     /// 变参函数集合：末位形参是 `名字...: T`（签名里已按 数组(T) 登记），
     /// 调用点须把多余尾实参打包成数组后再传。
     pub 函数变参: HashSet<String>,
@@ -254,6 +270,7 @@ impl 符号表 {
             方法: HashMap::new(),
             函数默认值: HashMap::new(),
             函数参数名: HashMap::new(),
+            函数注解: HashMap::new(),
             函数变参: HashSet::new(),
             外部函数: HashSet::new(),
             外部c宽度: HashMap::new(),
@@ -465,11 +482,22 @@ impl 符号表 {
         self.解析函数(name).is_some()
     }
 
-    /// 登记一个函数值签名，返回索引。
+    /// 登记一个函数值签名（相同签名去重复用索引），返回索引。
     pub fn 登记函数值签名(&mut self, sig: 函数签名) -> u32 {
+        if let Some(pos) = self.函数值签名.iter().position(|s| s == &sig) {
+            return pos as u32;
+        }
         let idx = self.函数值签名.len() as u32;
         self.函数值签名.push(sig);
         idx
+    }
+
+    /// 不可变查找已登记的同构函数值签名索引。
+    pub fn 查函数值签名索引(&self, sig: &函数签名) -> Option<u32> {
+        self.函数值签名
+            .iter()
+            .position(|s| s == sig)
+            .map(|i| i as u32)
     }
 
     /// 按索引拿函数值签名。
@@ -985,12 +1013,16 @@ impl 符号表 {
         // 泛型结构体模板不支持默认值（登记时已拒绝），实例字段默认一律 None。
         let 默认占位: Vec<Option<crate::parser::ast::AstNode>> =
             t.字段.iter().map(|_| None).collect();
+        let 描述占位: Vec<Option<String>> = t.字段.iter().map(|_| None).collect();
+        let 可选占位: Vec<bool> = t.字段.iter().map(|_| false).collect();
         let idx = self.登记结构体(结构体信息 {
             名字: 实例名,
             包: None,
             字段名,
             字段类型: 占位,
             字段默认: 默认占位,
+            字段描述: 描述占位,
+            字段可选: 可选占位,
         });
         let 绑定: HashMap<String, Qi类型> = t
             .类型参数
@@ -1148,6 +1180,25 @@ fn 注解元素类型(
             let v = 注解元素类型(&dt.value_type, 表);
             元素类型::从标量(Qi类型::字典类型(k, v))
         }
+        // 函数值元素 `数组<函数(A): B>` / `字典<K, 函数(A): B>`
+        TypeNode::函数类型(ft) => {
+            let 参数: Vec<Qi类型> = ft
+                .parameters
+                .iter()
+                .map(|p| 注解元素类型(p, 表).标量())
+                .collect();
+            let 返回 = if matches!(
+                ft.return_type.as_ref(),
+                TypeNode::基础类型(crate::parser::ast::BasicType::空)
+            ) {
+                Qi类型::空
+            } else {
+                注解元素类型(&ft.return_type, 表).标量()
+            };
+            表.查函数值签名索引(&函数签名 { 参数, 返回 })
+                .map(元素类型::函数值)
+                .unwrap_or(元素类型::指针)
+        }
         _ => 元素类型::从标量(Qi类型::从注解(t)),
     }
 }
@@ -1200,9 +1251,9 @@ pub fn 内建返回类型(callee: &str) -> Option<Qi类型> {
         "字符串转浮点数" | "string_to_float" => Qi类型::浮点数,
         "整数转浮点数" | "int_to_float" => Qi类型::浮点数,
         "浮点数转整数" | "float_to_int" => Qi类型::整数,
-        "__qi_html正文值" | "__qi_html属性值" | "__qi_html条件值" | "__qi_html键值" => {
-            Qi类型::字符串
-        }
+        "__qi_html正文值" | "__qi_html属性值" | "__qi_html条件值" | "__qi_html键值"
+        | "JSON编码" | "工具模式" | "工具描述" => Qi类型::字符串,
+        "工具风险" => Qi类型::整数,
         _ => return None,
     })
 }

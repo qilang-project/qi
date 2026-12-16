@@ -136,6 +136,7 @@ ModuleIdentifier: String = {
 
 Statement: AstNode = {
     VariableDeclaration,
+    AnnotatedFunctionDeclaration,
     FunctionDeclaration,
     TypeDeclaration,
     EnumDeclaration,
@@ -337,6 +338,25 @@ TypeParamDecl: String = {
     <n:Identifier> "：" <b:Identifier> => format!("{}:{}", n, b),
 };
 
+Annotation: Annotation = {
+    "@" <name:Identifier> "(" <arg:r#""([^"\\]|\\.)*""#> ")" => Annotation {
+        name,
+        arg: Some(unescape_string(&arg[1..arg.len()-1])),
+    },
+    "@" <name:Identifier> "（" <arg:r#""([^"\\]|\\.)*""#> "）" => Annotation {
+        name,
+        arg: Some(unescape_string(&arg[1..arg.len()-1])),
+    },
+    "@" <name:Identifier> => Annotation {
+        name,
+        arg: None,
+    },
+};
+
+AnnotatedFunctionDeclaration: AstNode = {
+    <attrs:Annotation+> <f:FunctionDeclaration> => attach_fn_annotations(f, attrs),
+};
+
 FunctionDeclaration: AstNode = {
     <sp_l:@L> // 带接收器的函数(方法) - Go 风格
     <vis:Visibility> <is_async_kw:"异步"?> "函数" "(" <receiver_name:ReceiverIdentifier> <receiver_type:Identifier> ")" <name:Identifier> "(" ")" ":" <return_type:Type> "{" <body:Statement*> "}" <sp_r:@R> => AstNode::方法声明(MethodDeclaration {
@@ -438,6 +458,7 @@ FunctionDeclaration: AstNode = {
         visibility: vis,
         is_inline: false,
         is_async: is_async_kw.is_some(),
+        annotations: vec![],
         span: Span::new(sp_l, sp_r),
     }),
     <sp_l:@L> <vis:Visibility> <is_async_kw:"异步"?> "函数" <name:Identifier> <tps:TypeParamsDecl?> "(" ")" "{" <body:Statement*> "}" <sp_r:@R> => AstNode::函数声明(FunctionDeclaration {
@@ -449,6 +470,7 @@ FunctionDeclaration: AstNode = {
         visibility: vis,
         is_inline: false,
         is_async: is_async_kw.is_some(),
+        annotations: vec![],
         span: Span::new(sp_l, sp_r),
     }),
     <sp_l:@L> <vis:Visibility> <is_async_kw:"异步"?> "函数" <name:Identifier> <tps:TypeParamsDecl?> "(" <params:ParameterList> ")" ":" <return_type:Type> "{" <body:Statement*> "}" <sp_r:@R> => AstNode::函数声明(FunctionDeclaration {
@@ -460,6 +482,7 @@ FunctionDeclaration: AstNode = {
         visibility: vis,
         is_inline: false,
         is_async: is_async_kw.is_some(),
+        annotations: vec![],
         span: Span::new(sp_l, sp_r),
     }),
     <sp_l:@L> <vis:Visibility> <is_async_kw:"异步"?> "函数" <name:Identifier> <tps:TypeParamsDecl?> "(" <params:ParameterList> ")" "{" <body:Statement*> "}" <sp_r:@R> => AstNode::函数声明(FunctionDeclaration {
@@ -471,6 +494,7 @@ FunctionDeclaration: AstNode = {
         visibility: vis,
         is_inline: false,
         is_async: is_async_kw.is_some(),
+        annotations: vec![],
         span: Span::new(sp_l, sp_r),
     }),
     <sp_l:@L> // 中文括号版本
@@ -483,6 +507,7 @@ FunctionDeclaration: AstNode = {
         visibility: vis,
         is_inline: false,
         is_async: is_async_kw.is_some(),
+        annotations: vec![],
         span: Span::new(sp_l, sp_r),
     }),
     <sp_l:@L> <vis:Visibility> <is_async_kw:"异步"?> "函数" <name:Identifier> <tps:TypeParamsDecl?> "（" "）" "{" <body:Statement*> "}" <sp_r:@R> => AstNode::函数声明(FunctionDeclaration {
@@ -494,6 +519,7 @@ FunctionDeclaration: AstNode = {
         visibility: vis,
         is_inline: false,
         is_async: is_async_kw.is_some(),
+        annotations: vec![],
         span: Span::new(sp_l, sp_r),
     }),
     <sp_l:@L> <vis:Visibility> <is_async_kw:"异步"?> "函数" <name:Identifier> <tps:TypeParamsDecl?> "（" <params:ParameterList> "）" ":" <return_type:Type> "{" <body:Statement*> "}" <sp_r:@R> => AstNode::函数声明(FunctionDeclaration {
@@ -505,6 +531,7 @@ FunctionDeclaration: AstNode = {
         visibility: vis,
         is_inline: false,
         is_async: is_async_kw.is_some(),
+        annotations: vec![],
         span: Span::new(sp_l, sp_r),
     }),
     <sp_l:@L> <vis:Visibility> <is_async_kw:"异步"?> "函数" <name:Identifier> <tps:TypeParamsDecl?> "（" <params:ParameterList> "）" "{" <body:Statement*> "}" <sp_r:@R> => AstNode::函数声明(FunctionDeclaration {
@@ -516,6 +543,7 @@ FunctionDeclaration: AstNode = {
         visibility: vis,
         is_inline: false,
         is_async: is_async_kw.is_some(),
+        annotations: vec![],
         span: Span::new(sp_l, sp_r),
     }),
 };
@@ -1041,15 +1069,15 @@ StructFieldList: Vec<StructField> = {
 
 // 传统 C 风格字段声明（`整数 计数;`）不支持默认值 —— 默认值一律 None。
 LegacyStructField: StructField = {
-    <sp_l:@L> <vis:Visibility> <type_annotation:Type> <name:FieldIdentifier> ";" <sp_r:@R> => StructField { name, type_annotation, is_embedded: false, visibility: vis, default: None, span: Span::new(sp_l, sp_r) },
-    <sp_l:@L> <vis:Visibility> <type_annotation:Type> <name:FieldIdentifier> "；" <sp_r:@R> => StructField { name, type_annotation, is_embedded: false, visibility: vis, default: None, span: Span::new(sp_l, sp_r) },
+    <sp_l:@L> <vis:Visibility> <type_annotation:Type> <name:FieldIdentifier> ";" <sp_r:@R> => StructField { name, type_annotation, is_embedded: false, visibility: vis, default: None, annotations: vec![], span: Span::new(sp_l, sp_r) },
+    <sp_l:@L> <vis:Visibility> <type_annotation:Type> <name:FieldIdentifier> "；" <sp_r:@R> => StructField { name, type_annotation, is_embedded: false, visibility: vis, default: None, annotations: vec![], span: Span::new(sp_l, sp_r) },
 };
 
-// 字段声明可选带默认值：`图宽: 整数 = 1200`。默认值语法上收全表达式，
+// 字段声明可选带注解与默认值：`@描述("宽度") 图宽: 整数 = 1200`。默认值语法上收全表达式，
 // 语义上仅允许常量字面量（整数/浮点/字符串/布尔），非字面量在 登记结构体名字 报错。
 StructField: StructField = {
-    <sp_l:@L> <vis:Visibility> <name:FieldIdentifier> ":" <type_annotation:Type> <default:("=" <Expr>)?> <sp_r:@R> => StructField { name, type_annotation, is_embedded: false, visibility: vis, default: default.map(Box::new), span: Span::new(sp_l, sp_r) },
-    <sp_l:@L> <vis:Visibility> <name:FieldIdentifier> "：" <type_annotation:Type> <default:("=" <Expr>)?> <sp_r:@R> => StructField { name, type_annotation, is_embedded: false, visibility: vis, default: default.map(Box::new), span: Span::new(sp_l, sp_r) },
+    <sp_l:@L> <attrs:Annotation*> <vis:Visibility> <name:FieldIdentifier> ":" <type_annotation:Type> <default:("=" <Expr>)?> <sp_r:@R> => StructField { name, type_annotation, is_embedded: false, visibility: vis, default: default.map(Box::new), annotations: attrs, span: Span::new(sp_l, sp_r) },
+    <sp_l:@L> <attrs:Annotation*> <vis:Visibility> <name:FieldIdentifier> "：" <type_annotation:Type> <default:("=" <Expr>)?> <sp_r:@R> => StructField { name, type_annotation, is_embedded: false, visibility: vis, default: default.map(Box::new), annotations: attrs, span: Span::new(sp_l, sp_r) },
 };
 
 
@@ -2074,53 +2102,60 @@ ParameterList: Vec<Parameter> = {
 
 Parameter: Parameter = {
     <sp_l:@L> // Fix syntax - use proper colon token
-    <name:FieldIdentifier> ":" <type_annotation:Type> <sp_r:@R> => Parameter {
+    <attrs:Annotation*> <name:FieldIdentifier> ":" <type_annotation:Type> <sp_r:@R> => Parameter {
         name,
         type_annotation: Some(type_annotation),
         default_value: None,
         is_variadic: false,
+        annotations: attrs,
         span: Span::new(sp_l, sp_r),
     },
-    <sp_l:@L> <name:FieldIdentifier> ":" <type_annotation:Type> "=" <default_value:Expr> <sp_r:@R> => Parameter {
+    <sp_l:@L> <attrs:Annotation*> <name:FieldIdentifier> ":" <type_annotation:Type> "=" <default_value:Expr> <sp_r:@R> => Parameter {
         name,
         type_annotation: Some(type_annotation),
         default_value: Some(Box::new(default_value)),
         is_variadic: false,
+        annotations: attrs,
         span: Span::new(sp_l, sp_r),
     },
-    <sp_l:@L> <name:FieldIdentifier> "：" <type_annotation:Type> <sp_r:@R> => Parameter {
+    <sp_l:@L> <attrs:Annotation*> <name:FieldIdentifier> "：" <type_annotation:Type> <sp_r:@R> => Parameter {
         name,
         type_annotation: Some(type_annotation),
         default_value: None,
         is_variadic: false,
+        annotations: attrs,
         span: Span::new(sp_l, sp_r),
     },
-    <sp_l:@L> <name:FieldIdentifier> "：" <type_annotation:Type> "=" <default_value:Expr> <sp_r:@R> => Parameter {
+    <sp_l:@L> <attrs:Annotation*> <name:FieldIdentifier> "：" <type_annotation:Type> "=" <default_value:Expr> <sp_r:@R> => Parameter {
         name,
         type_annotation: Some(type_annotation),
         default_value: Some(Box::new(default_value)),
         is_variadic: false,
+        annotations: attrs,
         span: Span::new(sp_l, sp_r),
     },
-    <sp_l:@L> <name:FieldIdentifier> "..." ":" <type_annotation:Type> <sp_r:@R> => Parameter {
+    <sp_l:@L> <attrs:Annotation*> <name:FieldIdentifier> "..." ":" <type_annotation:Type> <sp_r:@R> => Parameter {
         name,
         type_annotation: Some(type_annotation),
         default_value: None,
         is_variadic: true,
+        annotations: attrs,
         span: Span::new(sp_l, sp_r),
     },
-    <sp_l:@L> <name:FieldIdentifier> "..." "：" <type_annotation:Type> <sp_r:@R> => Parameter {
+    <sp_l:@L> <attrs:Annotation*> <name:FieldIdentifier> "..." "：" <type_annotation:Type> <sp_r:@R> => Parameter {
         name,
         type_annotation: Some(type_annotation),
         default_value: None,
         is_variadic: true,
+        annotations: attrs,
         span: Span::new(sp_l, sp_r),
     },
-    <sp_l:@L> <name:Identifier> <sp_r:@R> => Parameter {
+    <sp_l:@L> <attrs:Annotation*> <name:Identifier> <sp_r:@R> => Parameter {
         name,
         type_annotation: None,
         default_value: None,
         is_variadic: false,
+        annotations: attrs,
         span: Span::new(sp_l, sp_r),
     },
 };
