@@ -61,6 +61,7 @@ use inkwell::debug_info::{
     DIType, DWARFEmissionKind, DWARFSourceLanguage, DebugInfoBuilder,
 };
 use inkwell::values::{FunctionValue, PointerValue};
+use std::cell::Cell;
 use std::collections::HashMap;
 
 /// DWARF 基础类型编码（DW_ATE_*）。inkwell 只透传 u32，没给常量。
@@ -118,6 +119,9 @@ pub(super) struct 调试上下文<'ctx> {
     文件表: HashMap<String, 文件信息<'ctx>>,
     /// 当前函数的 DISubprogram —— 语句位置挂在它下面。None = 当前在合成函数里。
     当前作用域: Option<DISubprogram<'ctx>>,
+    /// 我们自己维护的 builder 当前调试位置，避免嵌套 调试_暂离 时调用
+    /// LLVMGetCurrentDebugLocation 把空位置包成 `!{}`。
+    当前位置: Cell<Option<DILocation<'ctx>>>,
     /// 当前函数所属文件（位置换算查 文件表 用）。
     当前文件: Option<String>,
     /// 基础 DIType 缓存。键是 DW_ATE 编码 + 位宽，够区分我们用到的那几个。
@@ -214,6 +218,7 @@ impl<'ctx> 后端<'ctx> {
             单元,
             文件表: HashMap::new(),
             当前作用域: None,
+            当前位置: Cell::new(None),
             当前文件: None,
             基础类型: HashMap::new(),
             字符指针: None,
@@ -358,6 +363,7 @@ impl<'ctx> 后端<'ctx> {
         let loc = d
             .生成器
             .create_debug_location(self.ctx, 行, 1, sp.as_debug_info_scope(), None);
+        d.当前位置.set(Some(loc));
         self.builder.set_current_debug_location(loc);
     }
 
@@ -373,6 +379,7 @@ impl<'ctx> 后端<'ctx> {
     pub(super) fn 调试_离开函数(&mut self) {
         if let Some(d) = self.调试.as_mut() {
             d.当前作用域 = None;
+            d.当前位置.set(None);
             d.当前文件 = None;
             d.当前函数显示名 = None;
             self.builder.unset_current_debug_location();
@@ -410,6 +417,7 @@ impl<'ctx> 后端<'ctx> {
         let loc = d
             .生成器
             .create_debug_location(ctx, 行, 列, 作用域.as_debug_info_scope(), None);
+        d.当前位置.set(Some(loc));
         self.builder.set_current_debug_location(loc);
     }
 
@@ -498,24 +506,22 @@ impl<'ctx> 后端<'ctx> {
     /// 与 [`调试_归位`] 成对使用 —— 见模块头「位置管理」。
     pub(super) fn 调试_暂离(&self) -> Option<DILocation<'ctx>> {
         let d = self.调试.as_ref()?;
-        // 当前函数没有 DISubprogram（内嵌标准库函数、合成函数）时 builder 上本就没有位置。
-        // 这时不能去问 builder：inkwell 走的是 LLVMGetCurrentDebugLocation，
-        // 空位置会被包成一个空元组 `!{}` 返回 Some，归位时装回去，
-        // 后面每条指令都带 `!dbg !{}`，verifier 报 invalid !dbg metadata attachment。
         if d.当前作用域.is_none() {
+            d.当前位置.set(None);
             self.builder.unset_current_debug_location();
             return None;
         }
-        let 旧 = self.builder.get_current_debug_location();
+        let 旧 = d.当前位置.replace(None);
         self.builder.unset_current_debug_location();
         旧
     }
 
     /// 与 [`调试_暂离`] 配对：把位置放回去（None 表示原本就没有）。
     pub(super) fn 调试_归位(&self, 旧: Option<DILocation<'ctx>>) {
-        if self.调试.is_none() {
+        let Some(d) = self.调试.as_ref() else {
             return;
-        }
+        };
+        d.当前位置.set(旧);
         match 旧 {
             Some(l) => self.builder.set_current_debug_location(l),
             None => self.builder.unset_current_debug_location(),
