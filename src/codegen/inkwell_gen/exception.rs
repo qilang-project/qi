@@ -162,12 +162,17 @@ impl<'ctx> 后端<'ctx> {
         //
         // 顺序：stage 把消息**拷进** LAST_ERROR（此后消息指针死活无关）→
         // 释放本帧局部（消息本身可能就是其中一个 RC 局部）→ throw_staged。
-        let 抛前释放 = self.弧开() && self.try深度 == 0 && self.协程当前.is_none();
+        let 抛前释放 = (self.弧开() || !self.defer_stack.is_empty())
+            && self.try深度 == 0
+            && self.协程当前.is_none();
         if 抛前释放 {
             let stage_fn = self.取异常运行时("qi_exc_stage")?;
             self.builder
                 .build_call(stage_fn, &[msg.into()], "")
                 .map_err(|e| e.to_string())?;
+            if let Some(cur_func) = self.builder.get_insert_block().and_then(|b| b.get_parent()) {
+                self.emit_defers(cur_func)?;
+            }
             self.弧释放局部()?;
             let throw_fn = self.取异常运行时("qi_exc_throw_staged")?;
             self.builder

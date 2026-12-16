@@ -631,6 +631,9 @@ impl<'ctx> 后端<'ctx> {
         let 保存弱局部 = std::mem::take(&mut self.弱局部);
         let 保存遮蔽栈 = std::mem::take(&mut self.作用域遮蔽栈);
         let 保存隐藏槽 = std::mem::take(&mut self.弧隐藏引用计数槽);
+        let saved_defers = std::mem::take(&mut self.defer_stack);
+        let saved_in_defer = self.in_defer;
+        self.in_defer = false;
         let 保存返回 = self.当前返回类型;
         let 保存try深度 = self.try深度;
         let 保存包 = self.当前包.clone();
@@ -722,6 +725,7 @@ impl<'ctx> 后端<'ctx> {
             }
         }
         if !self.当前块已终结() {
+            self.emit_defers(func)?;
             self.剖析出口()?; // 剖析：闭包落底出口计时
             self.弧释放局部()?; // ARC：闭包落底出口释放字符串局部
             match self.llvm基础类型(cl.返回类型) {
@@ -746,6 +750,8 @@ impl<'ctx> 后端<'ctx> {
         self.弱局部 = 保存弱局部;
         self.作用域遮蔽栈 = 保存遮蔽栈;
         self.弧隐藏引用计数槽 = 保存隐藏槽;
+        self.defer_stack = saved_defers;
+        self.in_defer = saved_in_defer;
         self.当前返回类型 = 保存返回;
         self.try深度 = 保存try深度;
         self.设当前包(保存包);
@@ -916,6 +922,41 @@ impl<'ctx> 后端<'ctx> {
                 for a in &m.arguments {
                     self.收集自由标识符(a, 参数, 本地, out, 已见);
                 }
+            }
+            AstNode::间接调用表达式(ic) => {
+                self.收集自由标识符(&ic.callee, 参数, 本地, out, 已见);
+                for a in &ic.arguments {
+                    self.收集自由标识符(a, 参数, 本地, out, 已见);
+                }
+            }
+            AstNode::尝试传播表达式(tp) => {
+                self.收集自由标识符(&tp.expression, 参数, 本地, out, 已见);
+            }
+            AstNode::空合并表达式(nc) => {
+                self.收集自由标识符(&nc.left, 参数, 本地, out, 已见);
+                self.收集自由标识符(&nc.right, 参数, 本地, out, 已见);
+            }
+            AstNode::延迟语句(d) => {
+                for s in &d.body {
+                    self.收集自由标识符(s, 参数, 本地, out, 已见);
+                }
+            }
+            AstNode::元组字面量表达式(tup) => {
+                for e in &tup.elements {
+                    self.收集自由标识符(e, 参数, 本地, out, 已见);
+                }
+            }
+            AstNode::数组切片表达式(sl) => {
+                self.收集自由标识符(&sl.array, 参数, 本地, out, 已见);
+                if let Some(s) = &sl.start {
+                    self.收集自由标识符(s, 参数, 本地, out, 已见);
+                }
+                if let Some(e) = &sl.end {
+                    self.收集自由标识符(e, 参数, 本地, out, 已见);
+                }
+            }
+            AstNode::元组解构声明(td) => {
+                self.收集自由标识符(&td.initializer, 参数, 本地, out, 已见);
             }
             AstNode::字段访问表达式(f) => {
                 self.收集自由标识符(&f.object, 参数, 本地, out, 已见)

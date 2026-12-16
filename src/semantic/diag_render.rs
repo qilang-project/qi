@@ -38,6 +38,10 @@ pub fn 类型显示(t: &TypeNode) -> String {
                 .join(", ")
         ),
         TypeNode::函数类型(_) => "函数".to_string(),
+        TypeNode::元组类型(elems) => format!(
+            "({})",
+            elems.iter().map(类型显示).collect::<Vec<_>>().join(", ")
+        ),
         other => format!("{:?}", other), // 兜底：未知节点仍可读
     }
 }

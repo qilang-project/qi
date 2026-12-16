@@ -34,6 +34,7 @@ pub const RESERVED_WORDS: &[&str] = &[
     "导入",
     "导出",
     "尝试",
+    "延迟",
     "常量",
     "异步",
     "弱",
@@ -70,7 +71,7 @@ pub const RESERVED_WORDS: &[&str] = &[
 ///
 /// 能这么做的前提是 LALRPOP 不报冲突：`新建` 后面跟标识符走结构体字面量，
 /// 跟 `(` / `.` / `=` / `;` 等走标识符，一个记号的前瞻就分得开。
-pub const CONTEXTUAL_WORDS: &[&str] = &["新建"];
+pub const CONTEXTUAL_WORDS: &[&str] = &["新建", "延迟"];
 
 /// 这个名字是不是保留字（不能当变量名 / 函数名 / 字段名 / 类型名）。
 /// 上下文关键字不算 —— 它们能当名字用。

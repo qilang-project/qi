@@ -73,6 +73,38 @@ impl TypeChecker {
             AstNode::一元操作表达式(unary) => self.check_unary(unary),
             AstNode::类型转换表达式(cast) => self.check_type_cast(cast),
             AstNode::函数调用表达式(call) => self.check_function_call(call),
+            AstNode::间接调用表达式(ic) => {
+                let ct = self.check(&ic.callee)?;
+                for arg in &ic.arguments {
+                    self.check(arg)?;
+                }
+                match ct {
+                    TypeNode::函数类型(ft) => Ok((*ft.return_type).clone()),
+                    _ => Ok(TypeNode::基础类型(crate::parser::ast::BasicType::整数)),
+                }
+            }
+            AstNode::延迟语句(d) => {
+                for s in &d.body {
+                    self.check(s)?;
+                }
+                Ok(TypeNode::基础类型(crate::parser::ast::BasicType::空))
+            }
+            AstNode::尝试传播表达式(tp) => {
+                let t = self.check(&tp.expression)?;
+                match t {
+                    TypeNode::结果类型(rt) => Ok((*rt.ok_type).clone()),
+                    TypeNode::选项类型(ot) => Ok((*ot.inner_type).clone()),
+                    _ => Ok(TypeNode::基础类型(crate::parser::ast::BasicType::整数)),
+                }
+            }
+            AstNode::空合并表达式(nc) => {
+                let lt = self.check(&nc.left)?;
+                let rt = self.check(&nc.right)?;
+                match lt {
+                    TypeNode::选项类型(ot) => Ok((*ot.inner_type).clone()),
+                    _ => Ok(rt),
+                }
+            }
             AstNode::等待表达式(await_expr) => self.check_await_expression(await_expr),
             AstNode::赋值表达式(assignment) => self.check_assignment(assignment),
             AstNode::变量声明(decl) => self.check_variable_declaration(decl),
@@ -82,6 +114,27 @@ impl TypeChecker {
             }
             AstNode::字段访问表达式(field_access) => self.check_field_access(field_access),
             AstNode::数组访问表达式(array_access) => self.check_array_access(array_access),
+            AstNode::数组切片表达式(sl) => {
+                let arr_t = self.check(&sl.array)?;
+                if let Some(s) = &sl.start {
+                    self.check(s)?;
+                }
+                if let Some(e) = &sl.end {
+                    self.check(e)?;
+                }
+                Ok(arr_t)
+            }
+            AstNode::元组字面量表达式(tup) => {
+                let mut elem_types = Vec::with_capacity(tup.elements.len());
+                for e in &tup.elements {
+                    elem_types.push(self.check(e)?);
+                }
+                Ok(TypeNode::元组类型(elem_types))
+            }
+            AstNode::元组解构声明(td) => {
+                let _ = self.check(&td.initializer)?;
+                Ok(TypeNode::基础类型(crate::parser::ast::BasicType::空))
+            }
             AstNode::数组字面量表达式(array_literal) => {
                 self.check_array_literal(array_literal)
             }

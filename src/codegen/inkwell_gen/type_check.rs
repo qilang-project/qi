@@ -36,6 +36,8 @@ pub struct 结构体信息 {
     pub 字段描述: Vec<Option<String>>,
     /// 字段 `@可选` 注解（与 字段名 对齐），为 true 时在 schema `required` 中省略。
     pub 字段可选: Vec<bool>,
+    /// 弱引用字段标志（与 字段名 对齐）：true 时不增减强引用计数且不计入循环引用图。
+    pub 字段弱: Vec<bool>,
 }
 
 /// 编译期函数/工具元数据（由 `@工具("...")` / `@描述("...")` / `@只读` / `@需审批` / `@禁止` 与参数注解填充）。
@@ -98,8 +100,8 @@ pub struct 泛型枚举模板 {
 #[derive(Debug, Clone)]
 pub struct 泛型结构体模板 {
     pub 类型参数: Vec<String>,
-    /// (字段名, 字段 TypeNode)
-    pub 字段: Vec<(String, crate::parser::ast::TypeNode)>,
+    /// (字段名, 字段 TypeNode, 是否弱引用)
+    pub 字段: Vec<(String, crate::parser::ast::TypeNode, bool)>,
 }
 
 /// 用户泛型函数模板：AST 原样存档 + 声明包（实例体在末尾统一合成时还原包上下文）。
@@ -1008,13 +1010,14 @@ impl 符号表 {
             return Ok(*idx);
         }
         // 先占位登记（自引用可解析），再绑定解析字段类型回填
-        let 字段名: Vec<String> = t.字段.iter().map(|(n, _)| n.clone()).collect();
+        let 字段名: Vec<String> = t.字段.iter().map(|(n, _, _)| n.clone()).collect();
         let 占位: Vec<Qi类型> = t.字段.iter().map(|_| Qi类型::整数).collect();
         // 泛型结构体模板不支持默认值（登记时已拒绝），实例字段默认一律 None。
         let 默认占位: Vec<Option<crate::parser::ast::AstNode>> =
             t.字段.iter().map(|_| None).collect();
         let 描述占位: Vec<Option<String>> = t.字段.iter().map(|_| None).collect();
         let 可选占位: Vec<bool> = t.字段.iter().map(|_| false).collect();
+        let 弱占位: Vec<bool> = t.字段.iter().map(|(_, _, w)| *w).collect();
         let idx = self.登记结构体(结构体信息 {
             名字: 实例名,
             包: None,
@@ -1023,6 +1026,7 @@ impl 符号表 {
             字段默认: 默认占位,
             字段描述: 描述占位,
             字段可选: 可选占位,
+            字段弱: 弱占位,
         });
         let 绑定: HashMap<String, Qi类型> = t
             .类型参数
@@ -1031,10 +1035,30 @@ impl 符号表 {
             .zip(类型实参.iter().copied())
             .collect();
         self.压类型参数(绑定);
-        let 字段类型: Vec<Qi类型> = t.字段.iter().map(|(_, tn)| self.解析类型(tn)).collect();
+        let 字段类型: Vec<Qi类型> = t.字段.iter().map(|(_, tn, _)| self.解析类型(tn)).collect();
         self.弹类型参数();
         self.结构体[idx as usize].字段类型 = 字段类型;
         Ok(idx)
+    }
+
+    /// Intern an anonymous lightweight tuple struct `(T0, T1, ...)` with fields `"0"`, `"1"`, ...
+    pub fn intern_tuple_struct(&mut self, elem_types: &[Qi类型]) -> u32 {
+        let parts: Vec<String> = elem_types.iter().map(|t| self.类型名(*t)).collect();
+        let name = format!("__元组${}", parts.join("$"));
+        if let Some(&idx) = self.结构体键索引.get(&(None, name.clone())) {
+            return idx;
+        }
+        let n = elem_types.len();
+        self.登记结构体(结构体信息 {
+            名字: name,
+            包: None,
+            字段名: (0..n).map(|i| i.to_string()).collect(),
+            字段类型: elem_types.to_vec(),
+            字段默认: vec![None; n],
+            字段描述: vec![None; n],
+            字段可选: vec![false; n],
+            字段弱: vec![false; n],
+        })
     }
 
     /// 通用入口：按模板种类把 (模板名, 类型实参) 单态化成具体 Qi 类型。
@@ -1127,6 +1151,12 @@ impl 符号表 {
             // 未来<T>：eager future 句柄，内部类型 T 记进 Qi类型::未来
             TypeNode::未来类型(inner) => {
                 Qi类型::未来(super::types::元素类型::从标量(self.解析类型(inner)))
+            }
+            // 轻量元组 `(T1, T2, ...)`：按元素类型列表驻留为匿名结构体（字段名 "0", "1", ...）
+            TypeNode::元组类型(elems) => {
+                let resolved: Vec<Qi类型> = elems.iter().map(|e| self.解析类型(e)).collect();
+                let idx = self.intern_tuple_struct(&resolved);
+                Qi类型::结构体(idx)
             }
             _ => Qi类型::从注解(t),
         }
@@ -1339,6 +1369,50 @@ pub fn 推断表达式类型(node: &AstNode, 表: &符号表) -> Qi类型 {
             }
             表.查函数返回(&call.callee).unwrap_or(Qi类型::未知)
         }
+        AstNode::间接调用表达式(ic) => {
+            let ct = 推断表达式类型(&ic.callee, 表);
+            ct.函数值索引()
+                .and_then(|idx| 表.函数值签名(idx))
+                .map(|sig| sig.返回)
+                .unwrap_or(Qi类型::未知)
+        }
+        AstNode::尝试传播表达式(tp) => {
+            let inner = 推断表达式类型(&tp.expression, 表);
+            if let Qi类型::装箱枚举(eidx) = inner {
+                if let Some(info) = 表.枚举信息(eidx) {
+                    let ok_name = if info.名字.starts_with("结果$") {
+                        Some("成")
+                    } else if info.名字.starts_with("选项$") {
+                        Some("有")
+                    } else {
+                        None
+                    };
+                    if let Some(vn) = ok_name {
+                        if let Some(v) = info.查变体(vn) {
+                            if let Some(&payload_ty) = v.载荷.first() {
+                                return payload_ty;
+                            }
+                        }
+                    }
+                }
+            }
+            Qi类型::未知
+        }
+        AstNode::空合并表达式(nc) => {
+            let lt = 推断表达式类型(&nc.left, 表);
+            if let Qi类型::装箱枚举(eidx) = lt {
+                if let Some(info) = 表.枚举信息(eidx) {
+                    if info.名字.starts_with("选项$") {
+                        if let Some(v) = info.查变体("有") {
+                            if let Some(&payload_ty) = v.载荷.first() {
+                                return payload_ty;
+                            }
+                        }
+                    }
+                }
+            }
+            推断表达式类型(&nc.right, 表)
+        }
         AstNode::赋值表达式(a) => 推断表达式类型(&a.value, 表),
         AstNode::结构体实例化表达式(lit) => 表
             .结构体索引(&lit.struct_name)
@@ -1477,6 +1551,7 @@ pub fn 推断表达式类型(node: &AstNode, 表: &符号表) -> Qi类型 {
             }
             arr.数组元素().map(|e| e.标量()).unwrap_or(Qi类型::整数)
         }
+        AstNode::数组切片表达式(sl) => 推断表达式类型(&sl.array, 表),
         // 通道创建 → 通道(元素类型)；通道接收 → 元素标量类型
         AstNode::通道创建表达式(c) => Qi类型::通道(注解元素类型(&c.element_type, 表)),
         AstNode::通道接收表达式(r) => 推断表达式类型(&r.channel, 表)

@@ -145,6 +145,8 @@ impl<'ctx> 后端<'ctx> {
         self.变量表.clear();
         self.作用域遮蔽栈.clear();
         self.弧隐藏引用计数槽.clear();
+        self.defer_stack.clear();
+        self.in_defer = false;
         self.符号.进入作用域();
         self.当前返回类型 = sig.返回;
         self.try深度 = 0; // E4
@@ -217,6 +219,7 @@ impl<'ctx> 后端<'ctx> {
         }
 
         if !self.当前块已终结() {
+            self.emit_defers(func)?;
             self.剖析出口()?; // 剖析：落底出口计时
             self.弧释放局部()?; // ARC：落底默认返回前释放字符串局部
             if sig.返回.未来内部().is_some() {
@@ -280,8 +283,11 @@ impl<'ctx> 后端<'ctx> {
                         .函数值签名(fidx)
                         .cloned()
                         .ok_or_else(|| format!("函数值字段签名缺失: {}", method))?;
-                    let (fv, _ft) = self.生成字段访问(object, method)?;
+                    let (fv, ft) = self.生成字段访问(object, method)?;
                     let r = self.发射fat调用(fv.into_pointer_value(), &fsig, arguments)?;
+                    if self.弧开() && fv.is_pointer_value() && self.字段基是临时(object) {
+                        self.弧release任意(fv, ft);
+                    }
                     return Ok(Some(r));
                 }
                 return Err(format!(

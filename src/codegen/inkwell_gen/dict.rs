@@ -458,7 +458,7 @@ impl<'ctx> 后端<'ctx> {
     }
 
     /// 任意 Qi 值打包为 64 位 i64 槽（整数直传、布尔 zext、浮点 bitcast、指针 ptrtoint）。
-    fn 值打包为i64(
+    pub(super) fn 值打包为i64(
         &mut self,
         v: BasicValueEnum<'ctx>,
         t: Qi类型,
@@ -488,7 +488,7 @@ impl<'ctx> 后端<'ctx> {
     }
 
     /// 64 位 i64 槽解包还原为目标 Qi 类型值。
-    fn i64解包为值(
+    pub(super) fn i64解包为值(
         &mut self,
         raw: IntValue<'ctx>,
         t: Qi类型,

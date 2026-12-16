@@ -376,6 +376,8 @@ impl<'ctx> 后端<'ctx> {
         self.变量表.clear();
         self.作用域遮蔽栈.clear();
         self.弧隐藏引用计数槽.clear();
+        self.defer_stack.clear();
+        self.in_defer = false;
         self.符号.进入作用域();
         self.当前返回类型 = sig.返回;
         self.try深度 = 0; // E4：异常 frame 栈按函数平衡，跨函数不串
@@ -428,6 +430,7 @@ impl<'ctx> 后端<'ctx> {
 
         // body 未显式 return 时补默认返回
         if !self.当前块已终结() {
+            self.emit_defers(func)?;
             self.剖析出口()?; // 剖析：落底出口计时
             self.弧释放局部()?; // ARC：落底出口释放字符串局部
             if sig.返回.未来内部().is_some() {

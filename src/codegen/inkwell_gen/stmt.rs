@@ -55,8 +55,13 @@ impl<'ctx> 后端<'ctx> {
                                         &**init,
                                         AstNode::数组字面量表达式(_)
                                             | AstNode::数组创建表达式(_)
+                                            | AstNode::数组切片表达式(_)
+                                            | AstNode::元组字面量表达式(_)
                                             | AstNode::字典创建表达式(_)
                                             | AstNode::闭包表达式(_)
+                                            | AstNode::间接调用表达式(_)
+                                            | AstNode::尝试传播表达式(_)
+                                            | AstNode::空合并表达式(_)
                                     )) =>
                         {
                             Some(
@@ -145,6 +150,66 @@ impl<'ctx> 后端<'ctx> {
                 Ok(())
             }
 
+            AstNode::元组解构声明(td) => {
+                let (tv, tt) = self
+                    .生成表达式(&td.initializer)?
+                    .ok_or_else(|| "元组解构右值无值".to_string())?;
+                let Qi类型::结构体(sidx) = tt else {
+                    return Err(format!(
+                        "元组解构 `变量 (...) = ...` 要求右值为元组或结构体，实际类型为 {}",
+                        self.符号.类型名(tt)
+                    ));
+                };
+                let (field_names, field_types) = self
+                    .符号
+                    .结构体信息(sidx)
+                    .map(|s| (s.字段名.clone(), s.字段类型.clone()))
+                    .ok_or_else(|| "元组结构体信息缺失".to_string())?;
+                if td.names.len() != field_types.len() {
+                    return Err(format!(
+                        "元组解构需要 {} 个变量，实际写了 {} 个",
+                        field_types.len(),
+                        td.names.len()
+                    ));
+                }
+                let st = self.取结构体llvm(sidx)?;
+                let base = tv.into_pointer_value();
+                for (fi, (name, &ft)) in td.names.iter().zip(field_types.iter()).enumerate() {
+                    if name == "_" {
+                        continue;
+                    }
+                    let fname = field_names.get(fi).map(|s| s.as_str()).unwrap_or("elem");
+                    let fptr = self.字段指针(base, st, fi as u32, fname)?;
+                    let llvmt = self
+                        .llvm基础类型(ft)
+                        .ok_or_else(|| format!("元组解构字段 {} 类型无效", name))?;
+                    let fv = self
+                        .builder
+                        .build_load(llvmt, fptr, name)
+                        .map_err(|e| e.to_string())?;
+                    let is_rc = self.弧开() && super::ownership::是RC类型(ft);
+                    let slot = if is_rc {
+                        self.弧字符串槽(func, name)?
+                    } else {
+                        self.入口块alloca(llvmt, name)?
+                    };
+                    if is_rc && fv.is_pointer_value() {
+                        // Field loaded from tuple is BORROWED: retain before releasing temp tuple.
+                        self.弧retain任意(fv, ft);
+                        self.弧释放槽旧值2(slot, ft)?;
+                    }
+                    self.builder
+                        .build_store(slot, fv)
+                        .map_err(|e| e.to_string())?;
+                    self.调试_局部变量(name, ft, slot, td.span, None);
+                    self.声明局部槽(name, slot, ft);
+                    self.符号.声明变量(name, ft);
+                }
+                // Release temporary tuple after retaining all extracted RC fields.
+                self.弧消费后释放2(tv, tt, &td.initializer);
+                Ok(())
+            }
+
             AstNode::表达式语句(es) => {
                 if let Some((v, t)) = self.生成表达式(&es.expression)? {
                     // ARC：被丢弃的 OWNED RC 值（FFI 返回串没人接 / 结构体
@@ -155,6 +220,9 @@ impl<'ctx> 后端<'ctx> {
             }
 
             AstNode::返回语句(ret) => {
+                if self.in_defer {
+                    return Err("`延迟` 块内不支持 `返回` 语句".to_string());
+                }
                 // 入口→main 返回 i32：无论 bare `返回` 还是带值，都 ret i32 0
                 if self.在入口中 {
                     if let Some(expr) = &ret.value {
@@ -163,6 +231,7 @@ impl<'ctx> 后端<'ctx> {
                             self.弧消费后释放2(v, t, expr);
                         }
                     }
+                    self.emit_defers(func)?;
                     self.剖析出口()?; // 剖析：main 显式返回出口计时
                     self.弧释放局部()?; // ARC：main 出口释放字符串局部
                     self.弧释放全局()?; // ARC：main 出口释放全局 RC
@@ -175,6 +244,7 @@ impl<'ctx> 后端<'ctx> {
                 }
                 // QI_CORO：协程体内 返回 → 存 promise + final suspend（真挂起点）。
                 if self.协程当前.is_some() {
+                    self.emit_defers(func)?;
                     self.生成协程返回(ret.value.as_deref())?;
                     return Ok(());
                 }
@@ -188,6 +258,7 @@ impl<'ctx> 后端<'ctx> {
                         // 声明返回 void：忽略返回值，emit ret void
                         if rt == Qi类型::空 {
                             self.弧消费后释放2(v, vt, expr); // 值被丢弃
+                            self.emit_defers(func)?;
                             self.剖析出口()?; // 剖析：void 返回出口计时
                             self.弧释放局部()?;
                             self.弹try帧()?;
@@ -210,6 +281,7 @@ impl<'ctx> 后端<'ctx> {
                             // ready_string 已把字节拷进 future；OWNED 源释放
                             // （仅字符串 —— 结构体/数组已转移进 future，不释放）
                             self.弧消费后释放(v, vt, expr);
+                            self.emit_defers(func)?;
                             self.剖析出口()?; // 剖析：ready-future 返回出口计时
                             self.弧释放局部()?;
                             self.弹try帧()?;
@@ -230,6 +302,7 @@ impl<'ctx> 后端<'ctx> {
                             if self.弧开() && 该retain && cv.is_pointer_value() {
                                 self.弧retain任意(cv, rt);
                             }
+                            self.emit_defers(func)?;
                             self.剖析出口()?; // 剖析：普通值返回出口计时
                                               // 出口释放全部字符串局部（返回值若来自某局部：上面已
                                               // retain +1，槽 release -1，净 +1 交调用方，正确）。
@@ -241,6 +314,7 @@ impl<'ctx> 后端<'ctx> {
                         }
                     }
                     None => {
+                        self.emit_defers(func)?;
                         self.剖析出口()?; // 剖析：bare 返回出口计时
                         self.弧释放局部()?;
                         self.弹try帧()?;
@@ -320,6 +394,9 @@ impl<'ctx> 后端<'ctx> {
             AstNode::对于语句(f) => self.生成对于(f, func),
 
             AstNode::跳出语句(_) => {
+                if self.in_defer {
+                    return Err("`延迟` 块内不支持 `跳出` 语句".to_string());
+                }
                 let (_, 出口) = self
                     .循环栈
                     .last()
@@ -334,6 +411,9 @@ impl<'ctx> 后端<'ctx> {
             }
 
             AstNode::继续语句(_) => {
+                if self.in_defer {
+                    return Err("`延迟` 块内不支持 `继续` 语句".to_string());
+                }
                 let (继续目标, _) = self
                     .循环栈
                     .last()
@@ -360,8 +440,104 @@ impl<'ctx> 后端<'ctx> {
 
             AstNode::抛出语句(t) => self.生成抛出(t),
 
+            AstNode::延迟语句(d) => {
+                if self.in_defer {
+                    return Err("`延迟` 块内不支持嵌套 `延迟` 语句".to_string());
+                }
+                let flag = self.entry_bool_flag(func, "defer.active")?;
+                self.builder
+                    .build_store(flag, self.ctx.bool_type().const_int(1, false))
+                    .map_err(|e| e.to_string())?;
+                let snapshot = self.变量表.clone();
+                self.defer_stack.push((flag, d.body.clone(), snapshot));
+                Ok(())
+            }
+
             _ => Ok(()),
         }
+    }
+
+    /// Allocate an `i1` flag in the function's entry block and zero-initialize it to `false`.
+    pub(super) fn entry_bool_flag(
+        &mut self,
+        func: FunctionValue<'ctx>,
+        name: &str,
+    ) -> Result<inkwell::values::PointerValue<'ctx>, String> {
+        let boolt = self.ctx.bool_type();
+        let saved = self.builder.get_insert_block();
+        let entry = func
+            .get_first_basic_block()
+            .ok_or_else(|| "函数缺 entry 块".to_string())?;
+        match entry.get_terminator() {
+            Some(term) => self.builder.position_before(&term),
+            None => self.builder.position_at_end(entry),
+        }
+        let ptr = self
+            .builder
+            .build_alloca(boolt, name)
+            .map_err(|e| e.to_string())?;
+        self.builder
+            .build_store(ptr, boolt.const_zero())
+            .map_err(|e| e.to_string())?;
+        if let Some(bb) = saved {
+            self.builder.position_at_end(bb);
+        }
+        Ok(ptr)
+    }
+
+    /// Emit all registered `延迟` cleanups for the current function in LIFO order.
+    /// Each entry is guarded by its entry-block `i1` active flag so unreached defers do not run
+    /// and each reached defer executes at most once.
+    pub(super) fn emit_defers(&mut self, func: FunctionValue<'ctx>) -> Result<(), String> {
+        if self.defer_stack.is_empty() || self.in_defer {
+            return Ok(());
+        }
+        let entries = self.defer_stack.clone();
+        let boolt = self.ctx.bool_type();
+        let prev_in_defer = self.in_defer;
+        self.in_defer = true;
+
+        for (i, (flag, body, snapshot)) in entries.into_iter().rev().enumerate() {
+            let active = self
+                .builder
+                .build_load(boolt, flag, &format!("defer.on.{}", i))
+                .map_err(|e| e.to_string())?
+                .into_int_value();
+            let run_bb = self
+                .ctx
+                .append_basic_block(func, &format!("defer.run.{}", i));
+            let skip_bb = self
+                .ctx
+                .append_basic_block(func, &format!("defer.skip.{}", i));
+            self.builder
+                .build_conditional_branch(active, run_bb, skip_bb)
+                .map_err(|e| e.to_string())?;
+
+            self.builder.position_at_end(run_bb);
+            // Reset flag immediately so a throw inside defer never re-runs it.
+            self.builder
+                .build_store(flag, boolt.const_zero())
+                .map_err(|e| e.to_string())?;
+
+            // Restore variable snapshot from defer registration site (all allocas live in entry block).
+            let saved_vars = std::mem::replace(&mut self.变量表, snapshot);
+            self.符号.进入作用域();
+            for (name, (_, ty)) in &self.变量表 {
+                self.符号.声明变量(name, *ty);
+            }
+            let r = self.生成块(&body, func);
+            self.符号.退出作用域();
+            self.变量表 = saved_vars;
+            if let Err(e) = r {
+                self.in_defer = prev_in_defer;
+                return Err(e);
+            }
+            self.跳转若未终结(skip_bb)?;
+            self.builder.position_at_end(skip_bb);
+        }
+
+        self.in_defer = prev_in_defer;
+        Ok(())
     }
 
     /// 生成一个语句块（带作用域），保留 self 的作用域栈平衡。
@@ -440,7 +616,12 @@ impl<'ctx> 后端<'ctx> {
             }
         }
 
-        // range 若不是可识别的区间，先尝试「对于 x 在 数组」遍历；
+        // 解构遍历：`对于 (k, v) 在 字典` / `对于 (i, x) 在 数组`
+        if f.value_variable.is_some() {
+            return self.生成对于数组(f, func);
+        }
+
+        // range 若不是可识别的区间，先尝试「对于 x 在 数组/字典」遍历；
         // 都不是则退化为不执行（保守，不误生成）。
         let (起, 止, 含端点) = match self.拆区间(&f.range)? {
             Some(x) => x,
@@ -659,6 +840,9 @@ impl<'ctx> 后端<'ctx> {
                 f.variable
             ));
         };
+        if let Some((k_elem, v_elem)) = at.字典键值() {
+            return self.emit_for_dict(f, func, av, at, k_elem, v_elem);
+        }
         let Some(元素) = at.数组元素() else {
             let 提示 = if at == Qi类型::整数 {
                 "\n  整数多半是**列表句柄**（分割 / 数据库查询 / 列表库 返回的都是）。\
@@ -667,7 +851,7 @@ impl<'ctx> 后端<'ctx> {
                 ""
             };
             return Err(format!(
-                "`对于 {} 在 …` 只能遍历整数区间或数组，这里是 {:?}{}",
+                "`对于 {} 在 …` 只能遍历整数区间、数组或字典，这里是 {:?}{}",
                 f.variable, at, 提示
             ));
         };
@@ -675,12 +859,6 @@ impl<'ctx> 后端<'ctx> {
         let i64t = self.ctx.i64_type();
 
         // ARC：遍历期间**钉住**数组本体（隐藏槽里持一份引用，循环结束放掉）。
-        // 循环体里对同一个数组 添加/弹出（直接写，或经由某个方法改了 自己.列表）
-        // 时，运行时看到引用计数 > 1 就写时复制，不会原地 realloc 把这里手上的
-        // base 搬成野指针；遍历的是进循环那一刻的快照。
-        // range 是 OWNED 临时（`对于 x 在 造数组()`、字面量）时不 retain，直接
-        // 把那份引用交给隐藏槽 —— 以前这种临时数组遍历完没人放，每次漏一个。
-        // 中途 `返回` / `抛出` 时隐藏槽由函数出口统一释放（跟其它局部一样）。
         let 钉槽 = if self.弧开() {
             let 槽 = self.弧字符串槽(func, "each.pin")?;
             if !self.表达式拥有RC(&f.range, at) {
@@ -703,24 +881,40 @@ impl<'ctx> 后端<'ctx> {
             .map_err(|e| e.to_string())?
             .into_int_value();
 
-        // 循环变量（元素副本）+ 隐藏下标 —— entry 块 alloca，嵌套循环不吃栈。
-        // ARC：RC 元素槽走 entry null 初始化（空数组不进循环体时出口统一释放
-        // 读到 null 才安全；每迭代覆写也需释放上一轮旧值）。
+        // 循环变量：单变量 `对于 x 在 数组` 绑元素；双变量 `对于 (i, x) 在 数组` 绑 (下标, 元素)。
+        let elem_var_name: &str = match &f.value_variable {
+            Some(vname) => vname.as_str(),
+            None => f.variable.as_str(),
+        };
+        let idx_var_name: Option<&str> = match &f.value_variable {
+            Some(_) if f.variable != "_" => Some(f.variable.as_str()),
+            _ => None,
+        };
         let 元素qi = 元素.标量();
         let 元素llvm = self.元素llvm类型(元素);
-        let evar = if self.弧开() && super::ownership::是RC类型(元素qi) {
-            self.弧字符串槽(func, &f.variable)?
+        let evar = if elem_var_name != "_" {
+            Some(if self.弧开() && super::ownership::是RC类型(元素qi) {
+                self.弧字符串槽(func, elem_var_name)?
+            } else {
+                self.入口块alloca(元素llvm, elem_var_name)?
+            })
         } else {
-            self.入口块alloca(元素llvm, &f.variable)?
+            None
         };
-        let ivar = self.入口块alloca(i64t.into(), "each.idx")?;
+        let ivar = self.入口块alloca(i64t.into(), idx_var_name.unwrap_or("each.idx"))?;
         self.builder
             .build_store(ivar, i64t.const_zero())
             .map_err(|e| e.to_string())?;
-        // 元素循环变量自成一层作用域，循环结束后恢复被遮蔽的外层同名变量
+        // 循环变量自成一层作用域，循环结束后恢复被遮蔽的外层同名变量
         self.作用域遮蔽栈.push(Vec::new());
-        self.声明局部槽(&f.variable, evar, 元素qi);
-        self.符号.声明变量(&f.variable, 元素qi);
+        if let Some(iname) = idx_var_name {
+            self.声明局部槽(iname, ivar, Qi类型::整数);
+            self.符号.声明变量(iname, Qi类型::整数);
+        }
+        if let Some(eptr) = evar {
+            self.声明局部槽(elem_var_name, eptr, 元素qi);
+            self.符号.声明变量(elem_var_name, 元素qi);
+        }
 
         let cond_bb = self.ctx.append_basic_block(func, "each.cond");
         let body_bb = self.ctx.append_basic_block(func, "each.body");
@@ -745,25 +939,27 @@ impl<'ctx> 后端<'ctx> {
             .map_err(|e| e.to_string())?;
 
         self.builder.position_at_end(body_bb);
-        // 元素槽 = i + 1（跳过长度头）→ 载入循环变量
-        let 偏移 = self
-            .builder
-            .build_int_add(cur, i64t.const_int(1, false), "each.idx1")
-            .map_err(|e| e.to_string())?;
-        let slot = self.槽指针动态(base, 元素llvm, 偏移)?;
-        let ev = self
-            .builder
-            .build_load(元素llvm, slot, "each.elem")
-            .map_err(|e| e.to_string())?;
-        // ARC：RC 元素拷入局部槽是借用 → 先 retain 新值，再释放上一轮旧值
-        // （首轮为 null），最后 store；与出口「释放 RC 局部」平衡。
-        if self.弧开() && super::ownership::是RC类型(元素qi) {
-            self.弧retain任意(ev, 元素qi);
-            self.弧释放槽旧值2(evar, 元素qi)?;
+        if let Some(eptr) = evar {
+            // 元素槽 = i + 1（跳过长度头）→ 载入循环变量
+            let 偏移 = self
+                .builder
+                .build_int_add(cur, i64t.const_int(1, false), "each.idx1")
+                .map_err(|e| e.to_string())?;
+            let slot = self.槽指针动态(base, 元素llvm, 偏移)?;
+            let ev = self
+                .builder
+                .build_load(元素llvm, slot, "each.elem")
+                .map_err(|e| e.to_string())?;
+            // ARC：RC 元素拷入局部槽是借用 → 先 retain 新值，再释放上一轮旧值
+            // （首轮为 null），最后 store；与出口「释放 RC 局部」平衡。
+            if self.弧开() && super::ownership::是RC类型(元素qi) {
+                self.弧retain任意(ev, 元素qi);
+                self.弧释放槽旧值2(eptr, 元素qi)?;
+            }
+            self.builder
+                .build_store(eptr, ev)
+                .map_err(|e| e.to_string())?;
         }
-        self.builder
-            .build_store(evar, ev)
-            .map_err(|e| e.to_string())?;
 
         // 继续 → step（先步进再重测）；跳出 → 循环后
         self.循环栈.push((step_bb, end_bb));
@@ -806,6 +1002,250 @@ impl<'ctx> 后端<'ctx> {
                 .map_err(|e| e.to_string())?;
         }
         self.弹作用域帧(); // 元素变量出作用域，恢复被遮蔽的外层同名变量
+        Ok(())
+    }
+
+    /// Emit `对于 (k, v) 在 字典` and `对于 k 在 字典` by snapshotting keys with `qi_dict_keys`
+    /// and looking up each value, keeping ARC zero-leak on both normal and early exits.
+    fn emit_for_dict(
+        &mut self,
+        f: &crate::parser::ast::ForStatement,
+        func: FunctionValue<'ctx>,
+        dv: inkwell::values::BasicValueEnum<'ctx>,
+        dt: Qi类型,
+        k_elem: super::types::元素类型,
+        v_elem: super::types::元素类型,
+    ) -> Result<(), String> {
+        let dict_ptr = dv.into_pointer_value();
+        let i64t = self.ctx.i64_type();
+        let ptrt = self.ctx.ptr_type(inkwell::AddressSpace::default());
+        let k_ty = k_elem.标量();
+        let v_ty = v_elem.标量();
+        let keys_arr_ty = Qi类型::数组(k_elem);
+
+        // Pin dictionary for the duration of the loop (handles OWNED temp dicts cleanly).
+        let dict_pin = if self.弧开() {
+            let slot = self.弧字符串槽(func, "dict.pin")?;
+            if !self.表达式拥有RC(&f.range, dt) {
+                self.弧retain任意(dict_ptr.into(), dt);
+            }
+            self.builder
+                .build_store(slot, dict_ptr)
+                .map_err(|e| e.to_string())?;
+            self.弧隐藏引用计数槽
+                .push(("dict.pin".to_string(), slot, dt));
+            Some(slot)
+        } else {
+            None
+        };
+
+        // Snapshot keys via qi_dict_keys (returns OWNED array of keys).
+        let f_keys = self
+            .module
+            .get_function("qi_dict_keys")
+            .ok_or_else(|| "运行时函数未声明: qi_dict_keys".to_string())?;
+        let keys_base = self
+            .builder
+            .build_call(f_keys, &[dict_ptr.into()], "diter.keys")
+            .map_err(|e| e.to_string())?
+            .try_as_basic_value()
+            .basic()
+            .ok_or_else(|| "qi_dict_keys 未返回".to_string())?
+            .into_pointer_value();
+
+        let keys_pin = if self.弧开() {
+            let slot = self.弧字符串槽(func, "diter.kpin")?;
+            self.builder
+                .build_store(slot, keys_base)
+                .map_err(|e| e.to_string())?;
+            self.弧隐藏引用计数槽
+                .push(("diter.kpin".to_string(), slot, keys_arr_ty));
+            Some(slot)
+        } else {
+            None
+        };
+
+        let head = self.槽指针(keys_base, i64t.into(), 0)?;
+        let len = self
+            .builder
+            .build_load(i64t, head, "diter.len")
+            .map_err(|e| e.to_string())?
+            .into_int_value();
+
+        let k_llvm = self.元素llvm类型(k_elem);
+        let kvar = if f.variable != "_" {
+            Some(if self.弧开() && super::ownership::是RC类型(k_ty) {
+                self.弧字符串槽(func, &f.variable)?
+            } else {
+                self.入口块alloca(k_llvm, &f.variable)?
+            })
+        } else {
+            None
+        };
+        let v_llvm = self
+            .llvm基础类型(v_ty)
+            .ok_or_else(|| "字典遍历值类型无效".to_string())?;
+        let v_name = f.value_variable.as_deref().filter(|&n| n != "_");
+        let vvar = if let Some(vn) = v_name {
+            Some(if self.弧开() && super::ownership::是RC类型(v_ty) {
+                self.弧字符串槽(func, vn)?
+            } else {
+                self.入口块alloca(v_llvm, vn)?
+            })
+        } else {
+            None
+        };
+
+        let ivar = self.入口块alloca(i64t.into(), "diter.idx")?;
+        self.builder
+            .build_store(ivar, i64t.const_zero())
+            .map_err(|e| e.to_string())?;
+
+        self.作用域遮蔽栈.push(Vec::new());
+        if let Some(kptr) = kvar {
+            self.声明局部槽(&f.variable, kptr, k_ty);
+            self.符号.声明变量(&f.variable, k_ty);
+        }
+        if let (Some(vn), Some(vptr)) = (v_name, vvar) {
+            self.声明局部槽(vn, vptr, v_ty);
+            self.符号.声明变量(vn, v_ty);
+        }
+
+        let cond_bb = self.ctx.append_basic_block(func, "diter.cond");
+        let body_bb = self.ctx.append_basic_block(func, "diter.body");
+        let step_bb = self.ctx.append_basic_block(func, "diter.step");
+        let end_bb = self.ctx.append_basic_block(func, "diter.end");
+
+        self.builder
+            .build_unconditional_branch(cond_bb)
+            .map_err(|e| e.to_string())?;
+        self.builder.position_at_end(cond_bb);
+        let cur = self
+            .builder
+            .build_load(i64t, ivar, "diter.i")
+            .map_err(|e| e.to_string())?
+            .into_int_value();
+        let cond = self
+            .builder
+            .build_int_compare(IntPredicate::SLT, cur, len, "diter.cmp")
+            .map_err(|e| e.to_string())?;
+        self.builder
+            .build_conditional_branch(cond, body_bb, end_bb)
+            .map_err(|e| e.to_string())?;
+
+        self.builder.position_at_end(body_bb);
+        let off = self
+            .builder
+            .build_int_add(cur, i64t.const_int(1, false), "diter.off")
+            .map_err(|e| e.to_string())?;
+        let kslot = self.槽指针动态(keys_base, k_llvm, off)?;
+        let kval = self
+            .builder
+            .build_load(k_llvm, kslot, "diter.k")
+            .map_err(|e| e.to_string())?;
+
+        if let Some(kptr) = kvar {
+            if self.弧开() && super::ownership::是RC类型(k_ty) && kval.is_pointer_value() {
+                self.弧retain任意(kval, k_ty);
+                self.弧释放槽旧值2(kptr, k_ty)?;
+            }
+            self.builder
+                .build_store(kptr, kval)
+                .map_err(|e| e.to_string())?;
+        }
+
+        if let Some(vptr) = vvar {
+            let k_i64 = self.值打包为i64(kval, k_ty)?;
+            let use_rc_key = self.弧开() && k_ty == Qi类型::字符串;
+            let vval = if v_ty == Qi类型::字符串 {
+                let fname = if use_rc_key {
+                    "qi_dict_get_str_rc_str"
+                } else {
+                    "qi_dict_get_str"
+                };
+                let fget = self
+                    .module
+                    .get_function(fname)
+                    .ok_or_else(|| format!("运行时函数未声明: {}", fname))?;
+                self.builder
+                    .build_call(fget, &[dict_ptr.into(), k_i64.into()], "diter.vs")
+                    .map_err(|e| e.to_string())?
+                    .try_as_basic_value()
+                    .basic()
+                    .ok_or_else(|| format!("{} 未返回", fname))?
+            } else {
+                let fname = if use_rc_key {
+                    "qi_dict_get_rc_str"
+                } else {
+                    "qi_dict_get"
+                };
+                let fget = self
+                    .module
+                    .get_function(fname)
+                    .ok_or_else(|| format!("运行时函数未声明: {}", fname))?;
+                let raw = self
+                    .builder
+                    .build_call(
+                        fget,
+                        &[dict_ptr.into(), k_i64.into(), i64t.const_zero().into()],
+                        "diter.vr",
+                    )
+                    .map_err(|e| e.to_string())?
+                    .try_as_basic_value()
+                    .basic()
+                    .ok_or_else(|| format!("{} 未返回", fname))?
+                    .into_int_value();
+                self.i64解包为值(raw, v_ty)?
+            };
+            if self.弧开() && super::ownership::是RC类型(v_ty) && vval.is_pointer_value() {
+                self.弧retain任意(vval, v_ty);
+                self.弧释放槽旧值2(vptr, v_ty)?;
+            }
+            self.builder
+                .build_store(vptr, vval)
+                .map_err(|e| e.to_string())?;
+        }
+
+        self.循环栈.push((step_bb, end_bb));
+        let r = self.生成块(&f.body, func);
+        self.循环栈.pop();
+        if r.is_err() {
+            self.弹作用域帧();
+            return r;
+        }
+        self.跳转若未终结(step_bb)?;
+
+        self.builder.position_at_end(step_bb);
+        let cur2 = self
+            .builder
+            .build_load(i64t, ivar, "diter.i2")
+            .map_err(|e| e.to_string())?
+            .into_int_value();
+        let next = self
+            .builder
+            .build_int_add(cur2, i64t.const_int(1, false), "diter.inc")
+            .map_err(|e| e.to_string())?;
+        self.builder
+            .build_store(ivar, next)
+            .map_err(|e| e.to_string())?;
+        self.builder
+            .build_unconditional_branch(cond_bb)
+            .map_err(|e| e.to_string())?;
+
+        self.builder.position_at_end(end_bb);
+        if let Some(slot) = keys_pin {
+            self.弧释放槽旧值2(slot, keys_arr_ty)?;
+            self.builder
+                .build_store(slot, ptrt.const_null())
+                .map_err(|e| e.to_string())?;
+        }
+        if let Some(slot) = dict_pin {
+            self.弧释放槽旧值2(slot, dt)?;
+            self.builder
+                .build_store(slot, ptrt.const_null())
+                .map_err(|e| e.to_string())?;
+        }
+        self.弹作用域帧();
         Ok(())
     }
 

@@ -274,6 +274,7 @@ impl ModuleRegistry {
             Some(crate::parser::ast::TypeNode::选项类型(_)) => "ptr".to_string(),
             Some(crate::parser::ast::TypeNode::泛型类型(_)) => "ptr".to_string(),
             Some(crate::parser::ast::TypeNode::联合体类型(_)) => "ptr".to_string(),
+            Some(crate::parser::ast::TypeNode::元组类型(_)) => "ptr".to_string(),
             Some(crate::parser::ast::TypeNode::枚举类型(_)) => "i64".to_string(),
             None => "i64".to_string(),
         }

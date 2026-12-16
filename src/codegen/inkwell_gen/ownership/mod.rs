@@ -623,6 +623,8 @@ impl<'ctx> 后端<'ctx> {
                 true
             }
             AstNode::函数调用表达式(call) => self.调用拥有字符串(&call.callee),
+            AstNode::间接调用表达式(_) => true,
+            AstNode::尝试传播表达式(_) | AstNode::空合并表达式(_) => true,
 
             AstNode::方法调用表达式(mc) => {
                 // 0) 未来:: 静态方法 → 返回 future 指针，非字符串
@@ -711,6 +713,7 @@ impl<'ctx> 后端<'ctx> {
             AstNode::通道接收表达式(_) => true,
             // 匹配表达式：各分支 RC 返回值统一在分支内 retain/转移，PHI 结果恒 OWNED(+1)
             AstNode::匹配表达式(_) => true,
+            AstNode::元组字面量表达式(_) | AstNode::数组切片表达式(_) => true,
             // 其余（字面量 / 标识符 / 字段 / 数组元素 / 赋值值 …）→ BORROWED
             _ => false,
         }
@@ -884,6 +887,7 @@ impl<'ctx> 后端<'ctx> {
             AstNode::通道接收表达式(_) => true,
             // 匹配表达式：各分支 RC 返回值统一为 OWNED(+1)
             AstNode::匹配表达式(_) => true,
+            AstNode::元组字面量表达式(_) | AstNode::数组切片表达式(_) => true,
             // 顶层函数名当值：镜像 生成表达式 的标识符分发 —— 变量/全局优先
             // （load → BORROWED），都不是且确是已登记函数 → 每次新建 fat obj（OWNED）
             AstNode::标识符表达式(id) => {
@@ -893,6 +897,8 @@ impl<'ctx> 后端<'ctx> {
             }
 
             AstNode::函数调用表达式(call) => self.调用拥有对象(&call.callee),
+            AstNode::间接调用表达式(_) => true,
+            AstNode::尝试传播表达式(_) | AstNode::空合并表达式(_) => true,
 
             // 装箱枚举字段式构造 `形状.点`（无载荷变体仍是装箱指针）→ OWNED；
             // 临时基的字段访问（`新盒(i).内层`）同理 —— 字段已 retain、基已放
@@ -1148,8 +1154,9 @@ impl<'ctx> 后端<'ctx> {
         self.builder.position_at_end(free_bb);
         let st = self.结构体llvm[idx as usize];
         let 字段类型 = self.符号.结构体[idx as usize].字段类型.clone();
+        let 字段弱 = self.符号.结构体[idx as usize].字段弱.clone();
         for (fi, ft) in 字段类型.iter().enumerate() {
-            if !是RC类型(*ft) {
+            if !是RC类型(*ft) || 字段弱.get(fi).copied().unwrap_or(false) {
                 continue;
             }
             let fptr = self

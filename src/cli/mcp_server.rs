@@ -595,9 +595,13 @@ fn tool_keywords() -> Result<Value, String> {
         "reserved_words": RESERVED_WORDS,
         "contextual_words": CONTEXTUAL_WORDS,
         "syntax_highlights": {
-            "punctuation": "Default canonical style uses ASCII punctuation (`{ } ( ) ; , : =`). Full-width Chinese punctuation (`【】（）；，。：＝＋－＊／！＜＞＆｜＠`) is supported as an optional IME convenience.",
-            "struct_literal": "Always use `新建 类型名 { 字段: 值 }`.",
-            "collections": "`数组<T>()` / `[a, b]` (supports `数组<函数(A): B>`), `新建 字典<K, V>()` (supports `字典<字符串, 函数(A): B>`).",
+            "punctuation": "Default canonical style uses ASCII punctuation (`{ } ( ) ; , : =`). Full-width Chinese punctuation (`【】（）；，。：＝＋－＊／！＜＞＆｜＠？`) is supported as an optional IME convenience.",
+            "struct_literal": "Always use `新建 类型名 { 字段: 值 }`. Weak reference fields use `弱 字段: 类型` to break ARC cycles.",
+            "collections": "`数组<T>()` / `[a, b]` (with slicing `a[1..4]`, `a[..2]`, `a[3..]`, `a[1 到 3]`), `新建 字典<K, V>()`, and typed function containers (`数组<函数(A): B>`, `字典<K, 函数(A): B>`) with direct calls `列表[0](x)` / `路由[\"k\"](x)` / `工厂()(x)`.",
+            "defer": "`延迟 语句;` / `延迟 { ... }` runs LIFO on every function exit (normal return, `?` early return, `抛出` unwind). `延迟` is a contextual keyword.",
+            "error_ops": "`expr?` propagates `结果<T, E>` (`成`/`败`) and `选项<T>` (`有`/`无`); `opt ?? fallback` lazily evaluates `fallback` when `opt` is `无`.",
+            "tuples_and_loops": "Lightweight tuples `(A, B)`, multi-return functions, `变量 (x, y) = f();`, `.0`/`.1` field access; destructuring `对于 (k, v) 在 字典` and `对于 (i, x) 在 数组`.",
+            "match_patterns": "Value or statement `匹配`, supporting integer ranges (`1..5`, `5 到 10`, `-10..-1`), OR-patterns (`1 | 2`, `1..3 | 10 到 12`, enum `红 | 黄`), guards, and exhaustive enum destructuring.",
             "json_sugar": "`JSON编码(值) -> 字符串` and `JSON解码::<T>(文本) -> T` (structs, nested structs, arrays, enums, `选项<T>`, scalars).",
             "tool_annotations": "`@工具(\"描述\")`, `@描述(\"说明\")`, `@可选`, `@只读`, `@需审批`, `@禁止` (also full-width `＠工具（\"...\"）`); inspect at compile time with `工具模式(fn)`, `工具描述(fn)`, `工具风险(fn)`.",
             "cancellation": "`导入 标准库.取消 作为 取消;` — `创建`, `带超时`, `子令牌`, `带超时子令牌`, `触发`, `已取消`, `原因`, `剩余毫秒`, `释放`.",
@@ -660,7 +664,7 @@ fn tool_examples(args: &Value) -> Result<Value, String> {
         ),
         (
             "collections",
-            "Generic arrays, dictionaries, and typed function/closure containers",
+            "Generic arrays with slicing, dictionaries with destructuring loops, and direct calls on function containers",
             r#"包 主程序;
 
 函数 翻倍(x: 整数) : 整数 { 返回 x * 2; }
@@ -668,13 +672,57 @@ fn tool_examples(args: &Value) -> Result<Value, String> {
 函数 入口() {
     变量 偏移 = 10;
     变量 处理器组: 数组<函数(整数): 整数> = [翻倍, 闭包(x: 整数): 整数 { 返回 x + 偏移; }];
-    对于 f 在 处理器组 {
-        打印行(f(5));
-    }
+    打印行(处理器组[0](5));
+    打印行(处理器组[1](5));
+
     变量 路由 = 新建 字典<字符串, 函数(整数): 整数>();
     路由["双"] = 翻倍;
-    变量 fn0 = 路由["双"];
-    打印行(fn0(7));
+    打印行(路由["双"](7));
+
+    变量 数 = [10, 20, 30, 40, 50];
+    变量 切片 = 数[1..4];
+    对于 (i, v) 在 切片 {
+        打印行("${i}:${v}");
+    }
+    对于 (k, _) 在 路由 {
+        打印行("路由=${k}");
+    }
+}
+"#,
+        ),
+        (
+            "ergonomics",
+            "Defer cleanup (延迟), ? propagation, ?? coalescing, lightweight tuples, weak fields, and match range/OR patterns",
+            r#"包 主程序;
+
+类型 部门 { 名称: 字符串, 成员: 数组<员工> }
+类型 员工 { 姓名: 字符串, 弱 所属部门: 部门 }
+
+函数 除余(a: 整数, b: 整数) : 结果<(整数, 整数), 字符串> {
+    如果 b == 0 { 返回 败("除数为零"); }
+    返回 成((a / b, a % b));
+}
+
+函数 演示(a: 整数, b: 整数) : 结果<整数, 字符串> {
+    延迟 打印行("演示结束");
+    变量 (商, 余) = 除余(a, b)?;
+    变量 档位 = 匹配 商 {
+        0 => "零",
+        1..5 => "小",
+        5 到 10 | 20 到 30 => "中",
+        _ => "大",
+    };
+    打印行("商=${商} 余=${余} 档=${档位}");
+    变量 备注: 选项<字符串> = 无;
+    打印行(备注 ?? "默认备注");
+    返回 成(商 + 余);
+}
+
+函数 入口() {
+    匹配 演示(17, 5) {
+        成(v) => 打印行("总=${v}"),
+        败(e) => 打印行("错=${e}"),
+    }
 }
 "#,
         ),
@@ -724,18 +772,18 @@ fn tool_examples(args: &Value) -> Result<Value, String> {
         ),
         (
             "cancel",
-            "Hierarchical cancellation tokens with timeout (works on native and WASM)",
+            "Hierarchical cancellation tokens with defer cleanup (works on native and WASM)",
             r#"包 主程序;
 
 导入 标准库.取消 作为 取消;
 
 函数 入口() {
     变量 父 = 取消.创建();
+    延迟 取消.释放(父);
     变量 子 = 取消.子令牌(父);
+    延迟 取消.释放(子);
     取消.触发(父, "user_abort");
     打印行("已取消=${取消.已取消(子)} 原因=${取消.原因(子)}");
-    取消.释放(子);
-    取消.释放(父);
 }
 "#,
         ),

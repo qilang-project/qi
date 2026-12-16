@@ -34,6 +34,32 @@ impl 单元检查器 {
                 self.解析类型(&c.target_type)
             }
             AstNode::函数调用表达式(call) => self.检查函数调用(call),
+            AstNode::间接调用表达式(ic) => {
+                let ct = self.推断表达式(&ic.callee);
+                for a in &ic.arguments {
+                    self.推断表达式(a);
+                }
+                match ct {
+                    Some(TypeNode::函数类型(ft)) => self.解析类型(&ft.return_type),
+                    _ => None,
+                }
+            }
+            AstNode::尝试传播表达式(tp) => {
+                let inner = self.推断表达式(&tp.expression);
+                match inner {
+                    Some(TypeNode::结果类型(rt)) => self.解析类型(&rt.ok_type),
+                    Some(TypeNode::选项类型(ot)) => self.解析类型(&ot.inner_type),
+                    _ => None,
+                }
+            }
+            AstNode::空合并表达式(nc) => {
+                let lt = self.推断表达式(&nc.left);
+                let rt = self.推断表达式(&nc.right);
+                match lt {
+                    Some(TypeNode::选项类型(ot)) => self.解析类型(&ot.inner_type),
+                    _ => rt,
+                }
+            }
             AstNode::方法调用表达式(mc) => self.检查方法调用(mc),
             AstNode::字段访问表达式(fa) => self.检查字段访问(fa),
             AstNode::数组访问表达式(aa) => {
@@ -46,6 +72,26 @@ impl 单元检查器 {
                     // 字符串下标/未知容器 → 未知（不报：字典句柄、切片等都合法）
                     _ => None,
                 }
+            }
+            AstNode::数组切片表达式(sl) => {
+                let t = self.推断表达式(&sl.array);
+                if let Some(s) = &sl.start {
+                    self.推断表达式(s);
+                }
+                if let Some(e) = &sl.end {
+                    self.推断表达式(e);
+                }
+                t
+            }
+            AstNode::元组字面量表达式(tup) => {
+                let mut elems = Vec::with_capacity(tup.elements.len());
+                for e in &tup.elements {
+                    match self.推断表达式(e) {
+                        Some(t) => elems.push(t),
+                        None => return None,
+                    }
+                }
+                Some(TypeNode::元组类型(elems))
             }
             AstNode::字典创建表达式(dc) => {
                 for (k, v) in &dc.entries {
@@ -814,6 +860,13 @@ impl 单元检查器 {
         match 对象型 {
             Some(TypeNode::字典类型(_)) if fa.field == "长度" => {
                 Some(TypeNode::基础类型(BasicType::整数))
+            }
+            Some(TypeNode::元组类型(elems)) => {
+                if let Ok(idx) = fa.field.parse::<usize>() {
+                    elems.get(idx).and_then(|t| self.解析类型(t))
+                } else {
+                    None
+                }
             }
             Some(TypeNode::自定义类型(名)) => {
                 if let Some(info) = self.结构体表.get(&名) {

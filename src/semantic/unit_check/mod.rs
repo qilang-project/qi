@@ -883,6 +883,7 @@ impl 单元检查器 {
                 f.parameters.iter().any(|p| self.含类型参数(p))
                     || self.含类型参数(&f.return_type)
             }
+            TypeNode::元组类型(elems) => elems.iter().any(|e| self.含类型参数(e)),
             _ => false,
         }
     }
@@ -894,6 +895,21 @@ impl 单元检查器 {
     fn 走语句(&mut self, node: &AstNode) {
         match node {
             AstNode::变量声明(d) => self.检查变量声明(d),
+            AstNode::元组解构声明(td) => {
+                let init_t = self.推断表达式(&td.initializer);
+                let elem_types: Vec<Option<TypeNode>> = match init_t {
+                    Some(TypeNode::元组类型(elems)) => {
+                        elems.iter().map(|t| self.解析类型(t)).collect()
+                    }
+                    _ => vec![None; td.names.len()],
+                };
+                for (i, name) in td.names.iter().enumerate() {
+                    if name != "_" {
+                        let ty = elem_types.get(i).cloned().flatten();
+                        self.绑定(name, ty);
+                    }
+                }
+            }
             AstNode::函数声明(f) => {
                 // 局部（嵌套）函数：名字绑进当前作用域（体内可调）。
                 // 顶层函数已进全局函数表 —— 不能再绑成局部变量，否则调用点
@@ -988,6 +1004,13 @@ impl 单元检查器 {
             AstNode::表达式语句(s) => {
                 self.推断表达式(&s.expression);
             }
+            AstNode::延迟语句(d) => {
+                self.进作用域();
+                for st in &d.body {
+                    self.走语句(st);
+                }
+                self.出作用域();
+            }
             AstNode::尝试语句(s) => {
                 self.进作用域();
                 for st in &s.try_body {
@@ -1066,6 +1089,34 @@ impl 单元检查器 {
     }
 
     fn 检查对于(&mut self, s: &ForStatement) {
+        if let Some(val_var) = &s.value_variable {
+            let (k_ty, v_ty) = match self.推断表达式(&s.range) {
+                Some(TypeNode::字典类型(d)) => {
+                    (self.解析类型(&d.key_type), self.解析类型(&d.value_type))
+                }
+                Some(TypeNode::数组类型(a)) => (
+                    Some(TypeNode::基础类型(BasicType::整数)),
+                    self.解析类型(&a.element_type),
+                ),
+                Some(TypeNode::列表类型(l)) => (
+                    Some(TypeNode::基础类型(BasicType::整数)),
+                    self.解析类型(&l.element_type),
+                ),
+                _ => (None, None),
+            };
+            self.进作用域();
+            if s.variable != "_" {
+                self.绑定(&s.variable, k_ty);
+            }
+            if val_var != "_" {
+                self.绑定(val_var, v_ty);
+            }
+            for st in &s.body {
+                self.走语句(st);
+            }
+            self.出作用域();
+            return;
+        }
         let 元素型: 推断 = match s.range.as_ref() {
             // 整数区间：起..止 / 起 到 止 / 起 直到 止
             AstNode::区间表达式(r) => {
@@ -1076,7 +1127,8 @@ impl 单元检查器 {
             other => match self.推断表达式(other) {
                 Some(TypeNode::数组类型(a)) => self.解析类型(&a.element_type),
                 Some(TypeNode::列表类型(l)) => self.解析类型(&l.element_type),
-                // 字典/字符串/流式/未知 → 循环变量未知（键值对、字符、流元素…）
+                Some(TypeNode::字典类型(d)) => self.解析类型(&d.key_type),
+                // 字符串/流式/未知 → 循环变量未知
                 _ => None,
             },
         };

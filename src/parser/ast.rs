@@ -23,6 +23,7 @@ pub enum AstNode {
 
     // Statements
     变量声明(VariableDeclaration),
+    元组解构声明(TupleDestructureDeclaration),
     函数声明(FunctionDeclaration),
     结构体声明(StructDeclaration),
     方法声明(MethodDeclaration),
@@ -43,6 +44,7 @@ pub enum AstNode {
     块语句(BlockStatement),
     尝试语句(TryStatement),
     抛出语句(ThrowStatement),
+    延迟语句(DeferStatement),
 
     // Expressions
     字面量表达式(LiteralExpression),
@@ -51,12 +53,15 @@ pub enum AstNode {
     一元操作表达式(UnaryExpression),
     类型转换表达式(TypeCastExpression),
     函数调用表达式(FunctionCallExpression),
+    间接调用表达式(IndirectCallExpression),
     等待表达式(AwaitExpression),
     协程启动表达式(GoroutineSpawnExpression),
     异步块表达式(AsyncBlockExpression),
     赋值表达式(AssignmentExpression),
     数组访问表达式(ArrayAccessExpression),
+    数组切片表达式(ArraySliceExpression),
     数组字面量表达式(ArrayLiteralExpression),
+    元组字面量表达式(TupleLiteralExpression),
     区间表达式(RangeExpression),
     字符串连接表达式(StringConcatExpression),
     结构体实例化表达式(StructLiteralExpression),
@@ -73,6 +78,8 @@ pub enum AstNode {
     闭包表达式(ClosureExpression),
     匹配表达式(MatchExpression),
     格式字符串表达式(FormatStringExpression),
+    尝试传播表达式(TryPropagateExpression),
+    空合并表达式(NullCoalesceExpression),
 }
 
 /// Program node
@@ -248,6 +255,8 @@ pub struct WhileStatement {
 #[derive(Debug, Clone)]
 pub struct ForStatement {
     pub variable: String,
+    /// Optional second binding for destructuring loops (`对于 (k, v) 在 字典` / `对于 (i, x) 在 数组`).
+    pub value_variable: Option<String>,
     pub range: Box<AstNode>,
     pub body: Vec<AstNode>,
     pub span: Span,
@@ -381,6 +390,62 @@ pub struct FunctionCallExpression {
     pub span: Span,
 }
 
+/// Indirect call expression on an arbitrary callable expression (e.g. `arr[0](x)`, `factory()(y)`).
+#[derive(Debug, Clone)]
+pub struct IndirectCallExpression {
+    pub callee: Box<AstNode>,
+    pub arguments: Vec<AstNode>,
+    pub span: Span,
+}
+
+/// Defer statement (`延迟 stmt;` / `延迟 { ... }`), executed LIFO on function exit.
+#[derive(Debug, Clone)]
+pub struct DeferStatement {
+    pub body: Vec<AstNode>,
+    pub span: Span,
+}
+
+/// Error/option propagation postfix operator (`expr?`).
+#[derive(Debug, Clone)]
+pub struct TryPropagateExpression {
+    pub expression: Box<AstNode>,
+    pub span: Span,
+}
+
+/// Null-coalescing operator for `选项<T>` (`opt ?? fallback`).
+#[derive(Debug, Clone)]
+pub struct NullCoalesceExpression {
+    pub left: Box<AstNode>,
+    pub right: Box<AstNode>,
+    pub span: Span,
+}
+
+/// Lightweight tuple literal expression: `(a, b)` or `(a, b, c)`.
+#[derive(Debug, Clone)]
+pub struct TupleLiteralExpression {
+    pub elements: Vec<AstNode>,
+    pub span: Span,
+}
+
+/// Tuple destructuring variable declaration: `变量 (x, y) = expr;`.
+#[derive(Debug, Clone)]
+pub struct TupleDestructureDeclaration {
+    pub names: Vec<String>,
+    pub initializer: Box<AstNode>,
+    pub is_mutable: bool,
+    pub span: Span,
+}
+
+/// Array slice expression: `arr[start..end]`, `arr[..end]`, `arr[start..]`, `arr[start 到 end]`.
+#[derive(Debug, Clone)]
+pub struct ArraySliceExpression {
+    pub array: Box<AstNode>,
+    pub start: Option<Box<AstNode>>,
+    pub end: Option<Box<AstNode>>,
+    pub inclusive: bool,
+    pub span: Span,
+}
+
 /// Method call expression (e.g., obj.method(args))
 #[derive(Debug, Clone)]
 pub struct MethodCallExpression {
@@ -417,6 +482,7 @@ pub enum TypeNode {
     选项类型(OptionType),    // Option<T> - 选项类型
     泛型类型(GenericType),   // Generic<T1, T2, ...> - 泛型类型
     联合体类型(UnionType),   // Union type
+    元组类型(Vec<TypeNode>), // Lightweight tuple type: (T1, T2, ...)
     自定义类型(String),      // 引用已定义的自定义类型(结构体或枚举)
 }
 
@@ -513,6 +579,8 @@ pub struct StructField {
     pub name: String,
     pub type_annotation: TypeNode,
     pub is_embedded: bool, // 支持嵌入字段（类似Go的匿名字段）
+    /// Weak/unowned reference field (`弱 父节点: 节点`): does not retain/release and breaks ARC cycles.
+    pub is_weak: bool,
     pub visibility: Visibility,
     /// 字段默认值（`图宽: 整数 = 1200`）—— v1 仅限常量字面量（登记结构体时校验）；
     /// 无默认为 None。字面量字面量不参与相等比较（见下方手写 PartialEq）。
@@ -530,6 +598,7 @@ impl PartialEq for StructField {
         self.name == other.name
             && self.type_annotation == other.type_annotation
             && self.is_embedded == other.is_embedded
+            && self.is_weak == other.is_weak
             && self.visibility == other.visibility
             && self.span == other.span
     }

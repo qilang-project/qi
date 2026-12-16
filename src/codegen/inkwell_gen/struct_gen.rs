@@ -54,7 +54,7 @@ impl<'ctx> 后端<'ctx> {
                             字段: sd
                                 .fields
                                 .iter()
-                                .map(|f| (f.name.clone(), f.type_annotation.clone()))
+                                .map(|f| (f.name.clone(), f.type_annotation.clone(), f.is_weak))
                                 .collect(),
                         },
                     );
@@ -91,6 +91,7 @@ impl<'ctx> 后端<'ctx> {
                     字段描述.push(desc);
                     字段可选.push(opt);
                 }
+                let 字段弱: Vec<bool> = sd.fields.iter().map(|f| f.is_weak).collect();
                 // 登记结构体 按 (包, 名字) 幂等
                 self.符号.登记结构体(结构体信息 {
                     名字: sd.name.clone(),
@@ -100,6 +101,7 @@ impl<'ctx> 后端<'ctx> {
                     字段默认,
                     字段描述,
                     字段可选,
+                    字段弱,
                 });
             }
         }
@@ -132,6 +134,14 @@ impl<'ctx> 后端<'ctx> {
                     .iter()
                     .map(|f| self.符号.解析类型(&f.type_annotation))
                     .collect();
+                for (f, &ft) in sd.fields.iter().zip(字段类型.iter()) {
+                    if f.is_weak && matches!(ft, Qi类型::装箱枚举(_)) {
+                        return Err(format!(
+                            "结构体 {} 的弱引用字段 `{}` 不能声明为装箱枚举（如 `选项<T>`），请直接声明为目标结构体/容器类型（如 `弱 {}: 目标类型`）",
+                            sd.name, f.name, f.name
+                        ));
+                    }
+                }
                 self.符号.结构体[idx as usize].字段类型 = 字段类型;
             }
         }
@@ -268,10 +278,14 @@ impl<'ctx> 后端<'ctx> {
 
         // 逐字段初始化（按字面量出现顺序，用字段名定索引）
         for fv in &lit.fields {
-            let (fidx, ftype) = self
+            let (fidx, ftype, is_weak) = self
                 .符号
                 .结构体信息(idx)
-                .and_then(|s| s.查字段(&fv.name))
+                .and_then(|s| {
+                    let (fi, ft) = s.查字段(&fv.name)?;
+                    let weak = s.字段弱.get(fi as usize).copied().unwrap_or(false);
+                    Some((fi, ft, weak))
+                })
                 .ok_or_else(|| format!("结构体 {} 无字段 {}", lit.struct_name, fv.name))?;
             let (mut v, vt) = self
                 .生成表达式(&fv.value)?
@@ -279,9 +293,9 @@ impl<'ctx> 后端<'ctx> {
             if ftype.是浮点() && !vt.是浮点() {
                 v = self.整数转浮点值(v)?;
             }
-            // ARC：RC 值（字符串/结构体/数组）存进字段 —— BORROWED retain /
-            // OWNED 转移（字段持有一份）。本体归零时释放函数逐字段回收。
-            if self.弧开() && v.is_pointer_value() {
+            // ARC：RC 值（字符串/结构体/数组）存进强字段 —— BORROWED retain /
+            // OWNED 转移（字段持有一份）。弱字段不增引用计数，打破循环引用。
+            if !is_weak && self.弧开() && v.is_pointer_value() {
                 self.弧存入槽2(v, &fv.value, ftype);
             }
             let fptr = self.字段指针(base, st, fidx, &fv.name)?;
@@ -308,16 +322,17 @@ impl<'ctx> 后端<'ctx> {
                 ));
             }
             let base_ptr = base_val.into_pointer_value();
-            let (字段名, 字段类型) = self
+            let (字段名, 字段类型, 字段弱) = self
                 .符号
                 .结构体信息(idx)
-                .map(|s| (s.字段名.clone(), s.字段类型.clone()))
+                .map(|s| (s.字段名.clone(), s.字段类型.clone(), s.字段弱.clone()))
                 .ok_or_else(|| format!("结构体 {} 信息缺失", lit.struct_name))?;
             for (fi, (名, ft)) in 字段名.iter().zip(字段类型.iter()).enumerate() {
                 if 已提供.contains(名) {
                     continue;
                 }
-                // load base.名 → （RC 则 retain）→ store 到新对象同名槽
+                let is_weak = 字段弱.get(fi).copied().unwrap_or(false);
+                // load base.名 → （强 RC 则 retain）→ store 到新对象同名槽
                 let src = self.字段指针(base_ptr, st, fi as u32, 名)?;
                 let llvmt = self
                     .llvm基础类型(*ft)
@@ -326,9 +341,9 @@ impl<'ctx> 后端<'ctx> {
                     .builder
                     .build_load(llvmt, src, 名)
                     .map_err(|e| e.to_string())?;
-                // ARC 关键：从基值 load 出的 RC 字段是 BORROWED，新对象多持一份引用
-                // → 必须 retain，否则基值与新对象任一释放会提前 free、另一方读悬垂指针。
-                if self.弧开() {
+                // ARC 关键：从基值 load 出的强 RC 字段是 BORROWED，新对象多持一份引用
+                // → 必须 retain；弱字段不增引用计数。
+                if !is_weak && self.弧开() {
                     self.弧retain任意(v, *ft);
                 }
                 let dst = self.字段指针(base, st, fi as u32, 名)?;
@@ -422,10 +437,14 @@ impl<'ctx> 后端<'ctx> {
     ) -> Result<(BasicValueEnum<'ctx>, Qi类型), String> {
         let (base, idx) = self.求结构体指针(object)?;
         let st = self.取结构体llvm(idx)?;
-        let (fidx, ftype) = self
+        let (fidx, ftype, is_weak) = self
             .符号
             .结构体信息(idx)
-            .and_then(|s| s.查字段(field))
+            .and_then(|s| {
+                let (fi, ft) = s.查字段(field)?;
+                let weak = s.字段弱.get(fi as usize).copied().unwrap_or(false);
+                Some((fi, ft, weak))
+            })
             .ok_or_else(|| format!("结构体无字段 {}", field))?;
         let (mut v, vt) = self
             .生成表达式(value)?
@@ -434,9 +453,8 @@ impl<'ctx> 后端<'ctx> {
             v = self.整数转浮点值(v)?;
         }
         let fptr = self.字段指针(base, st, fidx, field)?;
-        // ARC：RC 字段覆写 —— 先 retain 新值（BORROWED 时；自赋值安全的关键
-        // 顺序），再释放旧值（qi_obj_alloc 零初始化保证旧值是合法值或 null）。
-        if self.弧开() && v.is_pointer_value() {
+        // ARC：强 RC 字段覆写 —— 先 retain 新值，再释放旧值。弱字段不增不减引用计数。
+        if !is_weak && self.弧开() && v.is_pointer_value() {
             self.弧存入槽2(v, value, ftype);
             self.弧释放槽旧值2(fptr, ftype)?;
         }

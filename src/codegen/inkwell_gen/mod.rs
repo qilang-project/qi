@@ -238,6 +238,14 @@ struct 后端<'ctx> {
     /// 长度头槽 0，从而把热循环里的长度加载外提，同时对 `添加/弹出` 写长度头保持安全。
     tbaa_arr_len: Option<(u32, inkwell::values::MetadataValue<'ctx>)>,
     tbaa_arr_elem: Option<(u32, inkwell::values::MetadataValue<'ctx>)>,
+    /// Per-function defer stack: (entry-block i1 active flag, body AST, captured local var table).
+    defer_stack: Vec<(
+        PointerValue<'ctx>,
+        Vec<AstNode>,
+        HashMap<String, (PointerValue<'ctx>, Qi类型)>,
+    )>,
+    /// True while emitting deferred cleanup bodies (disallows return/break/continue inside defer).
+    in_defer: bool,
 }
 
 impl<'ctx> 后端<'ctx> {
@@ -303,6 +311,8 @@ impl<'ctx> 后端<'ctx> {
             non_char_returning_fns: std::collections::HashSet::new(),
             tbaa_arr_len: None,
             tbaa_arr_elem: None,
+            defer_stack: Vec::new(),
+            in_defer: false,
         }
     }
 
@@ -789,6 +799,8 @@ impl<'ctx> 后端<'ctx> {
         self.变量表.clear();
         self.作用域遮蔽栈.clear();
         self.弧隐藏引用计数槽.clear();
+        self.defer_stack.clear();
+        self.in_defer = false;
         self.符号.进入作用域();
         self.当前返回类型 = Qi类型::空;
         self.try深度 = 0; // E4
@@ -822,6 +834,7 @@ impl<'ctx> 后端<'ctx> {
         self.符号.退出作用域();
 
         if !self.当前块已终结() {
+            self.emit_defers(main_fn)?;
             self.剖析出口()?; // 剖析：main 落底出口计时
                               // ARC：main 顺利落底时释放入口的字符串局部 + 全局 RC
             self.弧释放局部()?;

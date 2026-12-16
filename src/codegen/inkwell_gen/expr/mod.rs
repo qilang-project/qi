@@ -14,6 +14,7 @@ use inkwell::{FloatPredicate, IntPredicate};
 const QI_STR_MAGIC: u64 = 0x5149_5352_4331_0001;
 
 mod calls;
+mod error_ops;
 mod llm_sugar;
 
 /// 不朽引用计数（qi_str.rs::IMMORTAL_RC）：runtime 对 refcount >= 此值的串 retain/free 一律 no-op。
@@ -174,9 +175,37 @@ impl<'ctx> 后端<'ctx> {
 
             AstNode::函数调用表达式(call) => self.生成函数调用(call),
 
+            AstNode::间接调用表达式(ic) => {
+                let (callee_val, callee_ty) = self
+                    .生成表达式(&ic.callee)?
+                    .ok_or_else(|| "被调用的表达式无值".to_string())?;
+                let fidx = callee_ty.函数值索引().ok_or_else(|| {
+                    format!(
+                        "表达式类型为 {}，不是可调用的函数值",
+                        self.符号.类型名(callee_ty)
+                    )
+                })?;
+                let sig = self
+                    .符号
+                    .函数值签名(fidx)
+                    .cloned()
+                    .ok_or_else(|| "间接调用的函数签名缺失".to_string())?;
+                let res =
+                    self.发射fat调用(callee_val.into_pointer_value(), &sig, &ic.arguments)?;
+                if self.弧开()
+                    && callee_val.is_pointer_value()
+                    && self.表达式拥有RC(&ic.callee, callee_ty)
+                {
+                    self.弧release任意(callee_val, callee_ty);
+                }
+                Ok(res)
+            }
+
             AstNode::结构体实例化表达式(lit) => self.生成结构体字面量(lit).map(Some),
 
             AstNode::闭包表达式(c) => self.生成闭包表达式(c).map(Some),
+            AstNode::尝试传播表达式(tp) => self.emit_try_propagate(tp).map(Some),
+            AstNode::空合并表达式(nc) => self.emit_null_coalesce(nc).map(Some),
 
             AstNode::通道创建表达式(c) => self.生成通道创建(c).map(Some),
             AstNode::通道发送表达式(s) => self.生成通道发送(s).map(Some),
@@ -206,10 +235,12 @@ impl<'ctx> 后端<'ctx> {
                 if fa.field == "长度" {
                     let obj_ty = 推断表达式类型(&fa.object, &self.符号);
                     if obj_ty.数组元素().is_some() {
-                        let (av, _) = self
+                        let (av, at) = self
                             .生成表达式(&fa.object)?
                             .ok_or_else(|| "数组表达式无值".to_string())?;
-                        return self.生成数组长度(av.into_pointer_value()).map(Some);
+                        let res = self.生成数组长度(av.into_pointer_value())?;
+                        self.弧消费后释放2(av, at, &fa.object);
+                        return Ok(Some(res));
                     }
                     if obj_ty.字典键值().is_some() {
                         let (dv, dt) = self
@@ -227,6 +258,56 @@ impl<'ctx> 后端<'ctx> {
             AstNode::数组创建表达式(cre) => self.生成数组创建(cre).map(Some),
             AstNode::字典创建表达式(cre) => self.生成字典创建(cre).map(Some),
             AstNode::数组访问表达式(acc) => self.生成数组访问(acc).map(Some),
+            AstNode::数组切片表达式(sl) => self.emit_array_slice(sl).map(Some),
+            AstNode::元组字面量表达式(tup) => {
+                let mut vals = Vec::with_capacity(tup.elements.len());
+                let mut types = Vec::with_capacity(tup.elements.len());
+                for elem in &tup.elements {
+                    let (v, vt) = self
+                        .生成表达式(elem)?
+                        .ok_or_else(|| "元组元素无值".to_string())?;
+                    vals.push(v);
+                    types.push(vt);
+                }
+                let idx = self.符号.intern_tuple_struct(&types);
+                let st = self.取结构体llvm(idx)?;
+                let size = self
+                    .ctx
+                    .i64_type()
+                    .const_int((vals.len() as u64) * 8, false);
+                let alloc_name = if self.弧开() {
+                    "qi_obj_alloc"
+                } else {
+                    "qi_runtime_alloc"
+                };
+                let alloc = self
+                    .module
+                    .get_function(alloc_name)
+                    .ok_or_else(|| format!("运行时函数未声明: {}", alloc_name))?;
+                let base = self
+                    .builder
+                    .build_call(alloc, &[size.into()], "tupmem")
+                    .map_err(|e| e.to_string())?
+                    .try_as_basic_value()
+                    .basic()
+                    .ok_or_else(|| "元组分配未返回指针".to_string())?
+                    .into_pointer_value();
+                for (i, ((v, vt), elem_node)) in vals
+                    .into_iter()
+                    .zip(types.into_iter())
+                    .zip(tup.elements.iter())
+                    .enumerate()
+                {
+                    if self.弧开() && v.is_pointer_value() {
+                        self.弧存入槽2(v, elem_node, vt);
+                    }
+                    let fptr = self.字段指针(base, st, i as u32, &i.to_string())?;
+                    self.builder
+                        .build_store(fptr, v)
+                        .map_err(|e| e.to_string())?;
+                }
+                Ok(Some((base.into(), Qi类型::结构体(idx))))
+            }
 
             // 取地址：局部/全局变量 → 其 alloca 指针（按 字符串/ptr 语义暴露）
             AstNode::取地址表达式(a) => {

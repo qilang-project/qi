@@ -213,6 +213,214 @@ impl<'ctx> 后端<'ctx> {
         Ok((v, 元素.标量()))
     }
 
+    /// Emit array slicing `arr[start..end]` / `arr[..end]` / `arr[start..]` / `arr[..]` / `arr[start 到 end]`.
+    /// Returns a newly allocated OWNED `数组<T>` with bounds clamped to `[0, len]`, retaining RC elements.
+    pub(super) fn emit_array_slice(
+        &mut self,
+        sl: &crate::parser::ast::ArraySliceExpression,
+    ) -> Result<(BasicValueEnum<'ctx>, Qi类型), String> {
+        let func = self
+            .builder
+            .get_insert_block()
+            .and_then(|b| b.get_parent())
+            .ok_or_else(|| "数组切片：缺少当前函数上下文".to_string())?;
+        let (av, at) = self
+            .生成表达式(&sl.array)?
+            .ok_or_else(|| "数组切片的目标表达式无值".to_string())?;
+        let Some(elem) = at.数组元素() else {
+            return Err(format!(
+                "切片语法 `[起..止]` 仅支持数组，实际类型为 {}",
+                self.符号.类型名(at)
+            ));
+        };
+        let src_base = as_array_pointer(av)?;
+        let i64t = self.ctx.i64_type();
+        let zero = i64t.const_zero();
+        let one = i64t.const_int(1, false);
+
+        let src_head = self.槽指针(src_base, i64t.into(), 0)?;
+        let len = self
+            .builder
+            .build_load(i64t, src_head, "slice.len")
+            .map_err(|e| e.to_string())?
+            .into_int_value();
+
+        // Evaluate and clamp start to [0, len].
+        let raw_start = match &sl.start {
+            Some(s_expr) => {
+                let (sv, _) = self
+                    .生成表达式(s_expr)?
+                    .ok_or_else(|| "切片起始下标无值".to_string())?;
+                index_as_int(sv)?
+            }
+            None => zero,
+        };
+        let s_neg = self
+            .builder
+            .build_int_compare(inkwell::IntPredicate::SLT, raw_start, zero, "s.neg")
+            .map_err(|e| e.to_string())?;
+        let s_ge0 = self
+            .builder
+            .build_select(s_neg, zero, raw_start, "s.ge0")
+            .map_err(|e| e.to_string())?
+            .into_int_value();
+        let s_over = self
+            .builder
+            .build_int_compare(inkwell::IntPredicate::SGT, s_ge0, len, "s.over")
+            .map_err(|e| e.to_string())?;
+        let start = self
+            .builder
+            .build_select(s_over, len, s_ge0, "slice.start")
+            .map_err(|e| e.to_string())?
+            .into_int_value();
+
+        // Evaluate and clamp end to [start, len] (inclusive adds 1).
+        let raw_end = match &sl.end {
+            Some(e_expr) => {
+                let (ev, _) = self
+                    .生成表达式(e_expr)?
+                    .ok_or_else(|| "切片结束下标无值".to_string())?;
+                let mut e_i = index_as_int(ev)?;
+                if sl.inclusive {
+                    e_i = self
+                        .builder
+                        .build_int_add(e_i, one, "e.inc")
+                        .map_err(|e| e.to_string())?;
+                }
+                e_i
+            }
+            None => len,
+        };
+        let e_lt_s = self
+            .builder
+            .build_int_compare(inkwell::IntPredicate::SLT, raw_end, start, "e.lts")
+            .map_err(|e| e.to_string())?;
+        let e_ge_s = self
+            .builder
+            .build_select(e_lt_s, start, raw_end, "e.ges")
+            .map_err(|e| e.to_string())?
+            .into_int_value();
+        let e_over = self
+            .builder
+            .build_int_compare(inkwell::IntPredicate::SGT, e_ge_s, len, "e.over")
+            .map_err(|e| e.to_string())?;
+        let end = self
+            .builder
+            .build_select(e_over, len, e_ge_s, "slice.end")
+            .map_err(|e| e.to_string())?
+            .into_int_value();
+
+        let new_len = self
+            .builder
+            .build_int_sub(end, start, "slice.newlen")
+            .map_err(|e| e.to_string())?;
+        let slots = self
+            .builder
+            .build_int_add(new_len, one, "slice.slots")
+            .map_err(|e| e.to_string())?;
+        let bytes = self
+            .builder
+            .build_int_mul(slots, i64t.const_int(8, false), "slice.bytes")
+            .map_err(|e| e.to_string())?;
+
+        let alloc_name = if self.弧开() {
+            "qi_obj_alloc"
+        } else {
+            "qi_runtime_alloc"
+        };
+        let alloc = self
+            .module
+            .get_function(alloc_name)
+            .ok_or_else(|| format!("运行时函数未声明: {}", alloc_name))?;
+        let dst_base = self
+            .builder
+            .build_call(alloc, &[bytes.into()], "slice.mem")
+            .map_err(|e| e.to_string())?
+            .try_as_basic_value()
+            .basic()
+            .ok_or_else(|| "切片分配未返回指针".to_string())?
+            .into_pointer_value();
+
+        let dst_head = self.槽指针(dst_base, i64t.into(), 0)?;
+        let hst = self
+            .builder
+            .build_store(dst_head, new_len)
+            .map_err(|e| e.to_string())?;
+        self.标记数组长度tbaa(hst);
+
+        // Copy elements in a tight loop: dst[k + 1] = src[start + k + 1] (retaining RC elements).
+        let idx_slot = self.入口块alloca(i64t.into(), "slice.k")?;
+        self.builder
+            .build_store(idx_slot, zero)
+            .map_err(|e| e.to_string())?;
+
+        let cond_bb = self.ctx.append_basic_block(func, "slice.cond");
+        let body_bb = self.ctx.append_basic_block(func, "slice.body");
+        let done_bb = self.ctx.append_basic_block(func, "slice.done");
+        self.builder
+            .build_unconditional_branch(cond_bb)
+            .map_err(|e| e.to_string())?;
+
+        self.builder.position_at_end(cond_bb);
+        let k = self
+            .builder
+            .build_load(i64t, idx_slot, "k")
+            .map_err(|e| e.to_string())?
+            .into_int_value();
+        let cmp = self
+            .builder
+            .build_int_compare(inkwell::IntPredicate::SLT, k, new_len, "k.lt")
+            .map_err(|e| e.to_string())?;
+        self.builder
+            .build_conditional_branch(cmp, body_bb, done_bb)
+            .map_err(|e| e.to_string())?;
+
+        self.builder.position_at_end(body_bb);
+        let elem_llvm = self.元素llvm类型(elem);
+        let elem_qi = elem.标量();
+        let src_off = self
+            .builder
+            .build_int_add(start, k, "src.idx")
+            .map_err(|e| e.to_string())?;
+        let src_off1 = self
+            .builder
+            .build_int_add(src_off, one, "src.idx1")
+            .map_err(|e| e.to_string())?;
+        let src_slot = self.槽指针动态(src_base, elem_llvm, src_off1)?;
+        let elem_val = self
+            .builder
+            .build_load(elem_llvm, src_slot, "slice.elem")
+            .map_err(|e| e.to_string())?;
+        if self.弧开() && super::ownership::是RC类型(elem_qi) && elem_val.is_pointer_value() {
+            self.弧retain任意(elem_val, elem_qi);
+        }
+        let dst_off1 = self
+            .builder
+            .build_int_add(k, one, "dst.idx1")
+            .map_err(|e| e.to_string())?;
+        let dst_slot = self.槽指针动态(dst_base, elem_llvm, dst_off1)?;
+        let dst_st = self
+            .builder
+            .build_store(dst_slot, elem_val)
+            .map_err(|e| e.to_string())?;
+        self.标记数组元素tbaa(dst_st);
+        let next_k = self
+            .builder
+            .build_int_add(k, one, "k.next")
+            .map_err(|e| e.to_string())?;
+        self.builder
+            .build_store(idx_slot, next_k)
+            .map_err(|e| e.to_string())?;
+        self.builder
+            .build_unconditional_branch(cond_bb)
+            .map_err(|e| e.to_string())?;
+
+        self.builder.position_at_end(done_bb);
+        // Release source array if it was an OWNED temporary (all copied RC elements already retained).
+        self.弧消费后释放2(av, at, &sl.array);
+        Ok((dst_base.into(), at))
+    }
+
     /// `arr[idx] = 值` → 越界检查 + GEP(idx+1) + store，返回存入的值。
     /// 越界检查与下标读取一致（越界抛异常，不写内存）。
     /// ARC：元素是 RC 类型（字符串/结构体等）时 retain 新值 → release 槽旧值 →

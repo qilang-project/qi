@@ -246,6 +246,47 @@ impl<'ctx> 后端<'ctx> {
                         覆盖.insert(variant_name.clone());
                     }
                 }
+                MatchPattern::或模式(subs) => {
+                    for sub in subs {
+                        match sub {
+                            MatchPattern::变量绑定(name) if 是变体(name) => {
+                                if 无守卫 {
+                                    覆盖.insert(name.clone());
+                                }
+                            }
+                            MatchPattern::枚举变体模式 {
+                                variant_name,
+                                bindings,
+                                ..
+                            } => {
+                                if !bindings.is_empty() {
+                                    return Err(format!(
+                                        "匹配：枚举或模式 `{}` 暂不支持带载荷变量绑定",
+                                        variant_name
+                                    ));
+                                }
+                                if !是变体(variant_name) {
+                                    return Err(format!(
+                                        "匹配：枚举 {} 没有变体 {}",
+                                        super::enum_gen::枚举显示名(
+                                            &self.符号.枚举[idx as usize].名字
+                                        ),
+                                        variant_name
+                                    ));
+                                }
+                                if 无守卫 {
+                                    覆盖.insert(variant_name.clone());
+                                }
+                            }
+                            _ => {
+                                return Err(
+                                    "匹配：枚举或模式只支持无载荷变体名（如 `红 | 黄 =>`）"
+                                        .to_string(),
+                                );
+                            }
+                        }
+                    }
+                }
                 MatchPattern::字面量(_) => {
                     return Err(
                         "匹配：枚举目标的分支要用变体名（如 `红 =>` / `圆(x) =>`），不能用字面量"
@@ -309,6 +350,42 @@ impl<'ctx> 后端<'ctx> {
             if 兜底 {
                 self.builder
                     .build_unconditional_branch(body_bb)
+                    .map_err(|e| e.to_string())?;
+            } else if let MatchPattern::或模式(subs) = &arm.pattern {
+                let mut acc: Option<IntValue<'ctx>> = None;
+                for sub in subs {
+                    let variant_name = match sub {
+                        MatchPattern::变量绑定(name) => name.as_str(),
+                        MatchPattern::枚举变体模式 { variant_name, .. } => {
+                            variant_name.as_str()
+                        }
+                        _ => unreachable!(),
+                    };
+                    let vtag = 变体表
+                        .iter()
+                        .find(|v| v.名字 == variant_name)
+                        .map(|v| v.tag)
+                        .ok_or_else(|| format!("匹配：变体 {} 未登记", variant_name))?;
+                    let c = self
+                        .builder
+                        .build_int_compare(
+                            IntPredicate::EQ,
+                            tagval,
+                            i64t.const_int(vtag as u64, true),
+                            "ematch.ortag",
+                        )
+                        .map_err(|e| e.to_string())?;
+                    acc = Some(match acc {
+                        None => c,
+                        Some(a) => self
+                            .builder
+                            .build_or(a, c, "ematch.or")
+                            .map_err(|e| e.to_string())?,
+                    });
+                }
+                let cond = acc.ok_or_else(|| "匹配：空的枚举或模式".to_string())?;
+                self.builder
+                    .build_conditional_branch(cond, body_bb, next_bb)
                     .map_err(|e| e.to_string())?;
             } else {
                 // 变体名 → tag 常量；命中 = tagval == 该 tag
@@ -656,6 +733,62 @@ impl<'ctx> 后端<'ctx> {
     ) -> Result<IntValue<'ctx>, String> {
         match p {
             MatchPattern::字面量(lit) => self.匹配字面量条件(lit, v, vt),
+            MatchPattern::范围模式 {
+                start,
+                end,
+                inclusive,
+            } => {
+                if !v.is_int_value() {
+                    return Err("匹配：区间模式仅支持整数目标".to_string());
+                }
+                let iv = v.into_int_value();
+                let i64t = iv.get_type();
+                let mut cond: Option<IntValue<'ctx>> = None;
+                if let Some(s_node) = start {
+                    if let AstNode::字面量表达式(lit) = s_node.as_ref() {
+                        if let LiteralValue::整数(n) = lit.value {
+                            let c = self
+                                .builder
+                                .build_int_compare(
+                                    IntPredicate::SGE,
+                                    iv,
+                                    i64t.const_int(n as u64, true),
+                                    "match.rge",
+                                )
+                                .map_err(|e| e.to_string())?;
+                            cond = Some(c);
+                        }
+                    }
+                }
+                if let Some(e_node) = end {
+                    if let AstNode::字面量表达式(lit) = e_node.as_ref() {
+                        if let LiteralValue::整数(n) = lit.value {
+                            let pred = if *inclusive {
+                                IntPredicate::SLE
+                            } else {
+                                IntPredicate::SLT
+                            };
+                            let c = self
+                                .builder
+                                .build_int_compare(
+                                    pred,
+                                    iv,
+                                    i64t.const_int(n as u64, true),
+                                    "match.rle",
+                                )
+                                .map_err(|e| e.to_string())?;
+                            cond = Some(match cond {
+                                None => c,
+                                Some(prev) => self
+                                    .builder
+                                    .build_and(prev, c, "match.rand")
+                                    .map_err(|e| e.to_string())?,
+                            });
+                        }
+                    }
+                }
+                cond.ok_or_else(|| "匹配：区间模式需要整数起止边界".to_string())
+            }
             MatchPattern::或模式(ps) => {
                 let mut acc: Option<IntValue<'ctx>> = None;
                 for sub in ps {
