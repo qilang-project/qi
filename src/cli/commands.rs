@@ -35,7 +35,7 @@ use std::path::PathBuf;
   qi 运行 程序.qi                   中文命令等价 | Chinese commands work too
   qi compile 程序.qi -o 程序        编译出可执行文件 | Build an executable
   qi check 程序.qi                  只查语法 | Syntax check only
-  qi test                           跑测试(*_测.qi) | Run tests
+  qi test                           跑测试(*_测试.qi) | Run tests
   qi get github.com/user/repo@v1.0  拉取远程依赖进缓存并登记 | Fetch remote dependency
   qi get                            拉取 qi.toml 全部远程依赖 | Fetch all remote deps
   qi 包 安装                        装齐 qi.toml [依赖] 的注册中心包 | Install registry deps
@@ -486,10 +486,10 @@ pub enum Commands {
         json: bool,
     },
 
-    /// 发现并运行测试（*_测.qi）| Discover and run tests
+    /// 发现并运行测试（*_测试.qi，兼容 *_测.qi / *_test.qi）| Discover and run tests
     #[command(visible_aliases = &["测试"])]
     Test {
-        /// 测试目录或文件（默认当前目录递归找 *_测.qi）| Test dir or file
+        /// 测试目录或文件（默认当前目录递归找 *_测试.qi）| Test dir or file
         #[arg(default_value = ".")]
         path: PathBuf,
 
@@ -1363,7 +1363,7 @@ impl Cli {
         Ok(())
     }
 
-    /// 递归收集目录下所有 *_测.qi 测试文件（按路径排序，结果稳定）
+    /// 递归收集目录下所有 *_测试.qi（兼容 *_测.qi / *_test.qi）测试文件（按路径排序，结果稳定）
     fn collect_test_files(path: &std::path::Path, result: &mut Vec<PathBuf>) {
         if path.is_file() {
             result.push(path.to_path_buf());
@@ -1387,7 +1387,10 @@ impl Cli {
                 Self::collect_test_files(&p, result);
             } else if p.extension().map(|e| e == "qi").unwrap_or(false)
                 && p.file_stem()
-                    .map(|s| s.to_string_lossy().ends_with("_测"))
+                    .map(|s| {
+                        let stem = s.to_string_lossy();
+                        stem.ends_with("_测试") || stem.ends_with("_测") || stem.ends_with("_test")
+                    })
                     .unwrap_or(false)
             {
                 result.push(p);
@@ -1457,7 +1460,7 @@ impl Cli {
         Ok(())
     }
 
-    /// `qi test` —— 发现并运行测试文件（*_测.qi），逐个编译+运行，聚合结果，有失败则非零退出。
+    /// `qi test` —— 发现并运行测试文件（*_测试.qi，兼容 *_测.qi / *_test.qi），逐个编译+运行，聚合结果，有失败则非零退出。
     /// 每个测试文件自带 入口() + 测试::摘要并退出()，失败时以退出码 1 结束；本命令据此判套件成败。
     async fn test_files(
         &self,
@@ -1478,7 +1481,7 @@ impl Cli {
         Self::collect_test_files(&path, &mut file);
 
         if file.is_empty() {
-            eprintln!("没有找到测试文件（约定：*_测.qi）于 {:?}", path);
+            eprintln!("没有找到测试文件（约定：*_测试.qi）于 {:?}", path);
             return Err(CliError::Compilation(crate::CompilerError::Codegen(
                 "no test files".to_string(),
             )));
