@@ -1483,10 +1483,12 @@ fn collect_reachable_ast_names(programs: &[Program]) -> std::collections::HashSe
     // 按非限定名建「名字 → 关联 AST 节点列表」索引（保守合并跨包/重载同名项，绝不漏发）。
     let mut defs: HashMap<String, Vec<&AstNode>> = HashMap::new();
     let mut trait_defaults: HashMap<String, Vec<&[AstNode]>> = HashMap::new();
+    let mut pkg_fns: HashMap<String, Vec<String>> = HashMap::new();
     let mut seeds: Vec<&AstNode> = Vec::new();
     let mut reachable: HashSet<String> = HashSet::new();
 
     for (pi, p) in programs.iter().enumerate() {
+        let pkg_name = p.package_name.as_deref().unwrap_or("");
         for stmt in &p.statements {
             if pi == 0 {
                 seeds.push(stmt);
@@ -1494,6 +1496,12 @@ fn collect_reachable_ast_names(programs: &[Program]) -> std::collections::HashSe
             match stmt {
                 AstNode::FnDecl(f) => {
                     defs.entry(f.name.clone()).or_default().push(stmt);
+                    if !pkg_name.is_empty() {
+                        pkg_fns
+                            .entry(pkg_name.to_string())
+                            .or_default()
+                            .push(f.name.clone());
+                    }
                     // 编译器合成脱糖（如 HTML{}）会直接调用 `__qi_*` 钩子，将其作为根种子
                     if f.name.starts_with("__qi_") {
                         seeds.push(stmt);
@@ -1572,6 +1580,27 @@ fn collect_reachable_ast_names(programs: &[Program]) -> std::collections::HashSe
     }
 
     while let Some(name) = queue.pop_front() {
+        // 编译器语法糖（询问/尝试询问/异步询问/流式/嵌入/JSON编码/JSON解码）在 codegen 阶段
+        // 会隐式降级调用嵌入标准库 `大模型` / `JSON` 的函数，AST 里没有显式调用点，必须整体保活。
+        let base_name = name.split("::").next().unwrap_or(name.as_str());
+        if matches!(
+            base_name,
+            "询问" | "尝试询问" | "异步询问" | "流式" | "嵌入"
+        ) {
+            for pkg in ["大模型", "JSON"] {
+                if let Some(fns) = pkg_fns.get(pkg) {
+                    for fn_nm in fns {
+                        enqueue(fn_nm, &mut reachable, &mut queue);
+                    }
+                }
+            }
+        } else if matches!(base_name, "JSON编码" | "JSON解码") {
+            if let Some(fns) = pkg_fns.get("JSON") {
+                for fn_nm in fns {
+                    enqueue(fn_nm, &mut reachable, &mut queue);
+                }
+            }
+        }
         if let Some(nodes) = defs.get(&name) {
             for node in nodes {
                 collect_ast_refs(node, &mut |nm| enqueue(nm, &mut reachable, &mut queue));

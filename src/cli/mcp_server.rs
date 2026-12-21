@@ -1202,6 +1202,39 @@ fn tool_examples(args: &Value) -> Result<Value, String> {
 }
 "#,
         ),
+        (
+            "english",
+            "Pure English Mode (`package main`) with English keywords, trait impl, pipelines, JSON, and std.* modules",
+            r#"package main
+
+import std.math
+import std.csv
+import std.cron
+
+trait Describable {
+    fn describe(): string
+}
+
+struct User {
+    name: string,
+    age: int,
+}
+
+impl Describable for User {
+    fn describe(): string => "${self.name} (${self.age})"
+}
+
+fn double(x: int): int => x * 2
+
+fn main() {
+    let u = new User { name: "Alice", age: 25 }
+    println(u.describe())
+    println("pipe=${3 |> double}, sqrt=${math.sqrt(16.0)}")
+    let csv_out = csv.parse_objects("name,city\nBob,Tokyo\n")
+    println("csv=${csv_out}, cron_next=${cron.next_text("*/15 * * * *")}")
+}
+"#,
+        ),
     ];
 
     if topic == "list" || topic == "all" || topic.is_empty() {

@@ -42,8 +42,10 @@ impl ModuleFunction {
 pub struct Module {
     /// Module name (e.g., "加密")
     pub name: String,
-    /// Functions in this module
+    /// Functions in this module (canonical Chinese names)
     functions: HashMap<String, ModuleFunction>,
+    /// Multilingual aliases (English / Traditional Chinese -> canonical name)
+    aliases: HashMap<String, String>,
 }
 
 impl Module {
@@ -52,6 +54,7 @@ impl Module {
         Self {
             name: name.into(),
             functions: HashMap::new(),
+            aliases: HashMap::new(),
         }
     }
 
@@ -60,17 +63,27 @@ impl Module {
         self.functions.insert(function.name.clone(), function);
     }
 
-    /// Get a function by name
+    /// Register an alias pointing to a canonical function name in this module
+    pub fn add_alias(&mut self, canonical: &str, alias: &str) {
+        if self.functions.contains_key(canonical) && alias != canonical {
+            self.aliases
+                .insert(alias.to_string(), canonical.to_string());
+        }
+    }
+
+    /// Get a function by canonical name or multilingual alias
     pub fn get_function(&self, name: &str) -> Option<&ModuleFunction> {
-        self.functions.get(name)
+        self.functions
+            .get(name)
+            .or_else(|| self.aliases.get(name).and_then(|c| self.functions.get(c)))
     }
 
-    /// Check if a function exists
+    /// Check if a function exists (canonical or alias)
     pub fn has_function(&self, name: &str) -> bool {
-        self.functions.contains_key(name)
+        self.functions.contains_key(name) || self.aliases.contains_key(name)
     }
 
-    /// Get all function names
+    /// Get all canonical function names
     pub fn function_names(&self) -> Vec<&String> {
         self.functions.keys().collect()
     }
@@ -165,6 +178,359 @@ impl ModuleRegistry {
         self.register_plugin_module();
         self.register_tool_control_module();
         self.register_mem_module();
+        self.register_multilingual_aliases();
+    }
+
+    /// 为核心标准库模块补充英文与繁体中文函数别名（指向同一底层运行时 FFI 符号，零开销）。
+    fn add_module_aliases(&mut self, module_name: &str, aliases: &[(&str, &str)]) {
+        let full_key = format!("标准库.{}", module_name);
+        for key in [module_name.to_string(), full_key] {
+            if let Some(m) = self.modules.get_mut(&key) {
+                for &(canonical, alias) in aliases {
+                    m.add_alias(canonical, alias);
+                }
+            }
+        }
+    }
+
+    fn register_multilingual_aliases(&mut self) {
+        self.add_module_aliases(
+            "数学",
+            &[
+                ("指数", "exp"),
+                ("自然对数", "ln"),
+                ("对数10", "log10"),
+                ("对数2", "log2"),
+                ("开方", "sqrt"),
+                ("开方", "開方"),
+                ("立方根", "cbrt"),
+                ("幂", "pow"),
+                ("幂", "冪"),
+                ("绝对值", "abs"),
+                ("绝对值", "絕對值"),
+                ("向上取整", "ceil"),
+                ("向下取整", "floor"),
+                ("四舍五入", "round"),
+                ("四舍五入", "四捨五入"),
+                ("正弦", "sin"),
+                ("余弦", "cos"),
+                ("余弦", "餘弦"),
+                ("正切", "tan"),
+                ("反正弦", "asin"),
+                ("反余弦", "acos"),
+                ("反正切", "atan"),
+                ("双曲正切", "tanh"),
+                ("最大", "max"),
+                ("最小", "min"),
+                ("圆周率", "pi"),
+                ("圆周率", "圓周率"),
+                ("自然常数", "e"),
+                ("自然常数", "自然常數"),
+            ],
+        );
+
+        self.add_module_aliases(
+            "输入输出",
+            &[
+                ("打印", "print"),
+                ("打印", "列印"),
+                ("打印行", "println"),
+                ("打印行", "列印行"),
+                ("打印错误行", "eprintln"),
+                ("打印错误", "eprint"),
+                ("读取文件", "read_file"),
+                ("读取文件", "讀取文件"),
+                ("读取文件", "讀取檔案"),
+                ("写入文件", "write_file"),
+                ("写入文件", "寫入文件"),
+                ("写入文件", "寫入檔案"),
+                ("追加文件", "append_file"),
+                ("删除文件", "remove_file"),
+                ("删除文件", "刪除文件"),
+                ("重命名", "rename"),
+                ("文件存在", "exists"),
+                ("文件存在", "文件存在"),
+                ("文件大小", "file_size"),
+                ("创建目录", "mkdir"),
+                ("创建目录", "建立目錄"),
+                ("删除目录", "rmdir"),
+            ],
+        );
+
+        self.add_module_aliases(
+            "字符串",
+            &[
+                ("查找", "find"),
+                ("子串", "substring"),
+                ("字节长度", "byte_len"),
+                ("字符数量", "char_count"),
+                ("分割", "split"),
+                ("替换", "replace"),
+                ("替换", "替換"),
+                ("去空白", "trim"),
+                ("转大写", "to_upper"),
+                ("转大写", "轉大寫"),
+                ("转小写", "to_lower"),
+                ("转小写", "轉小寫"),
+                ("包含", "contains"),
+                ("开始于", "starts_with"),
+                ("开始于", "開始於"),
+                ("结束于", "ends_with"),
+                ("结束于", "結束於"),
+                ("等于", "equals"),
+                ("等于", "等於"),
+            ],
+        );
+
+        self.add_module_aliases(
+            "时间",
+            &[
+                ("现在", "now"),
+                ("现在", "現在"),
+                ("现在毫秒", "now_ms"),
+                ("现在微秒", "now_us"),
+                ("现在纳秒", "now_ns"),
+                ("格式化", "format"),
+                ("格式化本地", "format_local"),
+                ("解析", "parse"),
+                ("睡眠秒", "sleep_secs"),
+                ("睡眠毫秒", "sleep_ms"),
+            ],
+        );
+
+        self.add_module_aliases(
+            "随机",
+            &[
+                ("生成整数", "int"),
+                ("生成整数", "生成整數"),
+                ("生成浮点", "float"),
+                ("生成浮点", "生成浮點"),
+                ("生成布尔", "bool"),
+                ("生成字符串", "string"),
+                ("UUID", "uuid"),
+            ],
+        );
+
+        self.add_module_aliases(
+            "路径",
+            &[
+                ("连接", "join"),
+                ("连接", "連接"),
+                ("文件名", "file_name"),
+                ("父目录", "parent"),
+                ("扩展名", "extension"),
+                ("绝对路径", "abs"),
+                ("存在", "exists"),
+                ("是目录", "is_dir"),
+                ("是文件", "is_file"),
+            ],
+        );
+
+        self.add_module_aliases(
+            "环境",
+            &[
+                ("获取", "get"),
+                ("获取", "獲取"),
+                ("设置", "set"),
+                ("设置", "設置"),
+                ("删除", "remove"),
+                ("当前目录", "cwd"),
+                ("改变目录", "chdir"),
+                ("主目录", "home"),
+                ("全部", "all"),
+            ],
+        );
+
+        self.add_module_aliases(
+            "测试",
+            &[
+                ("断言相等_整数", "assert_eq_int"),
+                ("断言相等_整数", "斷言相等_整數"),
+                ("断言相等_浮点", "assert_eq_float"),
+                ("断言相等_字符串", "assert_eq_str"),
+                ("断言相等_字符串", "斷言相等_字串"),
+                ("断言真", "assert_true"),
+                ("断言真", "斷言真"),
+                ("断言假", "assert_false"),
+                ("断言假", "斷言假"),
+                ("断言不等_整数", "assert_ne_int"),
+                ("测试通过", "pass"),
+                ("测试通过", "測試通過"),
+                ("测试失败", "fail"),
+                ("测试失败", "測試失敗"),
+            ],
+        );
+
+        self.add_module_aliases(
+            "进程统计",
+            &[
+                ("常驻内存字节", "rss_bytes"),
+                ("常驻内存字节", "常駐記憶體位元組"),
+                ("峰值内存字节", "peak_rss_bytes"),
+                ("线程数", "threads"),
+                ("运行毫秒", "uptime_ms"),
+                ("统计JSON", "stats_json"),
+                ("CPU占比", "cpu_percent"),
+                ("堆快照JSON", "heap_snapshot_json"),
+                ("标记堆基线", "mark_heap_baseline"),
+                ("标记堆基线", "標記堆基線"),
+                ("堆增量JSON", "heap_diff_json"),
+                ("协程转储JSON", "goroutines_json"),
+                ("协程转储JSON", "協程轉儲JSON"),
+                ("启动诊断服务", "start_debug_server"),
+                ("调用栈", "backtrace"),
+            ],
+        );
+
+        self.add_module_aliases(
+            "CSV",
+            &[
+                ("解析", "parse"),
+                ("解析为对象", "parse_objects"),
+                ("解析为对象", "解析為物件"),
+                ("解析为对象", "解析為對象"),
+                ("编码", "encode"),
+                ("编码", "編碼"),
+                ("读取文件", "read_file"),
+                ("读取文件", "讀取文件"),
+                ("写入文件", "write_file"),
+                ("写入文件", "寫入文件"),
+            ],
+        );
+
+        self.add_module_aliases(
+            "YAML",
+            &[
+                ("解析", "parse"),
+                ("编码", "encode"),
+                ("编码", "編碼"),
+                ("读取文件", "read_file"),
+                ("读取文件", "讀取文件"),
+                ("写入文件", "write_file"),
+                ("写入文件", "寫入文件"),
+            ],
+        );
+
+        self.add_module_aliases(
+            "JWT",
+            &[
+                ("签发", "sign"),
+                ("签发", "簽發"),
+                ("签发算法", "sign_alg"),
+                ("签发算法", "簽發演算法"),
+                ("验证", "verify"),
+                ("验证", "驗證"),
+                ("仅解码", "decode_unverified"),
+                ("仅解码", "僅解碼"),
+            ],
+        );
+
+        self.add_module_aliases(
+            "日志",
+            &[
+                ("设置级别", "set_level"),
+                ("设置级别", "設定級別"),
+                ("设置级别", "設置級別"),
+                ("设置格式", "set_format"),
+                ("设置格式", "設定格式"),
+                ("设置格式", "設置格式"),
+                ("设置文件", "set_file"),
+                ("设置文件", "設定檔案"),
+                ("调试", "debug"),
+                ("调试", "除錯"),
+                ("信息", "info"),
+                ("信息", "資訊"),
+                ("警告", "warn"),
+                ("错误", "error"),
+                ("错误", "錯誤"),
+                ("带字段", "with_fields"),
+                ("带字段", "帶欄位"),
+                ("带字段", "帶字段"),
+            ],
+        );
+
+        self.add_module_aliases(
+            "定时",
+            &[
+                ("校验", "validate"),
+                ("校验", "校驗"),
+                ("是否匹配", "matches"),
+                ("下次触发秒", "next_secs"),
+                ("下次触发秒", "下次觸發秒"),
+                ("下次触发文本", "next_text"),
+                ("下次触发文本", "下次觸發文本"),
+                ("解析详情", "describe"),
+                ("解析详情", "解析詳情"),
+            ],
+        );
+
+        self.add_module_aliases(
+            "加密",
+            &[
+                ("MD5哈希", "md5"),
+                ("SHA256哈希", "sha256"),
+                ("SHA512哈希", "sha512"),
+                ("Base64编码", "base64_encode"),
+                ("Base64解码", "base64_decode"),
+                ("HMAC_SHA256", "hmac_sha256"),
+            ],
+        );
+
+        self.add_module_aliases(
+            "HTTP",
+            &[
+                ("获取", "get"),
+                ("发送", "post"),
+                ("更新", "put"),
+                ("删除", "delete"),
+            ],
+        );
+
+        self.add_module_aliases(
+            "正则",
+            &[
+                ("是否匹配", "is_match"),
+                ("查找", "find"),
+                ("查找全部", "find_all"),
+                ("全部替换", "replace_all"),
+                ("切割", "split"),
+            ],
+        );
+
+        self.add_module_aliases(
+            "操作系统",
+            &[
+                ("获取环境变量", "getenv"),
+                ("设置环境变量", "setenv"),
+                ("当前目录", "cwd"),
+                ("临时目录", "temp_dir"),
+                ("CPU核心数", "cpu_count"),
+                ("进程ID", "pid"),
+                ("退出程序", "exit"),
+            ],
+        );
+
+        self.add_module_aliases(
+            "压缩",
+            &[
+                ("压缩字符串", "compress_str"),
+                ("解压字符串", "decompress_str"),
+            ],
+        );
+
+        self.add_module_aliases(
+            "取消",
+            &[
+                ("创建", "new"),
+                ("带超时", "with_timeout"),
+                ("子令牌", "child"),
+                ("触发", "cancel"),
+                ("已取消", "is_cancelled"),
+                ("原因", "reason"),
+                ("剩余毫秒", "remaining_ms"),
+                ("释放", "drop"),
+            ],
+        );
     }
 
     /// 裸内存读写 —— 只给手写 C FFI 用。
