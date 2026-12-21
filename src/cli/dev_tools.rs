@@ -284,7 +284,7 @@ pub fn cmd_new(name: String, template: String, dir: Option<PathBuf>) -> Result<(
         "主程序.qi".to_string()
     };
     std::fs::write(target_dir.join(&main_name), main_qi)?;
-    std::fs::write(target_dir.join("核心_测.qi"), test_qi)?;
+    std::fs::write(target_dir.join("核心_测试.qi"), test_qi)?;
     std::fs::write(
         target_dir.join(".gitignore"),
         "*.o\n*.ll\n*.db\ntarget/\nqi_packages/\n",
@@ -304,7 +304,7 @@ pub fn cmd_new(name: String, template: String, dir: Option<PathBuf>) -> Result<(
     );
     println!("  • {}", target_dir.join("qi.toml").display());
     println!("  • {}", target_dir.join(&main_name).display());
-    println!("  • {}", target_dir.join("核心_测.qi").display());
+    println!("  • {}", target_dir.join("核心_测试.qi").display());
     println!("\n下一步:");
     println!("  cd {}", target_dir.display());
     if matches!(tpl.as_str(), "lib" | "库") {
@@ -802,7 +802,11 @@ pub fn cmd_doc(path: PathBuf, output: Option<PathBuf>, public_only: bool) -> Res
                         continue;
                     }
                     walk(&p, out);
-                } else if nm.ends_with(".qi") && !nm.ends_with("_测.qi") {
+                } else if nm.ends_with(".qi")
+                    && !nm.ends_with("_测试.qi")
+                    && !nm.ends_with("_测.qi")
+                    && !nm.ends_with("_test.qi")
+                {
                     out.push(p);
                 }
             }

@@ -4832,12 +4832,20 @@ impl ModuleRegistry {
             "整数",                                           // conn_id (>0=成功)
         ));
 
-        // 连接 HTTP(Streamable) MCP server
+        // 连接 HTTP/HTTPS (Streamable) MCP server
         m.add_function(ModuleFunction::new(
             "连接http",
             "qi_mcpc_connect_http",
             vec!["字符串".to_string()], // base_url
             "整数",                     // conn_id (>0=成功)
+        ));
+
+        // 连接 HTTP/HTTPS (Streamable) MCP server（带自定义请求头 JSON，如 Bearer Token）
+        m.add_function(ModuleFunction::new(
+            "连接http带头",
+            "qi_mcpc_connect_http_with_headers",
+            vec!["字符串".to_string(), "字符串".to_string()], // base_url, headers_json
+            "整数",                                           // conn_id (>0=成功)
         ));
 
         // 发送 MCP 请求，返回 result 字段 JSON 串
