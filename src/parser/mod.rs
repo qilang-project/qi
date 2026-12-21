@@ -6,9 +6,10 @@ pub mod error;
 mod html;
 mod literal_scan;
 pub use literal_scan::{
-    char_literal_end, cn_char_literal_end, cn_hole_close, cn_hole_end, cn_quoted_string_close,
-    cn_quoted_string_end, interpolation_hole_close, interpolation_hole_end, quoted_string_close,
-    quoted_string_end, raw_string_end,
+    ascii_quoted_string_close_cn, ascii_quoted_string_end_cn, char_literal_end,
+    cn_char_literal_end, cn_hole_close, cn_hole_end, cn_quoted_string_close, cn_quoted_string_end,
+    interpolation_hole_close, interpolation_hole_end, quoted_string_close, quoted_string_end,
+    raw_string_end,
 };
 pub mod reserved;
 pub mod span;
@@ -605,9 +606,22 @@ impl Parser {
                 let ch = s[i..].chars().next().unwrap();
                 let len = ch.len_utf8();
                 if ch == '"' {
-                    // 整串原样复制。认得插值洞：`"${取(表, "甲")}"` 是一个串，
-                    // 洞里的 "甲" 不会把它提前截断（见 literal_scan）
-                    let end = quoted_string_end(bytes, i);
+                    // 整串原样复制。认得插值洞：`"${取(表, "甲")}"` 与 `"￥{取(表, "甲")}"`
+                    // 都是一个串，洞里的 "甲" 不会把外层串提前截断（见 literal_scan）
+                    let rest = &s[i..];
+                    let end = if rest.contains('￥')
+                        || rest.contains('¥')
+                        || rest.contains('｛')
+                        || rest.contains('【')
+                    {
+                        let slice_chars: Vec<char> = rest.chars().collect();
+                        let end_chars = ascii_quoted_string_end_cn(&slice_chars, 0);
+                        let byte_len: usize =
+                            slice_chars[..end_chars].iter().map(|c| c.len_utf8()).sum();
+                        i + byte_len
+                    } else {
+                        quoted_string_end(bytes, i)
+                    };
                     out.push_str(&s[i..end]);
                     i = end;
                     continue;
@@ -689,7 +703,7 @@ impl Parser {
                         }
                         continue;
                     }
-                    if c == '{' || c == '｛' {
+                    if matches!(c, '{' | '｛' | '【') {
                         if let Some(close) = cn_hole_close(content, k + 1) {
                             let hole_src: String = content[k + 1..close].iter().collect();
                             out.push('{');
@@ -708,14 +722,25 @@ impl Parser {
                 }
             }
 
-            /// 改写普通字符串（`"..."` / `“...”`）内部：仅 `${...}` / `$｛...｝` 洞内按代码递归归一化，
-            /// 其余正文逐字符保留（若源串为中文弯引号，正文里未转义的 ASCII `"` 自动补 `\"`）。
+            /// 改写普通字符串（`"..."` / `“...”`）内部：将 `${...}` / `$｛...｝` / `$【...】`
+            /// 及中文输入法 `Shift+4` 敲出的 `￥{...}` / `￥｛...｝` / `￥【...】`（含 `¥`）
+            /// 统一归一化为 `${...}`，并对洞内代码递归归一化；其余正文逐字符保留
+            /// （若源串为中文弯引号，正文里未转义的 ASCII `"` 自动补 `\"`）。
             fn write_plain_string_body(out: &mut String, content: &[char], from_cn_quotes: bool) {
                 let mut k = 0;
                 let m = content.len();
                 while k < m {
                     let c = content[k];
                     if c == '\\' {
+                        // `\￥{` / `\¥{` 转义为字面 `￥{` / `¥{`（不触发插值，也不留未知转义给词法器）
+                        if k + 2 < m
+                            && matches!(content[k + 1], '￥' | '¥')
+                            && matches!(content[k + 2], '{' | '｛' | '【')
+                        {
+                            out.push(content[k + 1]);
+                            k += 2;
+                            continue;
+                        }
                         out.push(c);
                         if k + 1 < m {
                             out.push(content[k + 1]);
@@ -725,7 +750,10 @@ impl Parser {
                         }
                         continue;
                     }
-                    if c == '$' && k + 1 < m && matches!(content[k + 1], '{' | '｛') {
+                    if matches!(c, '$' | '￥' | '¥')
+                        && k + 1 < m
+                        && matches!(content[k + 1], '{' | '｛' | '【')
+                    {
                         if let Some(close) = cn_hole_close(content, k + 2) {
                             let hole_src: String = content[k + 2..close].iter().collect();
                             out.push_str("${");
@@ -815,13 +843,13 @@ impl Parser {
                     continue;
                 }
 
-                // 3. 普通 ASCII 双引号串：正文原样，只递归归一化 `${...}` / `$｛...｝` 洞内代码
+                // 3. 普通 ASCII 双引号串：正文原样，只递归归一化 `${...}` / `￥{...}` 等插值洞内代码
                 if ch == '"' {
-                    let close = quoted_string_close(&chars, i);
+                    let close = ascii_quoted_string_close_cn(&chars, i);
                     let content_end = close.unwrap_or(n);
                     let content = &chars[i + 1..content_end];
-                    // 快路径：无 `$` 时整段原样复制，零开销
-                    if !content.contains(&'$') {
+                    // 快路径：无 `$` / `￥` / `¥` 时整段原样复制，零开销
+                    if !content.iter().any(|c| matches!(c, '$' | '￥' | '¥')) {
                         let end = close.map_or(n, |k| k + 1);
                         out.extend(&chars[i..end]);
                         i = end;

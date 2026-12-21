@@ -128,7 +128,7 @@ pub fn char_literal_end<T: Copy + Into<u32>>(s: &[T], start: usize) -> usize {
 }
 
 /// 中文弯双引号串 `“...”` 的闭引号下标（`start` 指向 `“`）；未闭合返回 `None`。
-/// 支持 `\` 转义与 `${...}` / `$｛...｝` 插值洞（洞里可嵌套引号和括号）。
+/// 支持 `\` 转义与 `${...}` / `$｛...｝` / `$【...】` / `￥{...}` / `￥｛...｝` / `￥【...】`（含 `¥`）插值洞。
 pub fn cn_quoted_string_close(chars: &[char], start: usize) -> Option<usize> {
     let n = chars.len();
     let mut i = start + 1;
@@ -136,7 +136,7 @@ pub fn cn_quoted_string_close(chars: &[char], start: usize) -> Option<usize> {
         match chars[i] {
             '\\' => i += 2,
             '”' => return Some(i),
-            '$' if i + 1 < n && matches!(chars[i + 1], '{' | '｛') => {
+            '$' | '￥' | '¥' if i + 1 < n && matches!(chars[i + 1], '{' | '｛' | '【') => {
                 i = cn_hole_end(chars, i + 2);
             }
             _ => i += 1,
@@ -150,7 +150,30 @@ pub fn cn_quoted_string_end(chars: &[char], start: usize) -> usize {
     cn_quoted_string_close(chars, start).map_or(chars.len(), |k| k + 1)
 }
 
-/// 中文/全角花括号插值洞的闭合下标（`start` 指向 `{` / `｛` 之后），返回配对 `}` / `｝` 下标。
+/// 归一化前的 ASCII 双引号串 `"..."` 闭引号下标（`start` 指向 `"`）；未闭合返回 `None`。
+/// 与 `quoted_string_close` 的区别在于同时识别中文输入法下的 `￥{...}` / `￥｛...｝` / `￥【...】`（含 `¥`、`$｛`、`$【`）插值洞。
+pub fn ascii_quoted_string_close_cn(chars: &[char], start: usize) -> Option<usize> {
+    let n = chars.len();
+    let mut i = start + 1;
+    while i < n {
+        match chars[i] {
+            '\\' => i += 2,
+            '"' => return Some(i),
+            '$' | '￥' | '¥' if i + 1 < n && matches!(chars[i + 1], '{' | '｛' | '【') => {
+                i = cn_hole_end(chars, i + 2);
+            }
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+/// 同 `ascii_quoted_string_close_cn`，返回闭引号 `"` **之后**的下标。
+pub fn ascii_quoted_string_end_cn(chars: &[char], start: usize) -> usize {
+    ascii_quoted_string_close_cn(chars, start).map_or(chars.len(), |k| k + 1)
+}
+
+/// 中文/全角花括号插值洞的闭合下标（`start` 指向 `{` / `｛` / `【` 之后），返回配对 `}` / `｝` / `】` 下标。
 pub fn cn_hole_close(chars: &[char], start: usize) -> Option<usize> {
     let n = chars.len();
     let mut depth = 1usize;
@@ -158,7 +181,7 @@ pub fn cn_hole_close(chars: &[char], start: usize) -> Option<usize> {
     while i < n {
         match chars[i] {
             '\\' => i += 2,
-            '"' => i = quoted_string_end(chars, i),
+            '"' => i = ascii_quoted_string_end_cn(chars, i),
             '“' => i = cn_quoted_string_end(chars, i),
             '`' => i = raw_string_end(chars, i),
             '\'' => i = char_literal_end(chars, i),
@@ -286,5 +309,16 @@ mod tests {
     fn dollar_without_brace_is_text() {
         assert_eq!(end_both(r#""价格 $5" 尾"#), r#""价格 $5""#);
         assert_eq!(end_both(r#""字面 \${x}" 尾"#), r#""字面 \${x}""#);
+    }
+
+    #[test]
+    fn cn_yen_and_brackets_interpolation_scan() {
+        let s1 = chars(r#""键是 ￥{取(表, "甲")}" + 尾"#);
+        let e1: String = s1[..ascii_quoted_string_end_cn(&s1, 0)].iter().collect();
+        assert_eq!(e1, r#""键是 ￥{取(表, "甲")}""#);
+
+        let s2 = chars(r#"“住在 ￥｛取(表, “成都”)｝ 与 ￥【x】” + 尾"#);
+        let e2: String = s2[..cn_quoted_string_end(&s2, 0)].iter().collect();
+        assert_eq!(e2, r#"“住在 ￥｛取(表, “成都”)｝ 与 ￥【x】”"#);
     }
 }
