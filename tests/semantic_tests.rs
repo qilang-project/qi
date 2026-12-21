@@ -1,7 +1,6 @@
 //! Unit tests for Qi semantic analyzer module
 //! 测试语义分析器模块
 
-use qi_compiler::lexer::*;
 use qi_compiler::parser::*;
 use qi_compiler::semantic::*;
 

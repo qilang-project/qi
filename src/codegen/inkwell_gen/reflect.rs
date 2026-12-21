@@ -39,7 +39,14 @@ impl<'ctx> CodegenBackend<'ctx> {
     }
 
     /// 在 main 入口序言里 emit 全部反射登记调用（须已 position 到 main 的 entry 块）。
-    pub(super) fn emit_reflect_registration(&mut self) -> Result<(), String> {
+    /// 仅当程序实际导入或引用了 `反射` 时才生成登记代码，避免普通程序在启动时执行数百上千次无用注册。
+    pub(super) fn emit_reflect_registration(
+        &mut self,
+        programs: &[crate::parser::ast::Program],
+    ) -> Result<(), String> {
+        if !programs_use_reflection(programs) {
+            return Ok(());
+        }
         // ── 函数：名 + "参数类型, ... -> 返回类型" ──
         // HashMap 迭代无序 → 收集后按名字排序，输出跨运行确定。
         let mut fn_item: Vec<(String, String)> = Vec::new();
@@ -160,5 +167,132 @@ impl<'ctx> CodegenBackend<'ctx> {
 
     fn elem_display_name(&self, e: ElemType) -> String {
         self.type_display_name(e.scalar())
+    }
+}
+
+/// 检查整个编译单元是否实际导入或引用了 `标准库.反射`（含无导入直接 `反射.xxx()`）。
+fn programs_use_reflection(programs: &[crate::parser::ast::Program]) -> bool {
+    for p in programs {
+        for imp in &p.imports {
+            if imp.module_path.last().map(|s| s.as_str()) == Some("反射") {
+                return true;
+            }
+            if imp.alias.as_deref() == Some("反射") {
+                return true;
+            }
+        }
+        for stmt in &p.statements {
+            if node_mentions_reflection(stmt) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn node_mentions_reflection(node: &crate::parser::ast::AstNode) -> bool {
+    use crate::parser::ast::AstNode;
+    match node {
+        AstNode::IdentExpr(id) => id.name == "反射",
+        AstNode::MethodCallExpr(mc) => {
+            node_mentions_reflection(&mc.object)
+                || mc.arguments.iter().any(node_mentions_reflection)
+        }
+        AstNode::CallExpr(c) => {
+            c.module_qualifier.as_deref() == Some("反射")
+                || c.callee.starts_with("qi_reflect_")
+                || c.arguments.iter().any(node_mentions_reflection)
+        }
+        AstNode::FnDecl(f) => f.body.iter().any(node_mentions_reflection),
+        AstNode::MethodDecl(m) => m.body.iter().any(node_mentions_reflection),
+        AstNode::ExportFn(ef) => node_mentions_reflection(&ef.decl),
+        AstNode::BlockStmt(b) => b.statements.iter().any(node_mentions_reflection),
+        AstNode::IfStmt(i) => {
+            node_mentions_reflection(&i.condition)
+                || i.then_branch.iter().any(node_mentions_reflection)
+                || i.else_branch
+                    .as_ref()
+                    .is_some_and(|e| node_mentions_reflection(e))
+        }
+        AstNode::WhileStmt(w) => {
+            node_mentions_reflection(&w.condition) || w.body.iter().any(node_mentions_reflection)
+        }
+        AstNode::ForStmt(f) => {
+            node_mentions_reflection(&f.range) || f.body.iter().any(node_mentions_reflection)
+        }
+        AstNode::VarDecl(v) => v
+            .initializer
+            .as_ref()
+            .is_some_and(|e| node_mentions_reflection(e)),
+        AstNode::TupleDestructureDecl(t) => node_mentions_reflection(&t.initializer),
+        AstNode::AssignExpr(a) => {
+            node_mentions_reflection(&a.target) || node_mentions_reflection(&a.value)
+        }
+        AstNode::ReturnStmt(r) => r
+            .value
+            .as_ref()
+            .is_some_and(|e| node_mentions_reflection(e)),
+        AstNode::ExprStmt(e) => node_mentions_reflection(&e.expression),
+        AstNode::BinaryExpr(b) => {
+            node_mentions_reflection(&b.left) || node_mentions_reflection(&b.right)
+        }
+        AstNode::UnaryExpr(u) => node_mentions_reflection(&u.operand),
+        AstNode::ClosureExpr(c) => c.body.iter().any(node_mentions_reflection),
+        AstNode::TryStmt(t) => {
+            t.try_body.iter().any(node_mentions_reflection)
+                || t.catch_clauses
+                    .iter()
+                    .any(|c| c.body.iter().any(node_mentions_reflection))
+                || t.finally_body
+                    .as_ref()
+                    .is_some_and(|v| v.iter().any(node_mentions_reflection))
+        }
+        AstNode::MatchExpr(m) => {
+            node_mentions_reflection(&m.value)
+                || m.arms
+                    .iter()
+                    .any(|a| a.body.iter().any(node_mentions_reflection))
+        }
+        AstNode::FormatStringExpr(fs) => fs.parts.iter().any(|p| match p {
+            crate::parser::ast::FormatStringPart::Expr { expr, .. } => {
+                node_mentions_reflection(expr)
+            }
+            _ => false,
+        }),
+        AstNode::DeferStmt(d) => d.body.iter().any(node_mentions_reflection),
+        AstNode::FieldAccessExpr(fa) => node_mentions_reflection(&fa.object),
+        AstNode::IndexExpr(ix) => {
+            node_mentions_reflection(&ix.array) || node_mentions_reflection(&ix.index)
+        }
+        AstNode::ArrayLiteralExpr(a) => a.elements.iter().any(node_mentions_reflection),
+        AstNode::TupleLiteralExpr(t) => t.elements.iter().any(node_mentions_reflection),
+        AstNode::StructInitExpr(s) => s.fields.iter().any(|f| node_mentions_reflection(&f.value)),
+        AstNode::DictNewExpr(d) => d
+            .entries
+            .iter()
+            .any(|(k, v)| node_mentions_reflection(k) || node_mentions_reflection(v)),
+        AstNode::AwaitExpr(a) => node_mentions_reflection(&a.expression),
+        AstNode::SpawnExpr(s) => node_mentions_reflection(&s.expression),
+        AstNode::TryPropagateExpr(t) => node_mentions_reflection(&t.expression),
+        AstNode::NullCoalesceExpr(n) => {
+            node_mentions_reflection(&n.left) || node_mentions_reflection(&n.right)
+        }
+        AstNode::CastExpr(c) => node_mentions_reflection(&c.expression),
+        AstNode::StringConcatExpr(s) => {
+            node_mentions_reflection(&s.left) || node_mentions_reflection(&s.right)
+        }
+        AstNode::ThrowStmt(t) => node_mentions_reflection(&t.expression),
+        AstNode::SliceExpr(s) => {
+            node_mentions_reflection(&s.array)
+                || s.start
+                    .as_ref()
+                    .is_some_and(|e| node_mentions_reflection(e))
+                || s.end.as_ref().is_some_and(|e| node_mentions_reflection(e))
+        }
+        AstNode::ImplBlock(ib) => ib
+            .methods
+            .iter()
+            .any(|m| m.body.iter().any(node_mentions_reflection)),
+        _ => false,
     }
 }

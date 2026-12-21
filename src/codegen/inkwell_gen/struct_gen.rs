@@ -241,26 +241,41 @@ impl<'ctx> CodegenBackend<'ctx> {
             .ctx
             .i64_type()
             .const_int((field_count as u64) * 8, false);
-        // QI_ARC=1：走 RC 对象分配器（ptr-24 header + refcount=1 + 零初始化，
-        // 且绕开 memory_manager 的全局 RwLock）；关闭时保持 qi_runtime_alloc 不变。
-        let alloc_name = if self.arc_enabled() {
-            "qi_obj_alloc"
+        // QI_ARC=1：走 RC 对象分配器（ptr-24 header + refcount=1 + 零初始化）；
+        // 开启 QI_MEM_PROF=1 时走 qi_obj_alloc_typed 附带结构体中文名用于按类型内存剖析。
+        let base = if self.arc_enabled() && self.mem_prof {
+            let alloc = self
+                .module
+                .get_function("qi_obj_alloc_typed")
+                .ok_or_else(|| "运行时函数未声明: qi_obj_alloc_typed".to_string())?;
+            let ty_ptr = self.emit_immortal_string(&lit.struct_name, "qi.mem.ty")?;
+            let cs = self
+                .builder
+                .build_call(alloc, &[size.into(), ty_ptr.into()], "structmem")
+                .map_err(|e| e.to_string())?;
+            cs.try_as_basic_value()
+                .basic()
+                .ok_or_else(|| "qi_obj_alloc_typed 未返回指针".to_string())?
+                .into_pointer_value()
         } else {
-            "qi_runtime_alloc"
+            let alloc_name = if self.arc_enabled() {
+                "qi_obj_alloc"
+            } else {
+                "qi_runtime_alloc"
+            };
+            let alloc = self
+                .module
+                .get_function(alloc_name)
+                .ok_or_else(|| format!("运行时函数未声明: {}", alloc_name))?;
+            let cs = self
+                .builder
+                .build_call(alloc, &[size.into()], "structmem")
+                .map_err(|e| e.to_string())?;
+            cs.try_as_basic_value()
+                .basic()
+                .ok_or_else(|| "qi_runtime_alloc 未返回指针".to_string())?
+                .into_pointer_value()
         };
-        let alloc = self
-            .module
-            .get_function(alloc_name)
-            .ok_or_else(|| format!("运行时函数未声明: {}", alloc_name))?;
-        let cs = self
-            .builder
-            .build_call(alloc, &[size.into()], "structmem")
-            .map_err(|e| e.to_string())?;
-        let base = cs
-            .try_as_basic_value()
-            .basic()
-            .ok_or_else(|| "qi_runtime_alloc 未返回指针".to_string())?
-            .into_pointer_value();
 
         // ARC：先把「字面量没覆盖到的字符串字段」置 null（qi_runtime_alloc 不清零，
         // 否则后续字段赋值的旧值 release 会读到垃圾指针）。

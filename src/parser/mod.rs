@@ -1,5 +1,6 @@
 //! Chinese grammar parsing for Qi language using LALRPOP
 
+mod asi;
 pub mod ast;
 pub mod error;
 mod html;
@@ -309,9 +310,8 @@ mod error_format_tests {
 
     #[test]
     fn reports_reserved_word_as_variable_name() {
-        // 2.0 放开了 结果 / 列表 / 字节 这些只在类型位置特殊的词，这里得用一个
-        // **仍然**保留的词。`类型` 是类型别名声明的关键字，跑不掉。
-        let src = "包 主程序;\n函数 入口() {\n    变量 类型: 整数 = 1;\n}\n";
+        // 精简后 `类型` 等 19 词已转为上下文关键字，这里用仍是硬保留字的 `返回` 测保留字报错提示。
+        let src = "包 主程序;\n函数 入口() {\n    变量 返回: 整数 = 1;\n}\n";
         let p = Parser::new();
         let err = p.parse_source(src).unwrap_err();
         let msg = format!("{}", err);
@@ -323,12 +323,38 @@ mod error_format_tests {
     /// 不能报「缺少 `)`」。指着一个根本没缺的括号，真正的原因一个字不提。
     #[test]
     fn reserved_word_hint_beats_missing_paren_hint() {
-        let src = "包 主程序;\n函数 甲(类型: 字符串) : 字符串 { 返回 类型; }\n";
+        let src = "包 主程序;\n函数 甲(返回: 字符串) : 字符串 { 返回 返回; }\n";
         let p = Parser::new();
         let err = p.parse_source(src).unwrap_err();
         let msg = format!("{}", err);
-        assert!(msg.contains("`类型` 是 qi 的保留字"), "{msg}");
+        assert!(msg.contains("`返回` 是 qi 的保留字"), "{msg}");
         assert!(!msg.contains("缺少 `)`"), "括号提示会盖住真正的原因：{msg}");
+    }
+
+    #[test]
+    fn contextual_keywords_usable_as_identifiers() {
+        let src = concat!(
+            "包 主程序\n",
+            "函数 处理(类型: 字符串, 超时: 整数): 整数 {\n",
+            "    变量 公开 = 1\n",
+            "    变量 异步 = 2\n",
+            "    变量 外部 = 3\n",
+            "    变量 选择 = 4\n",
+            "    变量 尝试 = 5\n",
+            "    变量 弱 = 6\n",
+            "    变量 在 = 7\n",
+            "    变量 特性 = 8\n",
+            "    变量 枚举 = 9\n",
+            "    变量 结构体 = 10\n",
+            "    变量 实现 = 11\n",
+            "    变量 导出 = 12\n",
+            "    返回 超时 + 公开 + 异步 + 外部 + 选择 + 尝试 + 弱 + 在 + 特性 + 枚举 + 结构体 + 实现 + 导出\n",
+            "}\n",
+            "函数 入口() {}\n",
+        );
+        Parser::new()
+            .parse_source(src)
+            .expect("all 17 contextual keywords should parse as ordinary identifiers");
     }
 
     /// 同一行里的意外标记不该怪到「上一行漏写 `;`」头上。
@@ -360,16 +386,15 @@ mod error_format_tests {
 
     #[test]
     fn reports_missing_semicolon_hint() {
-        // Parser sees `变量` on next line where it expected `;` after the assignment.
-        let src = "包 主程序;\n变量 x: 整数 = 1\n变量 y: 整数 = 2;\n";
+        // Two statements on the same line without `;` still trigger the semicolon hint
+        // (newlines now insert optional semicolons automatically).
+        let src = "包 主程序;\n变量 x: 整数 = 1 变量 y: 整数 = 2;\n";
         let p = Parser::new();
         let err = p.parse_source(src).unwrap_err();
         let msg = format!("{}", err);
         assert!(msg.contains("行"), "msg lacks line ref: {msg}");
-        // Should detect missing `;` rather than going down the reserved-word path
-        // (变量 isn't reserved in that sense).
         assert!(
-            msg.contains("漏写了 `;`") || msg.contains("漏写"),
+            msg.contains("期望 `;`") || msg.contains("漏写"),
             "msg lacks semicolon hint: {msg}"
         );
     }
@@ -377,7 +402,7 @@ mod error_format_tests {
     #[test]
     fn expected_list_truncates_when_huge() {
         // Triggering a position with many possible operators creates a >8 entry list.
-        let src = "包 主程序;\n变量 x: 整数 = 1\n变量 y: 整数 = 2;\n";
+        let src = "包 主程序;\n变量 x: 整数 = 1 变量 y: 整数 = 2;\n";
         let p = Parser::new();
         let err = p.parse_source(src).unwrap_err();
         let msg = format!("{}", err);
@@ -933,6 +958,16 @@ impl Parser {
                         i += 2;
                         continue;
                     }
+                    ('｜', Some('》')) => {
+                        out.push_str("|>    ");
+                        i += 2;
+                        continue;
+                    }
+                    ('|', Some('》')) | ('｜', Some('>')) => {
+                        out.push_str("|>  ");
+                        i += 2;
+                        continue;
+                    }
                     _ => {}
                 }
 
@@ -1338,6 +1373,7 @@ impl Parser {
         // 放在归一化链末尾：前面的冒号/模板/else-if 各 pass 都按原始 `"..."` 串工作
         // （它们久经测试），改写成 `f"..."` 后只剩 LALRPOP 接手（其洞内含引号由
         // f-string 词法 `\{[^}]*\}` 一段吞掉，安全）。
+        let cleaned = asi::insert_optional_semicolons(&cleaned);
         let cleaned = normalize_string_interpolation(&cleaned).map_err(ParseError::General)?;
 
         // Use LALRPOP-generated parser with cleaned string input

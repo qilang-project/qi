@@ -251,25 +251,32 @@ impl QiCompiler {
         // 运行时静默返回空值：真事是「保存后『已保存』永远不出现，cookie 却存对了」，
         // 没有任何报错，查了很久。off 档也拦它。
         let t = crate::phase_timer::mark("整理模块", t);
-        if run_type_check && std::env::var("QI_TYPECHECK").as_deref() != Ok("off") {
-            let hard_group: Vec<Vec<crate::semantic::type_checker::TypeError>> =
-                crate::semantic::analyze_unit_grouped(&programs)
-                    .into_iter()
-                    .map(|g| {
-                        g.into_iter()
-                            .filter(crate::semantic::unit_check::is_hard_error)
-                            .collect()
-                    })
-                    .collect();
-            let hard_count: usize = hard_group.iter().map(|g| g.len()).sum();
+        let tier = std::env::var("QI_TYPECHECK").unwrap_or_else(|_| "strict".to_string());
+        if run_type_check && tier != "off" {
+            // 一次语义分析同时完成硬错拦截与普通诊断，避免对整个编译单元跑两遍。
+            let err_groups = crate::semantic::analyze_unit_grouped(&programs);
+            let hard_count: usize = err_groups
+                .iter()
+                .map(|g| {
+                    g.iter()
+                        .filter(|e| crate::semantic::unit_check::is_hard_error(e))
+                        .count()
+                })
+                .sum();
             if hard_count > 0 {
-                for (group_id, group) in hard_group.iter().enumerate() {
+                for (group_id, group) in err_groups.iter().enumerate() {
                     let path = programs[group_id]
                         .source_path
                         .clone()
                         .unwrap_or_else(|| source_file.display().to_string());
-                    let source = std::fs::read_to_string(&path).unwrap_or_default();
+                    let mut source_cache: Option<String> = None;
                     for e in group {
+                        if !crate::semantic::unit_check::is_hard_error(e) {
+                            continue;
+                        }
+                        let source = source_cache.get_or_insert_with(|| {
+                            std::fs::read_to_string(&path).unwrap_or_default()
+                        });
                         eprintln!(
                             "{}",
                             crate::semantic::diag_render::render_diagnostic_line(
@@ -286,16 +293,7 @@ impl QiCompiler {
                     hard_count
                 )));
             }
-        }
 
-        // 档位：未设 → strict。off 在上面的硬错块之后就不再往下走。
-        let tier = std::env::var("QI_TYPECHECK").unwrap_or_else(|_| "strict".to_string());
-        if run_type_check && tier != "off" {
-            // 分组而不是拉平：span 是各自文件内的字节偏移，每组对应一个编译单元
-            // （分析编译单元_分组 与 programs 一一对应），各读各的源码换算行列。
-            // 以前只读主文件，于是**导入模块里的报错全都不带文件行列**，一个
-            // 几十个文件的包里出一条，等于让人肉眼全库找。
-            let err_groups = crate::semantic::analyze_unit_grouped(&programs);
             let total: usize = err_groups.iter().map(|g| g.len()).sum();
             let group_sources: Vec<(String, String)> = if total > 0 {
                 programs

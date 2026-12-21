@@ -33,8 +33,13 @@ impl<'ctx> CodegenBackend<'ctx> {
 
         let n = arr.elements.len() as u64;
         let i64t = self.ctx.i64_type();
-        // (n+1) 槽：0 号存长度，其余存元素，每槽 8 字节
-        let size = i64t.const_int((n + 1) * 8, false);
+        // 布尔数组走 1 字节紧凑存储（8 字节长度头 + n 字节元素），其余每槽 8 字节
+        let total_bytes = if elem == ElemType::Bool {
+            8 + n
+        } else {
+            (n + 1) * 8
+        };
+        let size = i64t.const_int(total_bytes, false);
         // QI_ARC=1：数组本体走 RC 对象分配器（见 结构体.rs 同款注释）
         let alloc_name = if self.arc_enabled() {
             "qi_obj_alloc"
@@ -77,8 +82,8 @@ impl<'ctx> CodegenBackend<'ctx> {
             if self.arc_enabled() && v.is_pointer_value() {
                 self.arc_store_rc_slot(v, e, vt);
             }
-            // 元素偏移 +1（跳过长度头）
-            let slot = self.slot_ptr(base, elem_llvm, (i as u64) + 1)?;
+            // 元素偏移（布尔数组 1 字节紧凑步长，其余 8 字节步长）
+            let slot = self.elem_slot_ptr(base, elem, i as u64)?;
             let est = self
                 .builder
                 .build_store(slot, v)
@@ -125,14 +130,19 @@ impl<'ctx> CodegenBackend<'ctx> {
             .map_err(|e| e.to_string())?
             .into_int_value();
 
-        let slot_count = self
-            .builder
-            .build_int_add(n, i64t.const_int(1, false), "slots")
-            .map_err(|e| e.to_string())?;
-        let byte_count = self
-            .builder
-            .build_int_mul(slot_count, i64t.const_int(8, false), "bytes")
-            .map_err(|e| e.to_string())?;
+        let byte_count = if elem == ElemType::Bool {
+            self.builder
+                .build_int_add(n, i64t.const_int(8, false), "bytes")
+                .map_err(|e| e.to_string())?
+        } else {
+            let slot_count = self
+                .builder
+                .build_int_add(n, i64t.const_int(1, false), "slots")
+                .map_err(|e| e.to_string())?;
+            self.builder
+                .build_int_mul(slot_count, i64t.const_int(8, false), "bytes")
+                .map_err(|e| e.to_string())?
+        };
 
         let alloc_name = if self.arc_enabled() {
             "qi_obj_alloc"
@@ -162,10 +172,13 @@ impl<'ctx> CodegenBackend<'ctx> {
         // 元素区清零：ARC 开启时 qi_obj_alloc 已经走 alloc_zeroed（OS 零页延迟映射），
         // 再 memset 会把大数组白清零两遍并迫使全部物理页提前缺页。仅非 ARC 路径补清零。
         if !self.arc_enabled() {
-            let elem_bytes = self
-                .builder
-                .build_int_mul(n, i64t.const_int(8, false), "elembytes")
-                .map_err(|e| e.to_string())?;
+            let elem_bytes = if elem == ElemType::Bool {
+                n
+            } else {
+                self.builder
+                    .build_int_mul(n, i64t.const_int(8, false), "elembytes")
+                    .map_err(|e| e.to_string())?
+            };
             let first_elem = self.slot_ptr(base, i64t.into(), 1)?;
             self.builder
                 .build_memset(first_elem, 8, self.ctx.i8_type().const_zero(), elem_bytes)
@@ -195,14 +208,8 @@ impl<'ctx> CodegenBackend<'ctx> {
             .ok_or_else(|| "数组下标无值".to_string())?;
         let index = self.emit_index_check(base, index_as_int(iv)?)?;
 
-        // 元素偏移 = idx + 1（跳过长度头）
-        let one = self.ctx.i64_type().const_int(1, false);
-        let offset = self
-            .builder
-            .build_int_add(index, one, "idx1")
-            .map_err(|e| e.to_string())?;
         let elem_llvm = self.elem_llvm_type(elem);
-        let slot = self.slot_ptr_dyn(base, elem_llvm, offset)?;
+        let slot = self.elem_slot_ptr_dyn(base, elem, index)?;
         let v = self
             .builder
             .build_load(elem_llvm, slot, "arrget")
@@ -314,14 +321,19 @@ impl<'ctx> CodegenBackend<'ctx> {
             .builder
             .build_int_sub(end, start, "slice.newlen")
             .map_err(|e| e.to_string())?;
-        let slots = self
-            .builder
-            .build_int_add(new_len, one, "slice.slots")
-            .map_err(|e| e.to_string())?;
-        let bytes = self
-            .builder
-            .build_int_mul(slots, i64t.const_int(8, false), "slice.bytes")
-            .map_err(|e| e.to_string())?;
+        let bytes = if elem == ElemType::Bool {
+            self.builder
+                .build_int_add(new_len, i64t.const_int(8, false), "slice.bytes")
+                .map_err(|e| e.to_string())?
+        } else {
+            let slots = self
+                .builder
+                .build_int_add(new_len, one, "slice.slots")
+                .map_err(|e| e.to_string())?;
+            self.builder
+                .build_int_mul(slots, i64t.const_int(8, false), "slice.bytes")
+                .map_err(|e| e.to_string())?
+        };
 
         let alloc_name = if self.arc_enabled() {
             "qi_obj_alloc"
@@ -382,11 +394,7 @@ impl<'ctx> CodegenBackend<'ctx> {
             .builder
             .build_int_add(start, k, "src.idx")
             .map_err(|e| e.to_string())?;
-        let src_off1 = self
-            .builder
-            .build_int_add(src_off, one, "src.idx1")
-            .map_err(|e| e.to_string())?;
-        let src_slot = self.slot_ptr_dyn(src_base, elem_llvm, src_off1)?;
+        let src_slot = self.elem_slot_ptr_dyn(src_base, elem, src_off)?;
         let elem_val = self
             .builder
             .build_load(elem_llvm, src_slot, "slice.elem")
@@ -397,11 +405,7 @@ impl<'ctx> CodegenBackend<'ctx> {
         {
             self.arc_retain_any(elem_val, elem_qi);
         }
-        let dst_off1 = self
-            .builder
-            .build_int_add(k, one, "dst.idx1")
-            .map_err(|e| e.to_string())?;
-        let dst_slot = self.slot_ptr_dyn(dst_base, elem_llvm, dst_off1)?;
+        let dst_slot = self.elem_slot_ptr_dyn(dst_base, elem, k)?;
         let dst_st = self
             .builder
             .build_store(dst_slot, elem_val)
@@ -449,14 +453,8 @@ impl<'ctx> CodegenBackend<'ctx> {
             .ok_or_else(|| "数组下标无值".to_string())?;
         let index = self.emit_index_check(base, index_as_int(iv)?)?;
 
-        // 元素偏移 = idx + 1（跳过长度头，与读取一致）
-        let one = self.ctx.i64_type().const_int(1, false);
-        let offset = self
-            .builder
-            .build_int_add(index, one, "idx1")
-            .map_err(|e| e.to_string())?;
         let elem_llvm = self.elem_llvm_type(elem);
-        let slot = self.slot_ptr_dyn(base, elem_llvm, offset)?;
+        let slot = self.elem_slot_ptr_dyn(base, elem, index)?;
 
         let (mut v, vt) = self
             .emit_expr(value)?
@@ -543,6 +541,55 @@ impl<'ctx> CodegenBackend<'ctx> {
             self.builder
                 .build_in_bounds_gep(self.ctx.i64_type(), base, &[idx], "arrslot")
                 .map_err(|e| e.to_string())
+        }
+    }
+
+    /// 0-based 数组元素地址（常量下标）：`ElemType::Bool` 用 1 字节紧凑步长（`8 + idx`），
+    /// 其余元素沿用 8 字节槽步长（`(idx + 1) * 8`）。
+    pub(super) fn elem_slot_ptr(
+        &self,
+        base: PointerValue<'ctx>,
+        elem: ElemType,
+        idx: u64,
+    ) -> Result<PointerValue<'ctx>, String> {
+        if elem == ElemType::Bool {
+            let off = self.ctx.i64_type().const_int(8 + idx, false);
+            unsafe {
+                self.builder
+                    .build_in_bounds_gep(self.ctx.i8_type(), base, &[off], "boolslot")
+                    .map_err(|e| e.to_string())
+            }
+        } else {
+            let i64t = self.ctx.i64_type();
+            self.slot_ptr(base, i64t.into(), idx + 1)
+        }
+    }
+
+    /// 0-based 数组元素地址（动态下标）：`ElemType::Bool` 用 1 字节紧凑步长（`8 + idx`），
+    /// 其余元素沿用 8 字节槽步长（`(idx + 1) * 8`）。
+    pub(super) fn elem_slot_ptr_dyn(
+        &self,
+        base: PointerValue<'ctx>,
+        elem: ElemType,
+        idx: IntValue<'ctx>,
+    ) -> Result<PointerValue<'ctx>, String> {
+        let i64t = self.ctx.i64_type();
+        if elem == ElemType::Bool {
+            let off = self
+                .builder
+                .build_int_add(idx, i64t.const_int(8, false), "bidx")
+                .map_err(|e| e.to_string())?;
+            unsafe {
+                self.builder
+                    .build_in_bounds_gep(self.ctx.i8_type(), base, &[off], "boolslot")
+                    .map_err(|e| e.to_string())
+            }
+        } else {
+            let off = self
+                .builder
+                .build_int_add(idx, i64t.const_int(1, false), "idx1")
+                .map_err(|e| e.to_string())?;
+            self.slot_ptr_dyn(base, i64t.into(), off)
         }
     }
 }

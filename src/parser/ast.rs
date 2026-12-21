@@ -134,6 +134,40 @@ pub fn attach_fn_annotations(mut node: AstNode, attrs: Vec<Annotation>) -> AstNo
     node
 }
 
+/// 将顶层声明（函数/方法/结构体/枚举/特性）标记为公开（供消除可空 Visibility 冲突使用）。
+pub fn set_decl_public(mut node: AstNode) -> AstNode {
+    match &mut node {
+        AstNode::FnDecl(f) => f.visibility = Visibility::Public,
+        AstNode::MethodDecl(m) => m.visibility = Visibility::Public,
+        AstNode::StructDecl(s) => s.visibility = Visibility::Public,
+        AstNode::EnumDecl(e) => e.visibility = Visibility::Public,
+        AstNode::TraitDecl(t) => t.visibility = Visibility::Public,
+        _ => {}
+    }
+    node
+}
+
+/// 将函数/方法声明标记为异步并自动将返回类型包裹为 `未来<T>`。
+pub fn set_fn_async(mut node: AstNode) -> AstNode {
+    match &mut node {
+        AstNode::FnDecl(f) => {
+            f.is_async = true;
+            f.return_type = wrap_async_return(true, f.return_type.take());
+        }
+        AstNode::MethodDecl(m) => {
+            m.return_type = wrap_async_return(true, m.return_type.take());
+        }
+        _ => {}
+    }
+    node
+}
+
+/// 将结构体字段标记为公开。
+pub fn set_field_public(mut field: StructField) -> StructField {
+    field.visibility = Visibility::Public;
+    field
+}
+
 /// Function declaration
 #[derive(Debug, Clone)]
 pub struct FunctionDeclaration {
@@ -1413,4 +1447,41 @@ pub fn make_compound_assign_expr(
         }
         _ => Err("无效的赋值目标：只能给变量、字段或下标赋值"),
     }
+}
+
+/// 管道运算符脱糖：`x |> f` → `f(x)`，`x |> f(a, b)` → `f(x, a, b)`，`x |> m.f(a)` → `m.f(x, a)`，
+/// `x |> expr` → `expr(x)`（间接调用）。
+pub fn make_pipe_expr(lhs: AstNode, rhs: AstNode, span: Span) -> AstNode {
+    match rhs {
+        AstNode::CallExpr(mut c) => {
+            c.arguments.insert(0, lhs);
+            c.span = span;
+            AstNode::CallExpr(c)
+        }
+        AstNode::MethodCallExpr(mut mc) => {
+            mc.arguments.insert(0, lhs);
+            mc.span = span;
+            AstNode::MethodCallExpr(mc)
+        }
+        AstNode::IdentExpr(id) => AstNode::CallExpr(FunctionCallExpression {
+            module_qualifier: None,
+            callee: id.name,
+            type_arguments: vec![],
+            arguments: vec![lhs],
+            span,
+        }),
+        other => AstNode::IndirectCallExpr(IndirectCallExpression {
+            callee: Box::new(other),
+            arguments: vec![lhs],
+            span,
+        }),
+    }
+}
+
+/// 单表达式箭头体脱糖：`=> expr` → `{ 返回 expr; }`。
+pub fn make_arrow_body(expr: AstNode, span: Span) -> Vec<AstNode> {
+    vec![AstNode::ReturnStmt(ReturnStatement {
+        value: Some(Box::new(expr)),
+        span,
+    })]
 }

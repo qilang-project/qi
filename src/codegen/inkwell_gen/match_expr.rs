@@ -589,10 +589,10 @@ impl<'ctx> CodegenBackend<'ctx> {
         Ok(merged_result)
     }
 
-    /// 执行单个匹配分支体，并提取尾表达式的值（若末尾是 `表达式语句` 且块未终结）。
+    /// 执行单个匹配分支体，并提取尾表达式的值（若末尾是 `表达式语句` / `匹配` / `如果` 且块未终结）。
     /// ARC 纪律：若产出的是 BORROWED RC 值，在此立即 retain 为 OWNED(+1)，
     /// 保证无论后续释放枚举载荷绑定还是 PHI 合并，分支产出的 RC 值统一为 OWNED(+1)。
-    fn emit_match_arm_body(
+    pub(super) fn emit_match_arm_body(
         &mut self,
         stmts: &[AstNode],
         func: FunctionValue<'ctx>,
@@ -634,6 +634,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                 Ok(None) => Ok(None),
                 Err(e) => Err(e),
             },
+            AstNode::MatchExpr(_) | AstNode::IfStmt(_) => self.emit_expr(last),
             _ => self.emit_stmt(last, func).map(|_| None),
         };
         self.pop_scope_frame();
@@ -643,7 +644,7 @@ impl<'ctx> CodegenBackend<'ctx> {
 
     /// 合并所有非终结分支的值为 end_bb 的 PHI 节点；若含空分支或分支类型不兼容，
     /// 则视作语句式匹配：在各分支跳转前释放已持有的 OWNED RC 值并返回 Ok(None)。
-    fn merge_match_arm_values(
+    pub(super) fn merge_match_arm_values(
         &mut self,
         arm_vals: Vec<(BasicValueEnum<'ctx>, QiType, BasicBlock<'ctx>)>,
         has_empty_arm: bool,

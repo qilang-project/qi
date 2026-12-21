@@ -44,33 +44,49 @@ impl<'ctx> CodegenBackend<'ctx> {
                 // 构造/泛型结构体字面量）：先据注解期望生成，用其真实类型定槽 ——
                 // 覆盖规则②（有注解）与规则④（无注解，按参数反推实例）。
                 // 推断表达式类型 认不出这些表达式（返回 未知），必须先生成拿真实类型。
-                let init_val: Option<(inkwell::values::BasicValueEnum<'ctx>, QiType)> =
-                    match &vd.initializer {
-                        Some(init)
-                            if self.recognize_ctor_call(init).is_some()
-                                || self.is_generic_typed_expr(init)
-                                || matches!(&**init, AstNode::MatchExpr(_))
-                                || (annot_known.is_none()
-                                    && matches!(
-                                        &**init,
-                                        AstNode::ArrayLiteralExpr(_)
-                                            | AstNode::ArrayNewExpr(_)
-                                            | AstNode::SliceExpr(_)
-                                            | AstNode::TupleLiteralExpr(_)
-                                            | AstNode::DictNewExpr(_)
-                                            | AstNode::ClosureExpr(_)
-                                            | AstNode::IndirectCallExpr(_)
-                                            | AstNode::TryPropagateExpr(_)
-                                            | AstNode::NullCoalesceExpr(_)
-                                    )) =>
-                        {
-                            Some(
-                                self.emit_with_expected(init, annot_known)?
-                                    .ok_or_else(|| format!("变量 {} 初值无值", vd.name))?,
-                            )
-                        }
-                        _ => None,
-                    };
+                let init_val: Option<(inkwell::values::BasicValueEnum<'ctx>, QiType)> = match &vd
+                    .initializer
+                {
+                    Some(init)
+                        if self.recognize_ctor_call(init).is_some()
+                            || self.is_generic_typed_expr(init)
+                            || matches!(&**init, AstNode::MatchExpr(_) | AstNode::IfStmt(_))
+                            || (annot_known.is_some()
+                                && matches!(
+                                    &**init,
+                                    AstNode::CallExpr(c)
+                                        if c.module_qualifier.is_none()
+                                            && c.type_arguments.is_empty()
+                                            && matches!(
+                                                c.callee.as_str(),
+                                                "询问"
+                                                    | "尝试询问"
+                                                    | "异步询问"
+                                                    | "JSON解码"
+                                                    | "解码为"
+                                            )
+                                ))
+                            || (annot_known.is_none()
+                                && matches!(
+                                    &**init,
+                                    AstNode::ArrayLiteralExpr(_)
+                                        | AstNode::ArrayNewExpr(_)
+                                        | AstNode::SliceExpr(_)
+                                        | AstNode::TupleLiteralExpr(_)
+                                        | AstNode::DictNewExpr(_)
+                                        | AstNode::ClosureExpr(_)
+                                        | AstNode::IndirectCallExpr(_)
+                                        | AstNode::TryPropagateExpr(_)
+                                        | AstNode::NullCoalesceExpr(_)
+                                )) =>
+                    {
+                        Some(
+                            self.emit_with_expected(init, annot_known)?
+                                .ok_or_else(|| format!("变量 {} 初值无值", vd.name))?,
+                        )
+                    }
+                    _ => None,
+                };
 
                 let init_type = match &init_val {
                     Some((_, vt)) => Some(*vt),
@@ -682,16 +698,23 @@ impl<'ctx> CodegenBackend<'ctx> {
         self.branch_if_unterminated(step_bb)?;
 
         // step：自增 + 回测（体内全路径 return/跳出 时不可达，仍合法）
+        // 半开区间（!inclusive）满足 cur < end <= i64::MAX，cur + 1 必不有符号溢出（nsw），
+        // 给 LLVM SCEV/LoopVectorize 提供准确归纳变量边界以消解越界检查与触发 SIMD。
         self.builder.position_at_end(step_bb);
         let cur2 = self
             .builder
             .build_load(i64t, ivar, "i")
             .map_err(|e| e.to_string())?
             .into_int_value();
-        let next = self
-            .builder
-            .build_int_add(cur2, i64t.const_int(1, false), "inc")
-            .map_err(|e| e.to_string())?;
+        let next = if !inclusive {
+            self.builder
+                .build_int_nsw_add(cur2, i64t.const_int(1, false), "inc")
+                .map_err(|e| e.to_string())?
+        } else {
+            self.builder
+                .build_int_add(cur2, i64t.const_int(1, false), "inc")
+                .map_err(|e| e.to_string())?
+        };
         self.builder
             .build_store(ivar, next)
             .map_err(|e| e.to_string())?;
@@ -846,6 +869,29 @@ impl<'ctx> CodegenBackend<'ctx> {
         if let Some((k_elem, v_elem)) = at.dict_key_val() {
             return self.emit_for_dict(f, func, av, at, k_elem, v_elem);
         }
+        // `对于 字 在 文本` / `对于 (i, 字) 在 文本`：按 Unicode 字符展开为临时 RC `数组<字符串>`
+        let (av, at, temp_chars_owned) = if at == QiType::String {
+            let ptrt = self.ctx.ptr_type(inkwell::AddressSpace::default());
+            let chars_fn = match self.module.get_function("qi_string_chars_array") {
+                Some(fnv) => fnv,
+                None => self.module.add_function(
+                    "qi_string_chars_array",
+                    ptrt.fn_type(&[ptrt.into()], false),
+                    None,
+                ),
+            };
+            let arr_v = self
+                .builder
+                .build_call(chars_fn, &[av.into()], "str.chars")
+                .map_err(|e| e.to_string())?
+                .try_as_basic_value()
+                .basic()
+                .ok_or_else(|| "qi_string_chars_array 未返回值".to_string())?;
+            self.arc_release_if_owned(av, at, &f.range);
+            (arr_v, QiType::Array(super::types::ElemType::Pointer), true)
+        } else {
+            (av, at, false)
+        };
         let Some(elem) = at.array_elem() else {
             let hint = if at == QiType::Int {
                 "\n  整数多半是**列表句柄**（分割 / 数据库查询 / 列表库 返回的都是）。\
@@ -854,7 +900,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                 ""
             };
             return Err(format!(
-                "`对于 {} 在 …` 只能遍历整数区间、数组或字典，这里是 {:?}{}",
+                "`对于 {} 在 …` 只能遍历整数区间、数组、字典或字符串，这里是 {:?}{}",
                 f.variable, at, hint
             ));
         };
@@ -864,7 +910,7 @@ impl<'ctx> CodegenBackend<'ctx> {
         // ARC：遍历期间**钉住**数组本体（隐藏槽里持一份引用，循环结束放掉）。
         let pin_slot = if self.arc_enabled() {
             let slot = self.arc_rc_slot(func, "each.pin")?;
-            if !self.expr_owns_rc(&f.range, at) {
+            if !temp_chars_owned && !self.expr_owns_rc(&f.range, at) {
                 self.arc_retain_any(base.into(), at);
             }
             self.builder
@@ -946,12 +992,8 @@ impl<'ctx> CodegenBackend<'ctx> {
 
         self.builder.position_at_end(body_bb);
         if let Some(eptr) = evar {
-            // 元素槽 = i + 1（跳过长度头）→ 载入循环变量
-            let offset = self
-                .builder
-                .build_int_add(cur, i64t.const_int(1, false), "each.idx1")
-                .map_err(|e| e.to_string())?;
-            let slot = self.slot_ptr_dyn(base, elem_llvm, offset)?;
+            // 元素槽（0-based 下标 cur：布尔数组 1 字节步长，其余 8 字节步长）→ 载入循环变量
+            let slot = self.elem_slot_ptr_dyn(base, elem, cur)?;
             let ev = self
                 .builder
                 .build_load(elem_llvm, slot, "each.elem")
@@ -985,7 +1027,7 @@ impl<'ctx> CodegenBackend<'ctx> {
             .into_int_value();
         let next = self
             .builder
-            .build_int_add(cur2, i64t.const_int(1, false), "each.inc")
+            .build_int_nsw_add(cur2, i64t.const_int(1, false), "each.inc")
             .map_err(|e| e.to_string())?;
         self.builder
             .build_store(ivar, next)

@@ -156,7 +156,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "qi_run",
-            "description": "Compile and run Qi (.qi) source code or a file (native or wasm compile check), returning stdout, stderr, and exit code.",
+            "description": "Compile and run Qi (.qi) source code or a file (native or wasm compile check), returning stdout, stderr, and exit code. Optionally enables ARC leak report, typed per-struct memory profiling, TLS CPU profiling (with self-time & SVG flamegraph), or crash stack traces.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -165,8 +165,31 @@ fn tool_definitions() -> Value {
                     "args": { "type": "array", "items": { "type": "string" }, "description": "Optional CLI arguments passed to the Qi program." },
                     "target": { "type": "string", "enum": ["native", "wasm"], "description": "Target mode: 'native' runs the executable; 'wasm' compiles to a .wasm module and verifies linking." },
                     "rc_report": { "type": "boolean", "description": "Set QI_RC_REPORT=1 to report live ARC objects/strings/closures at exit." },
+                    "mem_prof": { "type": "boolean", "description": "Set QI_MEM_PROF=1 & QI_RC_REPORT=1 for per-struct-type live/total bytes and TLS pool hit rate." },
+                    "profile": { "type": "boolean", "description": "Set QI_PROF=1 for TLS lock-free wall-inclusive + self-time CPU hotspots." },
+                    "flamegraph_svg": { "type": "string", "description": "Optional file path to write an interactive SVG flamegraph (implies profile=true)." },
+                    "stack_trace": { "type": "boolean", "description": "Set QI_DEBUG_STACK=1 for demangled Chinese crash backtraces." },
                     "cwd": { "type": "string", "description": "Optional working directory." },
                     "timeout_secs": { "type": "integer", "description": "Execution timeout in seconds (default 30, max 120)." }
+                }
+            }
+        },
+        {
+            "name": "qi_doctor",
+            "description": "Run all-in-one Qi diagnostics (static ARC reference-cycle detection + CPU hotspots with self-time & optional SVG flamegraph + typed RC leak/memory profiling), returning structured JSON.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "code": { "type": "string", "description": "Inline Qi source code to diagnose (mutually exclusive with file)." },
+                    "file": { "type": "string", "description": "Path to a .qi file to diagnose." },
+                    "args": { "type": "array", "items": { "type": "string" }, "description": "Optional CLI arguments passed to the program." },
+                    "cpu": { "type": "boolean", "description": "Enable CPU profiling (QI_PROF=1)." },
+                    "leak": { "type": "boolean", "description": "Enable RC leak check (QI_RC_REPORT=1)." },
+                    "mem_prof": { "type": "boolean", "description": "Enable per-struct-type memory breakdown (QI_MEM_PROF=1)." },
+                    "flamegraph_svg": { "type": "string", "description": "Optional path to emit an interactive SVG flamegraph (auto-enables CPU profiling)." },
+                    "folded": { "type": "string", "description": "Optional path to emit Brendan Gregg folded call stacks." },
+                    "timeout_secs": { "type": "integer", "description": "Optional graceful sampling timeout in seconds for long-running servers." },
+                    "cwd": { "type": "string", "description": "Optional working directory." }
                 }
             }
         },
@@ -212,7 +235,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "qi_examples",
-            "description": "Return verified minimal runnable Qi code templates for a topic (hello, struct, collections, async, json, llm, annotations, cancel, web, harness, wasm, or list).",
+            "description": "Return verified minimal runnable Qi code templates for a topic (hello, elegance, struct, collections, ergonomics, async, json, llm, annotations, cancel, web, liveview, harness, wasm, diagnostics, business, or list).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -227,6 +250,7 @@ fn dispatch_tool(name: &str, args: &Value) -> (String, bool) {
     let result = match name {
         "qi_check" => tool_check(args),
         "qi_run" => tool_run(args),
+        "qi_doctor" => tool_doctor(args),
         "qi_fmt" => tool_fmt(args),
         "qi_stdlib_list" => tool_stdlib_list(),
         "qi_stdlib_search" => tool_stdlib_search(args),
@@ -430,6 +454,36 @@ fn tool_run(args: &Value) -> Result<Value, String> {
     {
         cmd.env("QI_RC_REPORT", "1");
     }
+    if args
+        .get("mem_prof")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        cmd.env("QI_MEM_PROF", "1");
+        cmd.env("QI_RC_REPORT", "1");
+    }
+    if args
+        .get("profile")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        cmd.env("QI_PROF", "1");
+    }
+    if let Some(svg) = args
+        .get("flamegraph_svg")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        cmd.env("QI_PROF", "1");
+        cmd.env("QI_PROF_SVG", svg);
+    }
+    if args
+        .get("stack_trace")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        cmd.env("QI_DEBUG_STACK", "1");
+    }
     apply_cwd(&mut cmd, args, &file_path);
     let (exit_code, stdout, stderr, timed_out) =
         run_command_with_timeout(cmd, Duration::from_secs(timeout_secs))?;
@@ -441,6 +495,72 @@ fn tool_run(args: &Value) -> Result<Value, String> {
         "timed_out": timed_out,
         "stdout": stdout,
         "stderr": stderr
+    }))
+}
+
+fn tool_doctor(args: &Value) -> Result<Value, String> {
+    let (file_path, _tmp) = resolve_input_file(args)?;
+    let exe = current_qi_exe()?;
+    let mut cmd = Command::new(exe);
+    cmd.arg("doctor").arg(&file_path).arg("--json");
+
+    if args.get("cpu").and_then(Value::as_bool).unwrap_or(false) {
+        cmd.arg("--测CPU");
+    }
+    if args.get("leak").and_then(Value::as_bool).unwrap_or(false) {
+        cmd.arg("--查漏");
+    }
+    if args
+        .get("mem_prof")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        cmd.arg("--内存详情");
+    }
+    if let Some(svg) = args
+        .get("flamegraph_svg")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        cmd.arg("--火焰图").arg(svg);
+    }
+    if let Some(folded) = args
+        .get("folded")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        cmd.arg("--folded").arg(folded);
+    }
+    let sample_timeout = args
+        .get("timeout_secs")
+        .and_then(Value::as_u64)
+        .map(|s| s.clamp(1, 90));
+    if let Some(secs) = sample_timeout {
+        cmd.arg("--超时").arg(secs.to_string());
+    }
+    if let Some(prog_args) = args.get("args").and_then(Value::as_array) {
+        if !prog_args.is_empty() {
+            cmd.arg("--");
+            for a in prog_args {
+                if let Some(s) = a.as_str() {
+                    cmd.arg(s);
+                }
+            }
+        }
+    }
+    apply_cwd(&mut cmd, args, &file_path);
+    let wall_limit = sample_timeout.map(|s| s + 30).unwrap_or(60).min(120);
+    let (exit_code, stdout, stderr, timed_out) =
+        run_command_with_timeout(cmd, Duration::from_secs(wall_limit))?;
+
+    let report: Option<Value> = serde_json::from_str(stdout.trim()).ok();
+    Ok(json!({
+        "ok": exit_code == 0 && !timed_out,
+        "exit_code": exit_code,
+        "timed_out": timed_out,
+        "report": report,
+        "stdout": if report.is_none() { Value::String(stdout) } else { Value::Null },
+        "stderr": stderr,
     }))
 }
 
@@ -588,14 +708,23 @@ fn tool_stdlib_search(args: &Value) -> Result<Value, String> {
 }
 
 fn tool_keywords() -> Result<Value, String> {
+    let hard_reserved: Vec<&str> = RESERVED_WORDS
+        .iter()
+        .copied()
+        .filter(|w| !CONTEXTUAL_WORDS.contains(w))
+        .collect();
     Ok(json!({
         "ok": true,
         "compiler_version": env!("CARGO_PKG_VERSION"),
+        "hard_reserved_count": hard_reserved.len(),
+        "hard_reserved_words": hard_reserved,
         "reserved_count": RESERVED_WORDS.len(),
         "reserved_words": RESERVED_WORDS,
+        "contextual_count": CONTEXTUAL_WORDS.len(),
         "contextual_words": CONTEXTUAL_WORDS,
         "syntax_highlights": {
-            "punctuation": "Default canonical style uses ASCII punctuation (`{ } ( ) ; , : =`). Full-width Chinese punctuation (`【】（）；，。：＝＋－＊／！＜＞＆｜＠？`) is supported as an optional IME convenience.",
+            "punctuation": "Default canonical style uses ASCII punctuation (`{ } ( ) ; , : =`). Semicolons at line ends are optional (ASI); full-width Chinese punctuation (`【】（）；，。：＝＋－＊／！＜＞＆｜＠？｜》`) is supported as an optional IME convenience.",
+            "chinese_elegance": "Natural Chinese syntax: `为 类型 实现 特性` (contextual `为`), possessive `的` member access (`自身的姓名`, `客人的年龄 = 20`, `列表的长度`, `颜色的红`; exact vars like `目的` win), struct shorthand `新建 客人 { 姓名, 年龄 }`, pipeline `x |> f |> g(a)` (`｜》`), single-expression `=>` for functions/methods/closures (with closure return-type inference), `如果 条件 { 甲 } 否则 { 乙 }` value expressions, expected-type inference omitting `::<T>` for `询问`/`尝试询问`/`异步询问`/`JSON解码`/`解码为`, native string SVO methods/properties (`.长度`/`.字数`/`.为空`/`.包含`/`.前缀`/`.后缀`/`.查找`/`.替换`/`.去空白`/`.转大写`/`.转小写`/`.取字`/`.第几字`/`.从字`/`.切分` -> `数组<字符串>`), and `对于 字 在 文本` Unicode character iteration.",
             "struct_literal": "Always use `新建 类型名 { 字段: 值 }`. Weak reference fields use `弱 字段: 类型` to break ARC cycles.",
             "collections": "`数组<T>()` / `[a, b]` (with slicing `a[1..4]`, `a[..2]`, `a[3..]`, `a[1 到 3]`), `新建 字典<K, V>()`, and typed function containers (`数组<函数(A): B>`, `字典<K, 函数(A): B>`) with direct calls `列表[0](x)` / `路由[\"k\"](x)` / `工厂()(x)`.",
             "defer": "`延迟 语句;` / `延迟 { ... }` runs LIFO on every function exit (normal return, `?` early return, `抛出` unwind). `延迟` is a contextual keyword.",
@@ -622,116 +751,184 @@ fn tool_examples(args: &Value) -> Result<Value, String> {
     let examples: &[(&str, &str, &str)] = &[
         (
             "hello",
-            "Minimal executable Qi program with string interpolation and full-width Chinese block option",
-            r#"包 主程序;
+            "Minimal executable Qi program with optional semicolons, string interpolation, and pipeline",
+            r#"包 主程序
+
+函数 翻倍(值: 整数): 整数 => 值 * 2
 
 函数 入口() {
-    变量 名字 = "奇语";
-    打印行("你好，${名字}！");
+    变量 名字 = "奇语"
+    打印行("你好，${名字}！3 翻倍 = ${3 |> 翻倍}")
+}
+"#,
+        ),
+        (
+            "elegance",
+            "All 2026.12 Chinese elegance features: optional semicolons, possessive 的, 为...实现..., struct shorthand, |>, =>, if-expr, omitted ::<T>, native string SVO & char loop, and contextual keywords",
+            r#"包 主程序
+
+特性 可问候 {
+    函数 问候(): 字符串
+}
+
+结构体 客人 {
+    姓名: 字符串,
+    年龄: 整数,
+}
+
+为 客人 实现 可问候 {
+    函数 问候(): 字符串 => "你好，${自身的姓名}"
+}
+
+函数 翻倍(值: 整数): 整数 => 值 * 2
+函数 加偏(值: 整数, 偏置: 整数): 整数 => 值 + 偏置
+
+函数 入口() {
+    变量 姓名 = "张三"
+    变量 年龄 = 17
+    变量 客人 = 新建 客人 { 姓名, 年龄 }
+    打印行(客人.问候())
+
+    变量 称呼 = 如果 客人的年龄 >= 18 { "成年人" } 否则 { "少年" }
+    客人的年龄 = 22
+    打印行("${称呼} -> ${客人的年龄}")
+
+    变量 翻三倍 = 闭包(值: 整数) => 值 * 3
+    变量 结果 = 3 |> 翻倍 |> 加偏(1) |> 翻三倍
+    打印行("管道=${结果}")
+
+    变量 文本 = JSON编码(客人)
+    变量 还原: 客人 = JSON解码(文本)
+    打印行("解码=${还原的姓名},${还原的年龄}")
+
+    变量 词表 = "  苹果,香蕉,橙子  ".去空白().切分(",")
+    打印行("词数=${词表的长度} 首=${词表[0]}")
+    对于 (位, 字) 在 "奇语" {
+        打印行("${位}:${字}")
+    }
+
+    // 上下文关键字（类型/超时/公开/选择/尝试/为/延迟/新建等）可自由命名
+    变量 类型 = "常规"
+    变量 超时 = 30
+    打印行("${类型}:${超时}")
 }
 "#,
         ),
         (
             "struct",
-            "Struct, receiver method, enum, and pattern matching",
-            r#"包 主程序;
+            "Struct shorthand, Chinese-ordered trait impl (`为 ... 实现 ...`), possessive `的` access, and pattern matching",
+            r#"包 主程序
 
 枚举 状态 {
     运行中,
     已完成(整数),
 }
 
-类型 计数器 {
+特性 可介绍 {
+    函数 介绍(): 字符串
+}
+
+结构体 计数器 {
     名称: 字符串,
     值: 整数,
 }
 
-函数 (自身 计数器) 增加(步长: 整数) : 整数 {
-    自身.值 = 自身.值 + 步长;
-    返回 自身.值;
+为 计数器 实现 可介绍 {
+    函数 介绍(): 字符串 => "${自身的名称}=${自身的值}"
+}
+
+函数 (自身 计数器) 增加(步长: 整数): 整数 {
+    自身的值 += 步长
+    返回 自身的值
 }
 
 函数 入口() {
-    变量 计 = 新建 计数器 { 名称: "demo", 值: 0 };
-    打印行("${计.名称}=${计.增加(5)}");
-    变量 s = 状态.已完成(42);
-    匹配 s {
-        运行中 => 打印行("running"),
-        已完成(n) => 打印行("done=${n}"),
+    变量 名称 = "演示"
+    变量 计 = 新建 计数器 { 名称, 值: 0 }
+    计.增加(5)
+    打印行(计.介绍())
+    变量 当前 = 状态.已完成(42)
+    匹配 当前 {
+        运行中 => 打印行("运行中"),
+        已完成(数) => 打印行("完成=${数}"),
     }
 }
 "#,
         ),
         (
             "collections",
-            "Generic arrays with slicing, dictionaries with destructuring loops, and direct calls on function containers",
-            r#"包 主程序;
+            "Generic arrays with slicing, native string SVO methods & char iteration, dictionaries, and direct calls on function containers",
+            r#"包 主程序
 
-函数 翻倍(x: 整数) : 整数 { 返回 x * 2; }
+函数 翻倍(值: 整数): 整数 => 值 * 2
 
 函数 入口() {
-    变量 偏移 = 10;
-    变量 处理器组: 数组<函数(整数): 整数> = [翻倍, 闭包(x: 整数): 整数 { 返回 x + 偏移; }];
-    打印行(处理器组[0](5));
-    打印行(处理器组[1](5));
+    变量 偏移 = 10
+    变量 处理器组: 数组<函数(整数): 整数> = [翻倍, 闭包(值: 整数) => 值 + 偏移]
+    打印行(处理器组[0](5))
+    打印行(处理器组[1](5))
 
-    变量 路由 = 新建 字典<字符串, 函数(整数): 整数>();
-    路由["双"] = 翻倍;
-    打印行(路由["双"](7));
+    变量 路由 = 新建 字典<字符串, 函数(整数): 整数>()
+    路由["双"] = 翻倍
+    打印行(路由["双"](7))
 
-    变量 数 = [10, 20, 30, 40, 50];
-    变量 切片 = 数[1..4];
-    对于 (i, v) 在 切片 {
-        打印行("${i}:${v}");
+    变量 数列 = [10, 20, 30, 40, 50]
+    变量 切片 = 数列[1..4]
+    对于 (位, 值) 在 切片 {
+        打印行("${位}:${值}")
     }
-    对于 (k, _) 在 路由 {
-        打印行("路由=${k}");
+    变量 词表 = "苹果,香蕉,橙子".切分(",")
+    打印行("切分=${词表的长度} 首项=${词表[0]}")
+    对于 字 在 "奇语" {
+        打印("[${字}]")
     }
+    打印行("")
 }
 "#,
         ),
         (
             "ergonomics",
-            "Defer cleanup (延迟), ? propagation, ?? coalescing, lightweight tuples, weak fields, and match range/OR patterns",
-            r#"包 主程序;
+            "Defer cleanup (延迟), ? propagation, ?? coalescing, if-value expr, pipeline, tuples, weak fields, and match ranges",
+            r#"包 主程序
 
-类型 部门 { 名称: 字符串, 成员: 数组<员工> }
-类型 员工 { 姓名: 字符串, 弱 所属部门: 部门 }
+结构体 部门 { 名称: 字符串, 成员: 数组<员工> }
+结构体 员工 { 姓名: 字符串, 弱 所属部门: 部门 }
 
-函数 除余(a: 整数, b: 整数) : 结果<(整数, 整数), 字符串> {
-    如果 b == 0 { 返回 败("除数为零"); }
-    返回 成((a / b, a % b));
+函数 除余(甲: 整数, 乙: 整数): 结果<(整数, 整数), 字符串> {
+    如果 乙 == 0 { 返回 败("除数为零") }
+    返回 成((甲 / 乙, 甲 % 乙))
 }
 
-函数 演示(a: 整数, b: 整数) : 结果<整数, 字符串> {
-    延迟 打印行("演示结束");
-    变量 (商, 余) = 除余(a, b)?;
+函数 演示(甲: 整数, 乙: 整数): 结果<整数, 字符串> {
+    延迟 打印行("演示结束")
+    变量 (商, 余) = 除余(甲, 乙)?
     变量 档位 = 匹配 商 {
         0 => "零",
         1..5 => "小",
         5 到 10 | 20 到 30 => "中",
         _ => "大",
-    };
-    打印行("商=${商} 余=${余} 档=${档位}");
-    变量 备注: 选项<字符串> = 无;
-    打印行(备注 ?? "默认备注");
-    返回 成(商 + 余);
+    }
+    变量 提示 = 如果 余 == 0 { "整除" } 否则 { "有余数" }
+    打印行("商=${商} 余=${余} 档=${档位} (${提示})")
+    变量 备注: 选项<字符串> = 无
+    打印行(备注 ?? "默认备注")
+    返回 成(商 + 余)
 }
 
 函数 入口() {
     匹配 演示(17, 5) {
-        成(v) => 打印行("总=${v}"),
-        败(e) => 打印行("错=${e}"),
+        成(值) => 打印行("总=${值}"),
+        败(错) => 打印行("错=${错}"),
     }
 }
 "#,
         ),
         (
             "json",
-            "Compile-time JSON编码 / JSON解码::<T> roundtrip for nested structs, Option, Enum, Array",
-            r#"包 主程序;
+            "Compile-time JSON编码 / JSON解码 with expected-type inference (omitting ::<T>)",
+            r#"包 主程序
 
-类型 任务 {
+结构体 任务 {
     标题: 字符串,
     完成: 布尔,
     备注: 选项<字符串>,
@@ -739,135 +936,202 @@ fn tool_examples(args: &Value) -> Result<Value, String> {
 }
 
 函数 入口() {
-    变量 t = 新建 任务 {
+    变量 事项 = 新建 任务 {
         标题: "发布新版本",
         完成: 真,
         备注: 有("已通过全部门禁"),
         标签: ["compiler", "mcp"],
-    };
-    变量 串 = JSON编码(t);
-    打印行(串);
-    变量 还原 = JSON解码::<任务>(串);
-    打印行(还原.标题);
+    }
+    变量 文本 = JSON编码(事项)
+    打印行(文本)
+    变量 还原: 任务 = JSON解码(文本)
+    打印行(还原的标题)
 }
 "#,
         ),
         (
             "annotations",
             "Compile-time @工具/@描述/@可选/@需审批 annotations with 工具模式/工具描述/工具风险",
-            r#"包 主程序;
+            r#"包 主程序
 
 @工具("查询订单状态")
 @需审批
-函数 查订单(@描述("订单编号") 单号: 字符串, @可选 @描述("包含物流") 含物流: 布尔 = 假) : 字符串 {
-    返回 单号;
-}
+函数 查订单(@描述("订单编号") 单号: 字符串, @可选 @描述("包含物流") 含物流: 布尔 = 假): 字符串 => 单号
 
 函数 入口() {
-    打印行(工具描述(查订单));
-    打印行(工具风险(查订单));
-    打印行(工具模式(查订单));
+    打印行(工具描述(查订单))
+    打印行(工具风险(查订单))
+    打印行(工具模式(查订单))
 }
 "#,
         ),
         (
             "cancel",
             "Hierarchical cancellation tokens with defer cleanup (works on native and WASM)",
-            r#"包 主程序;
+            r#"包 主程序
 
-导入 标准库.取消 作为 取消;
+导入 标准库.取消 作为 取消
 
 函数 入口() {
-    变量 父 = 取消.创建();
-    延迟 取消.释放(父);
-    变量 子 = 取消.子令牌(父);
-    延迟 取消.释放(子);
-    取消.触发(父, "user_abort");
-    打印行("已取消=${取消.已取消(子)} 原因=${取消.原因(子)}");
+    变量 父 = 取消.创建()
+    延迟 取消.释放(父)
+    变量 子 = 取消.子令牌(父)
+    延迟 取消.释放(子)
+    取消.触发(父, "user_abort")
+    打印行("已取消=${取消.已取消(子)} 原因=${取消.原因(子)}")
 }
 "#,
         ),
         (
             "async",
             "True M:N LLVM coroutines (未来<T> + 等待) and channels",
-            r#"包 主程序;
+            r#"包 主程序
 
-异步 函数 算平方(x: 整数) : 未来<整数> {
-    返回 x * x;
-}
+异步 函数 算平方(值: 整数): 未来<整数> => 值 * 值
 
 函数 入口() {
-    变量 f1 = 算平方(6);
-    变量 f2 = 算平方(7);
-    变量 和 = 等待 f1 + 等待 f2;
-    打印行("和=${和}");
+    变量 f1 = 算平方(6)
+    变量 f2 = 算平方(7)
+    变量 总和 = 等待 f1 + 等待 f2
+    打印行("和=${总和}")
 }
 "#,
         ),
         (
             "llm",
-            "Language-level LLM structured output 询问::<T>, streaming, and tape replay",
-            r#"包 主程序;
+            "Language-level LLM structured output 询问 (with expected-type inference), streaming, and tape replay",
+            r#"包 主程序
 
-导入 标准库.大模型 作为 大模型;
-导入 标准库.操作系统 作为 系统;
+导入 标准库.大模型 作为 大模型
+导入 标准库.操作系统 作为 系统
 
-类型 摘要 {
+结构体 摘要 {
     @描述("一句话结论") 结论: 字符串,
     @描述("置信度 0-100") 置信度: 整数,
 }
 
 函数 入口() {
-    变量 密钥 = 系统.获取环境变量("OPENAI_API_KEY");
-    变量 会话 = 大模型.创建会话("https://api.openai.com/v1", "gpt-4o-mini", 密钥);
-    变量 结: 摘要 = 询问::<摘要>(会话, "总结 Qi 语言的核心特点");
-    打印行("${结.结论} (${结.置信度}%)");
-    大模型.关闭会话(会话);
+    变量 密钥 = 系统.获取环境变量("OPENAI_API_KEY")
+    变量 会话 = 大模型.创建会话("https://api.openai.com/v1", "gpt-4o-mini", 密钥)
+    延迟 大模型.关闭会话(会话)
+    变量 结: 摘要 = 询问(会话, "总结 Qi 语言的核心特点")
+    打印行("${结的结论} (${结的置信度}%)")
 }
 "#,
         ),
         (
             "web",
-            "qi-web chained routing API (avoid common ports like 3000/8000/8080)",
-            r#"包 主程序;
+            "qi-web chained routing API returning 响应 (avoid common ports like 3000/8000/8080)",
+            r#"包 主程序
 
-导入 Web::{创建应用, 上下文, 文本响应};
+导入 Web::{应用, 上下文, 响应, 创建应用, 文本, JSON}
 
-函数 首页(c: 上下文) : 字符串 {
-    返回 文本响应(c, "你好，奇语 Web！");
-}
+函数 首页(上下文值: 上下文): 响应 => 文本("你好，奇语 Web！")
+函数 健康(上下文值: 上下文): 响应 => JSON("{\"ok\":true}")
 
 函数 入口() {
-    变量 端口 = 43719;
-    打印行("监听 http://127.0.0.1:${端口}");
+    变量 主机 = "127.0.0.1"
+    变量 端口 = 43719
+    打印行("监听 http://${主机}:${端口}")
     创建应用()
+        .配置(主机, 端口)
         .获取("/", 首页)
-        .运行(端口);
+        .获取("/health", 健康)
+        .运行()
+}
+"#,
+        ),
+        (
+            "liveview",
+            "qi-web LiveView using HTML{} structured block template, static CSS in <head>, and server timer push",
+            r#"包 主程序
+
+导入 标准库.JSON 作为 J
+导入 标准库.操作系统 作为 系统
+导入 Web::{
+    应用, 上下文, HTML块, 创建应用,
+    实时块路由带请求, 实时定时, 实时指令, 指令_标题
+}
+
+函数 订阅载荷(上下文值: 上下文): 字符串 => "{}"
+函数 准入(载荷JSON: 字符串): 字符串 => "guest"
+
+函数 初始状态(身份: 字符串, 载荷JSON: 字符串): 整数 {
+    变量 状态 = J.创建对象()
+    J.设置整数(状态, "计数", 0)
+    返回 状态
+}
+
+// 头部函数只发首屏一次：自定义 <title> 与外部样式表（不要把 <style> 拼进 渲染()）
+函数 页面头部(状态: 整数): 字符串 => `<title>奇语实时页</title>
+<link rel="stylesheet" href="/static/app.css">`
+
+函数 渲染(状态: 整数): HTML块 {
+    变量 计数 = J.获取整数(状态, "计数")
+    返回 HTML {
+        <div class="qi-card">
+            <h1>计数：{整数转字符串(计数)}</h1>
+            <div class="qi-row">
+                <button data-click="加一">+1</button>
+                <button class="ghost" data-click="归零" disabled={计数 == 0}>归零</button>
+            </div>
+        </div>
+    }
+}
+
+函数 处理事件(状态: 整数, 事件名: 字符串, 载荷JSON: 字符串): 整数 {
+    如果 事件名 == "加一" {
+        变量 新值 = J.获取整数(状态, "计数") + 1
+        J.设置整数(状态, "计数", 新值)
+        实时指令(状态, 指令_标题("计数 ${新值}"))
+    }
+    如果 事件名 == "归零" {
+        J.设置整数(状态, "计数", 0)
+        实时指令(状态, 指令_标题("奇语实时页"))
+    }
+    返回 状态
+}
+
+函数 处理参数(状态: 整数, 路径: 字符串, 查询JSON: 字符串): 整数 => 状态
+函数 处理消息(状态: 整数, 消息名: 字符串, 载荷JSON: 字符串): 整数 => 状态
+
+函数 入口() {
+    变量 主机 = "127.0.0.1"
+    变量 端口 = 43721
+    打印行("实时页 http://${主机}:${端口}/")
+    创建应用()
+        .配置(主机, 端口)
+        .静态目录("/static", 系统.当前目录() + "/static")
+        .实时块路由带请求("/", 订阅载荷, 准入, 初始状态,
+            渲染, 处理事件, 处理参数, 处理消息, 页面头部)
+        .运行()
 }
 "#,
         ),
         (
             "harness",
             "qi-harness v0.6 agent with split dynamic system prompt, cancellation token, and panic-isolated tools",
-            r#"包 主程序;
+            r#"包 主程序
 
 导入 Harness::{
     大模型, 配置系统提示, 配置时间感知, 开启会话, 关闭会话Harness,
     创建代理, 启用生产护栏, 设置取消令牌, 运行, 关闭代理
-};
-导入 Harness.运行配置::{创建超时运行取消令牌, 释放运行取消令牌};
+}
+导入 Harness.运行配置::{创建超时运行取消令牌, 释放运行取消令牌}
 
 函数 入口() {
-    变量 配置 = 配置系统提示(大模型("https://api.openai.com/v1", "sk-...", "gpt-4o-mini"), "你是严谨的助手。");
-    配置 = 配置时间感知(配置, "UTC+8");
-    变量 会话 = 开启会话(配置);
-    变量 令牌 = 创建超时运行取消令牌(30000);
-    变量 代理值 = 启用生产护栏(创建代理("助手", 会话));
-    代理值 = 设置取消令牌(代理值, 令牌);
-    打印行(运行(代理值, "今天星期几？"));
-    关闭代理(代理值);
-    释放运行取消令牌(令牌);
-    关闭会话Harness(会话);
+    变量 配置 = 大模型("https://api.openai.com/v1", "sk-...", "gpt-4o-mini")
+        |> 配置系统提示("你是严谨的助手。")
+        |> 配置时间感知("UTC+8")
+    变量 会话 = 开启会话(配置)
+    延迟 关闭会话Harness(会话)
+    变量 令牌 = 创建超时运行取消令牌(30000)
+    延迟 释放运行取消令牌(令牌)
+    变量 代理值 = 创建代理("助手", 会话)
+        |> 启用生产护栏
+        |> 设置取消令牌(令牌)
+    延迟 关闭代理(代理值)
+    打印行(运行(代理值, "今天星期几？"))
 }
 "#,
         ),
@@ -876,10 +1140,65 @@ fn tool_examples(args: &Value) -> Result<Value, String> {
             "Compile any pure Qi program to standalone WebAssembly (wasm32-wasip1)",
             r#"// Compile with: qi --target wasm compile hello.qi -o hello.wasm
 // Run with:     wasmtime hello.wasm
-包 主程序;
+包 主程序
 
 函数 入口() {
-    打印行("来自 WebAssembly 的奇语问候！");
+    打印行("来自 WebAssembly 的奇语问候！")
+}
+"#,
+        ),
+        (
+            "diagnostics",
+            "Runtime process stats (CPU%, RSS, heap snapshot/diff, goroutine dump, demangled backtrace, /debug/qi) & qi doctor / qi top",
+            r#"// CLI 诊断：
+//   qi doctor 程序.qi --火焰图 out.svg --内存详情
+//   QI_DEBUG_ADDR=127.0.0.1:46060 QI_MEM_PROF=1 qi run 程序.qi
+//   qi top --地址 http://127.0.0.1:46060
+包 主程序
+
+导入 标准库.进程统计
+
+结构体 订单 {
+    编号: 整数,
+    名称: 字符串,
+}
+
+函数 入口() {
+    进程统计.标记堆基线()
+    变量 单 = 新建 订单 { 编号: 1, 名称: "示例" }
+    打印行("订单=${单的名称} RSS=${进程统计.常驻内存字节()} CPU=${进程统计.CPU占比()}%")
+    打印行("堆快照: ${进程统计.堆快照JSON()}")
+    打印行("堆增量: ${进程统计.堆增量JSON()}")
+    打印行("协程转储: ${进程统计.协程转储JSON()}")
+}
+"#,
+        ),
+        (
+            "business",
+            "Built-in business stdlib modules: CSV, YAML, JWT (HS256), structured Logger, and 5-field Cron",
+            r#"包 主程序
+
+导入 标准库.CSV
+导入 标准库.YAML
+导入 标准库.JWT
+导入 标准库.日志
+导入 标准库.定时
+
+函数 入口() {
+    日志.设置级别("信息")
+    日志.设置格式("JSON")
+    日志.带字段("信息", "启动检查", `{"module":"business"}`)
+
+    变量 csv结果 = CSV.解析为对象("姓名,城市\n张三,成都")
+    变量 yaml结果 = YAML.解析("名称: 奇语\n端口: 43910\n")
+    打印行("CSV: ${csv结果}")
+    打印行("YAML: ${yaml结果}")
+
+    变量 令牌 = JWT.签发(`{"uid":1}`, "secret", 3600)
+    变量 验签 = JWT.验证(令牌, "secret")
+    变量 下次 = 定时.下次触发文本("*/15 * * * *")
+    打印行("JWT: ${验签}")
+    打印行("Cron 下次: ${下次}")
 }
 "#,
         ),
@@ -943,7 +1262,7 @@ mod tests {
         }))
         .unwrap();
         let tools = list["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 7);
+        assert_eq!(tools.len(), 8);
     }
 
     #[test]

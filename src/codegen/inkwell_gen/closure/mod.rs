@@ -139,11 +139,28 @@ impl<'ctx> CodegenBackend<'ctx> {
             })
             .collect();
         let param_name: Vec<String> = c.parameters.iter().map(|p| p.name.clone()).collect();
-        let ret_type = c
-            .return_type
-            .as_ref()
-            .map(|t| self.symbol.resolve_type(t))
-            .unwrap_or(QiType::Void);
+        let ret_type = if let Some(t) = c.return_type.as_ref() {
+            self.symbol.resolve_type(t)
+        } else if let [AstNode::ReturnStmt(ret)] = c.body.as_slice() {
+            // 单表达式箭头闭包 `闭包(x: 整数) => x * 2` 自动推断返回类型
+            if let Some(expr) = &ret.value {
+                self.symbol.enter_scope();
+                for (nm, ty) in param_name.iter().zip(param_types.iter()) {
+                    self.symbol.declare_var(nm, *ty);
+                }
+                let inferred = super::type_check::infer_expr_type(expr, &self.symbol);
+                self.symbol.exit_scope();
+                if inferred == QiType::Unknown {
+                    QiType::Void
+                } else {
+                    inferred
+                }
+            } else {
+                QiType::Void
+            }
+        } else {
+            QiType::Void
+        };
 
         // 扫自由变量（捕获）：body 里引用、且当前 变量表 有记录、非参数/非 body 内声明/非函数/非模块。
         let mut param_set: HashSet<String> = param_name.iter().cloned().collect();
@@ -896,6 +913,11 @@ impl<'ctx> CodegenBackend<'ctx> {
                 if self.var_table.contains_key(n) {
                     seen.insert(n.clone());
                     out.push(n.clone());
+                } else if n.contains('的') {
+                    // 中文属格成员访问（如 `客人的年龄`）：捕获其根变量 `客人`
+                    if let Some((rewritten, _)) = self.symbol.resolve_possessive_chain(n, id.span) {
+                        self.collect_free_idents(&rewritten, params, local, out, seen);
+                    }
                 }
             }
             AstNode::BinaryExpr(b) => {

@@ -583,7 +583,7 @@ fn emit_program(p: &FuzzProgram) -> String {
 
 /// 迭代次数保险丝。撞上说明生成器出了 bug（构造上不该发生），
 /// 这时丢弃这个程序而不是判失败 —— 免得测试挂死在这儿。
-const step_limit: u64 = 30_000;
+const STEP_LIMIT: u64 = 30_000;
 
 struct Evaluator<'a> {
     program: &'a FuzzProgram,
@@ -597,7 +597,7 @@ struct Aborted;
 impl Evaluator<'_> {
     fn count_step(&mut self) -> Result<(), Aborted> {
         self.steps += 1;
-        if self.steps > step_limit {
+        if self.steps > STEP_LIMIT {
             return Err(Aborted);
         }
         Ok(())
@@ -776,7 +776,7 @@ fn locate_runtime_archive() -> Option<PathBuf> {
 /// 这一条是踩出来的：第一版没有超时，参考求值器又错误地回滚了块内赋值，
 /// 于是「求值器说会停、真程序停不下来」，`Command::output` 直接阻塞，
 /// 300 个程序跑了 35 分钟毫无产出，表面上还像是编译慢。
-const per_prog_timeout: std::time::Duration = std::time::Duration::from_secs(20);
+const PER_PROG_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// 编译到可执行文件并运行，返回 stdout 的每一行
 fn compile_and_run(src_file: &Path, opt: OptimizationLevel) -> Result<Vec<String>, String> {
@@ -800,14 +800,14 @@ fn compile_and_run(src_file: &Path, opt: OptimizationLevel) -> Result<Vec<String
         match child.try_wait() {
             Ok(Some(st)) => break st,
             Ok(None) => {
-                if start_pos.elapsed() > per_prog_timeout {
+                if start_pos.elapsed() > PER_PROG_TIMEOUT {
                     let _ = child.kill();
                     let _ = child.wait();
                     return Err(format!(
                         "跑不完({})：超过 {} 秒还没退出。生成的程序构造上一定停机，\n\
                          所以这要么是循环被译错了，要么是生成器漏了一条终止性约束。",
                         opt,
-                        per_prog_timeout.as_secs()
+                        PER_PROG_TIMEOUT.as_secs()
                     ));
                 }
                 std::thread::sleep(std::time::Duration::from_millis(5));

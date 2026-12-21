@@ -395,7 +395,244 @@ impl<'ctx> CodegenBackend<'ctx> {
 
     // ───────────── RC 对象（结构体本体 / 数组本体）类型感知工具 ─────────────
 
-    /// 类型感知 retain：字符串 → qi_string_retain；结构体/数组 → qi_obj_retain；
+    /// 合成或复用内联友好的对象 retain 辅助函数 `qi.arc.obj_retain(ptr)`：
+    /// null / immortal 零 FFI 直接返回；普通 RC 对象（结构体/数组/装箱枚举，QI_OBJ_MAGIC）
+    /// 原地 monotonic atomicrmw +1；非 OBJ magic 走冷路径 `qi_obj_retain`（跨 magic 委托）。
+    pub(super) fn arc_obj_retain_helper(&mut self) -> FunctionValue<'ctx> {
+        const NAME: &str = "qi.arc.obj_retain";
+        if let Some(f) = self.module.get_function(NAME) {
+            return f;
+        }
+        let ptrt = self.ctx.ptr_type(inkwell::AddressSpace::default());
+        let i64t = self.ctx.i64_type();
+        let i8t = self.ctx.i8_type();
+        let f = self.module.add_function(
+            NAME,
+            self.ctx.void_type().fn_type(&[ptrt.into()], false),
+            Some(Linkage::Internal),
+        );
+        let saved_bb = self.builder.get_insert_block();
+        let saved_loc = self.dbg_suspend_loc();
+
+        let entry = self.ctx.append_basic_block(f, "entry");
+        let check_bb = self.ctx.append_basic_block(f, "check");
+        let rc_bb = self.ctx.append_basic_block(f, "rc");
+        let inc_bb = self.ctx.append_basic_block(f, "inc");
+        let slow_bb = self.ctx.append_basic_block(f, "slow");
+        let ret_bb = self.ctx.append_basic_block(f, "ret");
+
+        let p = f.get_nth_param(0).unwrap().into_pointer_value();
+        self.builder.position_at_end(entry);
+        let is_null = self.builder.build_is_null(p, "isnull").unwrap();
+        let _ = self
+            .builder
+            .build_conditional_branch(is_null, ret_bb, check_bb);
+
+        self.builder.position_at_end(check_bb);
+        let magic_ptr = unsafe {
+            self.builder
+                .build_gep(i8t, p, &[i64t.const_int((-24i64) as u64, true)], "mp")
+                .unwrap()
+        };
+        let magic = self
+            .builder
+            .build_load(i64t, magic_ptr, "magic")
+            .unwrap()
+            .into_int_value();
+        let is_obj = self
+            .builder
+            .build_int_compare(
+                IntPredicate::EQ,
+                magic,
+                i64t.const_int(0x5149_4F42_4A43_0001u64, false),
+                "isobj",
+            )
+            .unwrap();
+        let _ = self
+            .builder
+            .build_conditional_branch(is_obj, rc_bb, slow_bb);
+
+        self.builder.position_at_end(rc_bb);
+        let rc_ptr = unsafe {
+            self.builder
+                .build_gep(i8t, p, &[i64t.const_int((-16i64) as u64, true)], "rcp")
+                .unwrap()
+        };
+        let rc_val = self.builder.build_load(i64t, rc_ptr, "rc").unwrap();
+        if let Some(inst) = rc_val.as_instruction_value() {
+            let _ = inst.set_alignment(8);
+            let _ = inst.set_atomic_ordering(AtomicOrdering::Monotonic);
+        }
+        let is_imm = self
+            .builder
+            .build_int_compare(
+                IntPredicate::SGE,
+                rc_val.into_int_value(),
+                i64t.const_int(1u64 << 61, false),
+                "isimm",
+            )
+            .unwrap();
+        let _ = self
+            .builder
+            .build_conditional_branch(is_imm, ret_bb, inc_bb);
+
+        self.builder.position_at_end(inc_bb);
+        let _ = self.builder.build_atomicrmw(
+            AtomicRMWBinOp::Add,
+            rc_ptr,
+            i64t.const_int(1, false),
+            AtomicOrdering::Monotonic,
+        );
+        let _ = self.builder.build_unconditional_branch(ret_bb);
+
+        self.builder.position_at_end(slow_bb);
+        let slow = self.arc_runtime_fn("qi_obj_retain");
+        let call = self.builder.build_call(slow, &[p.into()], "").unwrap();
+        call.set_tail_call(true);
+        let _ = self.builder.build_unconditional_branch(ret_bb);
+
+        self.builder.position_at_end(ret_bb);
+        let _ = self.builder.build_return(None);
+
+        if let Some(b) = saved_bb {
+            self.builder.position_at_end(b);
+        }
+        self.dbg_restore_loc(saved_loc);
+        f
+    }
+
+    /// 合成或复用内联友好的对象 dec 辅助函数 `qi.arc.obj_dec(ptr) -> i64`：
+    /// - null → 0；
+    /// - QI_OBJ_MAGIC：Acquire 读 rc，若 `rc == 1`（唯一持有者）或 `rc >= IMMORTAL_RC` 直接返回 `rc`（免原子 RMW）；
+    ///   否则原地 `atomicrmw sub acq_rel` 返回旧值；
+    /// - 非 OBJ magic 走冷路径 `qi_obj_dec`（跨 magic 委托）。
+    pub(super) fn arc_obj_dec_helper(&mut self) -> FunctionValue<'ctx> {
+        const NAME: &str = "qi.arc.obj_dec";
+        if let Some(f) = self.module.get_function(NAME) {
+            return f;
+        }
+        let ptrt = self.ctx.ptr_type(inkwell::AddressSpace::default());
+        let i64t = self.ctx.i64_type();
+        let i8t = self.ctx.i8_type();
+        let f = self.module.add_function(
+            NAME,
+            i64t.fn_type(&[ptrt.into()], false),
+            Some(Linkage::Internal),
+        );
+        let saved_bb = self.builder.get_insert_block();
+        let saved_loc = self.dbg_suspend_loc();
+
+        let entry = self.ctx.append_basic_block(f, "entry");
+        let check_bb = self.ctx.append_basic_block(f, "check");
+        let rc_bb = self.ctx.append_basic_block(f, "rc");
+        let fast_ret_bb = self.ctx.append_basic_block(f, "fastret");
+        let dec_bb = self.ctx.append_basic_block(f, "dec");
+        let slow_bb = self.ctx.append_basic_block(f, "slow");
+        let null_bb = self.ctx.append_basic_block(f, "null");
+
+        let p = f.get_nth_param(0).unwrap().into_pointer_value();
+        self.builder.position_at_end(entry);
+        let is_null = self.builder.build_is_null(p, "isnull").unwrap();
+        let _ = self
+            .builder
+            .build_conditional_branch(is_null, null_bb, check_bb);
+
+        self.builder.position_at_end(null_bb);
+        let _ = self.builder.build_return(Some(&i64t.const_zero()));
+
+        self.builder.position_at_end(check_bb);
+        let magic_ptr = unsafe {
+            self.builder
+                .build_gep(i8t, p, &[i64t.const_int((-24i64) as u64, true)], "mp")
+                .unwrap()
+        };
+        let magic = self
+            .builder
+            .build_load(i64t, magic_ptr, "magic")
+            .unwrap()
+            .into_int_value();
+        let is_obj = self
+            .builder
+            .build_int_compare(
+                IntPredicate::EQ,
+                magic,
+                i64t.const_int(0x5149_4F42_4A43_0001u64, false),
+                "isobj",
+            )
+            .unwrap();
+        let _ = self
+            .builder
+            .build_conditional_branch(is_obj, rc_bb, slow_bb);
+
+        self.builder.position_at_end(rc_bb);
+        let rc_ptr = unsafe {
+            self.builder
+                .build_gep(i8t, p, &[i64t.const_int((-16i64) as u64, true)], "rcp")
+                .unwrap()
+        };
+        let rc_val = self.builder.build_load(i64t, rc_ptr, "rc").unwrap();
+        if let Some(inst) = rc_val.as_instruction_value() {
+            let _ = inst.set_alignment(8);
+            let _ = inst.set_atomic_ordering(AtomicOrdering::Acquire);
+        }
+        let rc_i = rc_val.into_int_value();
+        let is_imm = self
+            .builder
+            .build_int_compare(
+                IntPredicate::SGE,
+                rc_i,
+                i64t.const_int(1u64 << 61, false),
+                "isimm",
+            )
+            .unwrap();
+        let is_uniq = self
+            .builder
+            .build_int_compare(IntPredicate::EQ, rc_i, i64t.const_int(1, false), "uniq")
+            .unwrap();
+        let fast_ret = self.builder.build_or(is_imm, is_uniq, "fastret").unwrap();
+        let _ = self
+            .builder
+            .build_conditional_branch(fast_ret, fast_ret_bb, dec_bb);
+
+        self.builder.position_at_end(fast_ret_bb);
+        let _ = self.builder.build_return(Some(&rc_i));
+
+        self.builder.position_at_end(dec_bb);
+        let old = self
+            .builder
+            .build_atomicrmw(
+                AtomicRMWBinOp::Sub,
+                rc_ptr,
+                i64t.const_int(1, false),
+                AtomicOrdering::AcquireRelease,
+            )
+            .unwrap();
+        let _ = self.builder.build_return(Some(&old));
+
+        self.builder.position_at_end(slow_bb);
+        let slow = match self.module.get_function("qi_obj_dec") {
+            Some(df) => df,
+            None => {
+                self.module
+                    .add_function("qi_obj_dec", i64t.fn_type(&[ptrt.into()], false), None)
+            }
+        };
+        let call = self
+            .builder
+            .build_call(slow, &[p.into()], "slowdec")
+            .unwrap();
+        call.set_tail_call(true);
+        let slow_v = call.try_as_basic_value().basic().unwrap();
+        let _ = self.builder.build_return(Some(&slow_v));
+
+        if let Some(b) = saved_bb {
+            self.builder.position_at_end(b);
+        }
+        self.dbg_restore_loc(saved_loc);
+        f
+    }
+
+    /// 类型感知 retain：字符串 → qi.arc.str_retain；结构体/数组/装箱枚举 → qi.arc.obj_retain；
     /// 函数值（闭包 fat obj）→ qi_closure_retain（跨 magic 互认；全不符静默/警告
     /// 后泄漏）。其余类型不动作。
     pub(super) fn arc_retain_any(&mut self, v: BasicValueEnum<'ctx>, t: QiType) {
@@ -405,7 +642,7 @@ impl<'ctx> CodegenBackend<'ctx> {
         match t {
             QiType::String => self.arc_retain_str(v),
             QiType::Struct(_) | QiType::Array(_) | QiType::BoxedEnum(_) => {
-                let f = self.arc_runtime_fn("qi_obj_retain");
+                let f = self.arc_obj_retain_helper();
                 let _ = self
                     .builder
                     .build_call(f, &[v.into_pointer_value().into()], "");
@@ -647,8 +884,22 @@ impl<'ctx> CodegenBackend<'ctx> {
                         return ve.scalar() == QiType::String;
                     }
                 }
-                // 1) 结构体方法（返回约定 +1）；函数值字段以方法语法调用（fat call）同约定
+                // 原生字符串方法（替换/去空白/转大写/转小写/取字/第几字/取单字/从字）→ OWNED 新串
                 let recv = infer_expr_type(&mc.object, &self.symbol);
+                if recv == QiType::String {
+                    return matches!(
+                        mc.method_name.trim_start_matches(':'),
+                        "替换"
+                            | "去空白"
+                            | "转大写"
+                            | "转小写"
+                            | "取字"
+                            | "第几字"
+                            | "取单字"
+                            | "从字"
+                    );
+                }
+                // 1) 结构体方法（返回约定 +1）；函数值字段以方法语法调用（fat call）同约定
                 if let Some(idx) = recv.struct_index() {
                     if let Some(sig) =
                         self.symbol
@@ -714,8 +965,8 @@ impl<'ctx> CodegenBackend<'ctx> {
             AstNode::AwaitExpr(_) => true,
             // 通道接收：发送即转移 —— 发端 retain/转移的那 +1 随值移交接收方
             AstNode::ChannelRecvExpr(_) => true,
-            // 匹配表达式：各分支 RC 返回值统一在分支内 retain/转移，PHI 结果恒 OWNED(+1)
-            AstNode::MatchExpr(_) => true,
+            // 匹配/如果值表达式：各分支 RC 返回值统一在分支内 retain/转移，PHI 结果恒 OWNED(+1)
+            AstNode::MatchExpr(_) | AstNode::IfStmt(_) => true,
             AstNode::TupleLiteralExpr(_) | AstNode::SliceExpr(_) => true,
             // 其余（字面量 / 标识符 / 字段 / 数组元素 / 赋值值 …）→ BORROWED
             _ => false,
@@ -759,8 +1010,11 @@ impl<'ctx> CodegenBackend<'ctx> {
         if matches!(callee, "打印行" | "println" | "打印" | "print" | "printf") {
             return false;
         }
-        // 2.1) 工具模式(f) / 工具描述(f) / JSON编码(v)：返回编译期生成或合成的 rc=1 新字符串，自有。
-        if matches!(callee, "工具模式" | "工具描述" | "JSON编码") {
+        // 2.1) 工具模式(f) / 工具描述(f) / JSON编码(v) / 询问 / JSON解码 / 解码为：返回 rc=1 新字符串，自有。
+        if matches!(
+            callee,
+            "工具模式" | "工具描述" | "JSON编码" | "询问" | "JSON解码" | "解码为"
+        ) {
             return true;
         }
         // HTML 模板值包装器会拼出带内部类型标签的新字符串，返回 +1 OWNED。
@@ -887,8 +1141,8 @@ impl<'ctx> CodegenBackend<'ctx> {
             AstNode::AwaitExpr(_) => true,
             // 通道接收：发送即转移，+1 随值移交接收方
             AstNode::ChannelRecvExpr(_) => true,
-            // 匹配表达式：各分支 RC 返回值统一为 OWNED(+1)
-            AstNode::MatchExpr(_) => true,
+            // 匹配/如果值表达式：各分支 RC 返回值统一为 OWNED(+1)
+            AstNode::MatchExpr(_) | AstNode::IfStmt(_) => true,
             AstNode::TupleLiteralExpr(_) | AstNode::SliceExpr(_) => true,
             // 顶层函数名当值：镜像 生成表达式 的标识符分发 —— 变量/全局优先
             // （load → BORROWED），都不是且确是已登记函数 → 每次新建 fat obj（OWNED）
@@ -928,12 +1182,16 @@ impl<'ctx> CodegenBackend<'ctx> {
                         _ => false,
                     };
                 }
+                // 原生字符串 `s.切分(sep)` / `s.字符数组()` 返回新分配 OWNED `数组<字符串>`
+                let recv = infer_expr_type(&mc.object, &self.symbol);
+                if recv == QiType::String {
+                    return matches!(mc.method_name.trim_start_matches(':'), "切分" | "字符数组");
+                }
                 // 未来:: 静态方法 → future 指针，非对象
                 if matches!(mc.object.as_ref(), AstNode::IdentExpr(id) if id.name == "未来") {
                     return false;
                 }
                 // 结构体方法（返回约定 +1）；函数值字段以方法语法调用（fat call）同约定
-                let recv = infer_expr_type(&mc.object, &self.symbol);
                 if let Some(idx) = recv.struct_index() {
                     if let Some(sig) =
                         self.symbol
@@ -1129,18 +1387,16 @@ impl<'ctx> CodegenBackend<'ctx> {
             .map_err(|e| e.to_string())?;
 
         // dec：旧值 == 1 才走释放路径
+        // dec：旧值 == 1 才走释放路径（内联快路径，免 FFI 与唯一持有者原子 RMW）
         self.builder.position_at_end(body);
-        let dec = self
-            .module
-            .get_function("qi_obj_dec")
-            .ok_or("qi_obj_dec 未声明")?;
+        let dec = self.arc_obj_dec_helper();
         let old = self
             .builder
             .build_call(dec, &[p.into()], "old")
             .map_err(|e| e.to_string())?
             .try_as_basic_value()
             .basic()
-            .ok_or("qi_obj_dec 未返回")?
+            .ok_or("qi.arc.obj_dec 未返回")?
             .into_int_value();
         let last = self
             .builder
@@ -1226,18 +1482,16 @@ impl<'ctx> CodegenBackend<'ctx> {
             .build_conditional_branch(isnull, ret_bb, body)
             .map_err(|e| e.to_string())?;
 
+        // dec：旧值 == 1 才走释放路径（内联快路径，免 FFI 与唯一持有者原子 RMW）
         self.builder.position_at_end(body);
-        let dec = self
-            .module
-            .get_function("qi_obj_dec")
-            .ok_or("qi_obj_dec 未声明")?;
+        let dec = self.arc_obj_dec_helper();
         let old = self
             .builder
             .build_call(dec, &[p.into()], "old")
             .map_err(|e| e.to_string())?
             .try_as_basic_value()
             .basic()
-            .ok_or("qi_obj_dec 未返回")?
+            .ok_or("qi.arc.obj_dec 未返回")?
             .into_int_value();
         let last = self
             .builder
@@ -1378,4 +1632,135 @@ fn is_obj_type(t: QiType) -> bool {
             | QiType::FnValue(_)
             | QiType::BoxedEnum(_)
     )
+}
+
+/// 静态判定：函数/方法体是否能安全采用「借用 RC 形参」（省去序言 retain + 出口 release）。
+///
+/// 严格满足以下全部条件才返回 true（绝对无 UAF 风险）：
+/// 1. 不含任意普通函数/方法/间接调用、闭包、协程 spawn、await、defer、try/throw；
+///    （仅放行纯标量内建转换与纯只读数学/字符串长度）
+/// 2. 不修改目标形参变量本身（无 `param = ...`、无 `&param`、无 `param.添加/弹出`）；
+/// 3. 不写任何全局/字段/数组元素的 RC 槽（只允许给非目标局部变量或纯标量数组/字段槽赋值），
+///    保证不会通过别名释放调用方持有的唯一引用。
+pub(super) fn body_can_borrow_rc_param(body: &[AstNode], param_name: &str) -> bool {
+    body.iter().all(|n| node_borrow_safe(n, param_name))
+}
+
+fn node_borrow_safe(node: &AstNode, param: &str) -> bool {
+    match node {
+        AstNode::LiteralExpr(_)
+        | AstNode::IdentExpr(_)
+        | AstNode::BreakStmt(_)
+        | AstNode::ContinueStmt(_) => true,
+        AstNode::AddrOfExpr(a) => match a.expression.as_ref() {
+            AstNode::IdentExpr(id) => id.name != param,
+            _ => false,
+        },
+        AstNode::UnaryExpr(u) => node_borrow_safe(&u.operand, param),
+        AstNode::BinaryExpr(b) => {
+            node_borrow_safe(&b.left, param) && node_borrow_safe(&b.right, param)
+        }
+        AstNode::CastExpr(c) => node_borrow_safe(&c.expression, param),
+        AstNode::FieldAccessExpr(fa) => node_borrow_safe(&fa.object, param),
+        AstNode::IndexExpr(ix) => {
+            node_borrow_safe(&ix.array, param) && node_borrow_safe(&ix.index, param)
+        }
+        AstNode::VarDecl(vd) => {
+            vd.name != param
+                && vd
+                    .initializer
+                    .as_ref()
+                    .is_none_or(|e| node_borrow_safe(e, param))
+        }
+        AstNode::AssignExpr(a) => {
+            if !node_borrow_safe(&a.value, param) {
+                return false;
+            }
+            match a.target.as_ref() {
+                AstNode::IdentExpr(id) => id.name != param && is_pure_scalar_expr(&a.value),
+                AstNode::IndexExpr(ix) => {
+                    node_borrow_safe(&ix.array, param)
+                        && node_borrow_safe(&ix.index, param)
+                        && is_pure_scalar_expr(&a.value)
+                }
+                AstNode::FieldAccessExpr(fa) => {
+                    node_borrow_safe(&fa.object, param) && is_pure_scalar_expr(&a.value)
+                }
+                _ => false,
+            }
+        }
+        AstNode::CallExpr(c) => {
+            let pure_builtin = matches!(
+                c.callee.as_str(),
+                "整数转浮点数" | "int_to_float" | "浮点数转整数" | "float_to_int" | "字节长度"
+            );
+            pure_builtin && c.arguments.iter().all(|a| node_borrow_safe(a, param))
+        }
+        AstNode::MethodCallExpr(mc) => {
+            let pure_method = matches!(
+                mc.method_name.trim_start_matches(':'),
+                "字节长度"
+                    | "开方"
+                    | "绝对值"
+                    | "向上取整"
+                    | "向下取整"
+                    | "四舍五入"
+                    | "正弦"
+                    | "余弦"
+                    | "指数"
+                    | "自然对数"
+                    | "最大"
+                    | "最小"
+            );
+            pure_method
+                && node_borrow_safe(&mc.object, param)
+                && mc.arguments.iter().all(|a| node_borrow_safe(a, param))
+        }
+        AstNode::ReturnStmt(r) => r.value.as_ref().is_none_or(|e| node_borrow_safe(e, param)),
+        AstNode::ExprStmt(es) => node_borrow_safe(&es.expression, param),
+        AstNode::BlockStmt(b) => b.statements.iter().all(|s| node_borrow_safe(s, param)),
+        AstNode::IfStmt(i) => {
+            node_borrow_safe(&i.condition, param)
+                && i.then_branch.iter().all(|s| node_borrow_safe(s, param))
+                && i.else_branch
+                    .as_ref()
+                    .is_none_or(|e| node_borrow_safe(e, param))
+        }
+        AstNode::WhileStmt(w) => {
+            node_borrow_safe(&w.condition, param)
+                && w.body.iter().all(|s| node_borrow_safe(s, param))
+        }
+        AstNode::ForStmt(f) => {
+            f.variable != param
+                && node_borrow_safe(&f.range, param)
+                && f.body.iter().all(|s| node_borrow_safe(s, param))
+        }
+        _ => false,
+    }
+}
+
+/// 表达式在求值结果上一定是标量（整数/浮点/布尔），不会产生需要 RC 释放的旧槽值。
+fn is_pure_scalar_expr(node: &AstNode) -> bool {
+    match node {
+        AstNode::LiteralExpr(l) => !matches!(l.value, crate::parser::ast::LiteralValue::String(_)),
+        AstNode::UnaryExpr(u) => is_pure_scalar_expr(&u.operand),
+        AstNode::BinaryExpr(b) => {
+            !matches!(b.operator, BinaryOperator::Add)
+                || (is_pure_scalar_expr(&b.left) && is_pure_scalar_expr(&b.right))
+        }
+        AstNode::CastExpr(c) => matches!(
+            c.target_type,
+            crate::parser::ast::TypeNode::BasicType(
+                crate::parser::ast::BasicType::Int
+                    | crate::parser::ast::BasicType::Long
+                    | crate::parser::ast::BasicType::Float
+                    | crate::parser::ast::BasicType::Bool
+            )
+        ),
+        AstNode::CallExpr(c) => matches!(
+            c.callee.as_str(),
+            "整数转浮点数" | "int_to_float" | "浮点数转整数" | "float_to_int"
+        ),
+        _ => false,
+    }
 }

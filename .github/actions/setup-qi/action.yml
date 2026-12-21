@@ -1,0 +1,62 @@
+name: "Setup Qi (奇语)"
+description: "Install the Qi programming language compiler (qi) and runtime for CI/CD workflows (Linux, macOS, Windows)"
+author: "Qi Language Team"
+branding:
+  icon: "terminal"
+  color: "red"
+
+inputs:
+  version:
+    description: "Qi release version tag (e.g. 'latest' or 'v2026.12.16-1')"
+    required: false
+    default: "latest"
+  cache:
+    description: "Cache ~/.qi package cache directory"
+    required: false
+    default: "true"
+
+outputs:
+  version:
+    description: "Installed qi version string"
+    value: ${{ steps.verify.outputs.version }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Install Qi (Linux / macOS)
+      if: runner.os != 'Windows'
+      shell: bash
+      env:
+        QI_VERSION: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        if [ "$QI_VERSION" = "latest" ]; then
+          curl -fsSL https://raw.githubusercontent.com/qilang-project/qi/main/scripts/install.sh | bash
+        else
+          curl -fsSL https://raw.githubusercontent.com/qilang-project/qi/main/scripts/install.sh | bash -s -- --version "$QI_VERSION"
+        fi
+        echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+        echo "/usr/local/bin" >> "$GITHUB_PATH"
+
+    - name: Install Qi (Windows)
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        winget install --id qilang-project.qi --exact --silent --accept-package-agreements --accept-source-agreements
+
+    - name: Cache ~/.qi packages
+      if: inputs.cache == 'true'
+      uses: actions/cache@v4
+      with:
+        path: ~/.qi
+        key: qi-pkg-${{ runner.os }}-${{ hashFiles('**/qi.lock', '**/qi.toml') }}
+        restore-keys: |
+          qi-pkg-${{ runner.os }}-
+
+    - name: Verify installation
+      id: verify
+      shell: bash
+      run: |
+        VER="$(qi --version | head -n 1)"
+        echo "Installed: $VER"
+        echo "version=$VER" >> "$GITHUB_OUTPUT"

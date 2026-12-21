@@ -54,9 +54,12 @@ fi
 DST_BIN="$PREFIX/bin/qi"
 DST_LIBDIR="$PREFIX/lib/qi"
 DST_LIB="$DST_LIBDIR/libqi_runtime.a"
+DST_SHAREDIR="$PREFIX/share/qi"
+DST_LLDB="$DST_SHAREDIR/qi_lldb.py"
 
 SRC_BIN="$ROOT/target/release/qi"
 SRC_LIB="$ROOT/qi-runtime/target/release/libqi_runtime.a"
+SRC_LLDB="$ROOT/qi-vscode/debugger/qi_lldb.py"
 # GUI 版归档（可选）：make runtime-gui 编在独立 target 目录里，装成另一个名字。
 # 编译器只在程序导入 标准库.图形化 时才链它，见 qi/src/runtime_archive.rs。
 SRC_GUI_LIB="$ROOT/qi-runtime/target/gui/release/libqi_runtime.a"
@@ -140,9 +143,9 @@ MANUAL=""
 copy_to() {
     src="$1"; dst="$2"
     if [ -w "$(dirname "$dst")" ]; then
-        cp "$src" "$dst" && return 0
+        rm -f "$dst" && cp "$src" "$dst" && return 0
     elif sudo -n true 2>/dev/null; then
-        sudo cp "$src" "$dst" && return 0
+        sudo rm -f "$dst" && sudo cp "$src" "$dst" && return 0
     fi
     MANUAL="$MANUAL  sudo cp $src $dst
 "
@@ -178,6 +181,15 @@ if [ "$BIN_STALE" = 1 ]; then
     step "安装编译器 → $DST_BIN"
     if copy_to "$SRC_BIN" "$DST_BIN"; then
         ok "编译器已更新（$("$DST_BIN" --version 2>/dev/null | head -1)）"
+    fi
+fi
+
+if [ -f "$SRC_LLDB" ]; then
+    if [ ! -f "$DST_LLDB" ] || [ "$SRC_LLDB" -nt "$DST_LLDB" ]; then
+        mkdir -p "$DST_SHAREDIR" 2>/dev/null || true
+        if copy_to "$SRC_LLDB" "$DST_LLDB"; then
+            ok "LLDB 中文调试脚本已更新 → $DST_LLDB"
+        fi
     fi
 fi
 

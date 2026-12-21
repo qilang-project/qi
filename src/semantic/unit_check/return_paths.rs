@@ -79,6 +79,96 @@ fn block_terminates(stmts: &[AstNode]) -> bool {
     stmts.iter().any(stmt_terminates)
 }
 
+/// Whether a statement block definitely terminates or jumps out of the current
+/// block (including `跳出` / `继续` inside a loop), matching codegen's
+/// `cur_block_terminated()` check in `emit_match`.
+pub(super) fn block_terminates_or_jumps(stmts: &[AstNode]) -> bool {
+    stmts.iter().any(stmt_terminates_or_jumps)
+}
+
+fn stmt_terminates_or_jumps(node: &AstNode) -> bool {
+    match node {
+        AstNode::ReturnStmt(_)
+        | AstNode::ThrowStmt(_)
+        | AstNode::BreakStmt(_)
+        | AstNode::ContinueStmt(_) => true,
+        AstNode::BlockStmt(b) => block_terminates_or_jumps(&b.statements),
+        AstNode::IfStmt(s) => {
+            block_terminates_or_jumps(&s.then_branch)
+                && s.else_branch
+                    .as_deref()
+                    .is_some_and(stmt_terminates_or_jumps)
+        }
+        AstNode::LoopStmt(s) => !contains_break(&s.body),
+        AstNode::WhileStmt(s) => is_always_true(&s.condition) && !contains_break(&s.body),
+        AstNode::TryStmt(s) => {
+            let finally_exits = s
+                .finally_body
+                .as_deref()
+                .is_some_and(block_terminates_or_jumps);
+            let try_exits = block_terminates_or_jumps(&s.try_body)
+                && s.catch_clauses
+                    .iter()
+                    .all(|c| block_terminates_or_jumps(&c.body));
+            finally_exits || try_exits
+        }
+        AstNode::ExprStmt(e) => stmt_terminates_or_jumps(&e.expression),
+        AstNode::MatchExpr(m) => {
+            !m.arms.is_empty()
+                && m.arms
+                    .iter()
+                    .all(|arm| block_terminates_or_jumps(&arm.body))
+        }
+        AstNode::SelectExpr(s) => {
+            let mut arms = s
+                .cases
+                .iter()
+                .chain(s.default_case.iter())
+                .chain(s.timeout_case.iter())
+                .peekable();
+            arms.peek().is_some() && arms.all(|c| block_terminates_or_jumps(&c.body))
+        }
+        AstNode::CallExpr(call) => is_exit_name(&call.callee),
+        AstNode::MethodCallExpr(call) => is_exit_name(&call.method_name),
+        _ => false,
+    }
+}
+
+/// Whether a statement list contains a `返回` statement (outside nested closures/functions).
+pub(super) fn block_contains_return(stmts: &[AstNode]) -> bool {
+    stmts.iter().any(stmt_contains_return)
+}
+
+fn stmt_contains_return(node: &AstNode) -> bool {
+    match node {
+        AstNode::ReturnStmt(_) => true,
+        AstNode::BlockStmt(b) => block_contains_return(&b.statements),
+        AstNode::IfStmt(s) => {
+            block_contains_return(&s.then_branch)
+                || s.else_branch.as_deref().is_some_and(stmt_contains_return)
+        }
+        AstNode::WhileStmt(s) => block_contains_return(&s.body),
+        AstNode::LoopStmt(s) => block_contains_return(&s.body),
+        AstNode::ForStmt(s) => block_contains_return(&s.body),
+        AstNode::TryStmt(s) => {
+            block_contains_return(&s.try_body)
+                || s.catch_clauses
+                    .iter()
+                    .any(|c| block_contains_return(&c.body))
+                || s.finally_body.as_deref().is_some_and(block_contains_return)
+        }
+        AstNode::ExprStmt(e) => stmt_contains_return(&e.expression),
+        AstNode::MatchExpr(m) => m.arms.iter().any(|arm| block_contains_return(&arm.body)),
+        AstNode::SelectExpr(s) => s
+            .cases
+            .iter()
+            .chain(s.default_case.iter())
+            .chain(s.timeout_case.iter())
+            .any(|c| block_contains_return(&c.body)),
+        _ => false,
+    }
+}
+
 fn stmt_terminates(node: &AstNode) -> bool {
     match node {
         AstNode::ReturnStmt(_) | AstNode::ThrowStmt(_) => true,

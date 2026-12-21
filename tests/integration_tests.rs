@@ -1,7 +1,6 @@
 // Integration tests for the Qi compiler
 // These tests cover the full compilation pipeline from lexing to code generation
 
-use qi_compiler::lexer::TokenKind;
 use qi_compiler::parser::Parser;
 use qi_compiler::semantic::TypeChecker;
 

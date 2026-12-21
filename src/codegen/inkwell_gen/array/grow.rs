@@ -94,6 +94,8 @@ impl<'ctx> CodegenBackend<'ctx> {
     }
 
     /// `qi_array_prepare_mut(arr, extra, elem_rc, arc) -> arr'`，并把结果写回槽。
+    /// ARC 开启时内联快路径：唯一持有（`rc == 1`）且容量足够（`(len + extra + 1) * 8 <= size`）
+    /// 直接复用原指针，免跨 FFI 调用；扩容或写时复制才走冷路径 `qi_array_prepare_mut`。
     fn array_prepare_mut(
         &mut self,
         slot: PointerValue<'ctx>,
@@ -102,32 +104,219 @@ impl<'ctx> CodegenBackend<'ctx> {
     ) -> Result<PointerValue<'ctx>, String> {
         let ptrt = self.ctx.ptr_type(AddressSpace::default());
         let i64t = self.ctx.i64_type();
-        let f = match self.module.get_function("qi_array_prepare_mut") {
-            Some(f) => f,
-            None => self.module.add_function(
-                "qi_array_prepare_mut",
-                ptrt.fn_type(&[ptrt.into(), i64t.into(), i64t.into(), i64t.into()], false),
-                None,
-            ),
+        let is_bool = elem_qi == QiType::Bool;
+        let f = if is_bool {
+            match self.module.get_function("qi_array_prepare_mut_bool") {
+                Some(f) => f,
+                None => self.module.add_function(
+                    "qi_array_prepare_mut_bool",
+                    ptrt.fn_type(&[ptrt.into(), i64t.into(), i64t.into()], false),
+                    None,
+                ),
+            }
+        } else {
+            match self.module.get_function("qi_array_prepare_mut") {
+                Some(f) => f,
+                None => self.module.add_function(
+                    "qi_array_prepare_mut",
+                    ptrt.fn_type(&[ptrt.into(), i64t.into(), i64t.into(), i64t.into()], false),
+                    None,
+                ),
+            }
         };
         let old = self
             .builder
             .build_load(ptrt, slot, "arr.old")
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| e.to_string())?
+            .into_pointer_value();
         let elem_rc = u64::from(self.arc_enabled() && is_rc_type(elem_qi));
         let arc = u64::from(self.arc_enabled());
-        let new = self
-            .builder
-            .build_call(
-                f,
-                &[
+
+        if !self.arc_enabled() {
+            let call_args: Vec<inkwell::values::BasicMetadataValueEnum<'ctx>> = if is_bool {
+                vec![
+                    old.into(),
+                    i64t.const_int(extra, false).into(),
+                    i64t.const_int(arc, false).into(),
+                ]
+            } else {
+                vec![
                     old.into(),
                     i64t.const_int(extra, false).into(),
                     i64t.const_int(elem_rc, false).into(),
                     i64t.const_int(arc, false).into(),
-                ],
-                "arr.mut",
+                ]
+            };
+            let new = self
+                .builder
+                .build_call(f, &call_args, "arr.mut")
+                .map_err(|e| e.to_string())?
+                .try_as_basic_value()
+                .basic()
+                .ok_or_else(|| "qi_array_prepare_mut 未返回".to_string())?
+                .into_pointer_value();
+            self.builder
+                .build_store(slot, new)
+                .map_err(|e| e.to_string())?;
+            return Ok(new);
+        }
+
+        let func = self
+            .builder
+            .get_insert_block()
+            .and_then(|bb| bb.get_parent())
+            .ok_or_else(|| "array_prepare_mut：不在函数体内".to_string())?;
+        let i8t = self.ctx.i8_type();
+        let check_hdr_bb = self.ctx.append_basic_block(func, "arr.pm.hdr");
+        let check_cap_bb = self.ctx.append_basic_block(func, "arr.pm.cap");
+        let slow_bb = self.ctx.append_basic_block(func, "arr.pm.slow");
+        let done_bb = self.ctx.append_basic_block(func, "arr.pm.done");
+
+        let is_null = self
+            .builder
+            .build_is_null(old, "arr.isnull")
+            .map_err(|e| e.to_string())?;
+        self.builder
+            .build_conditional_branch(is_null, slow_bb, check_hdr_bb)
+            .map_err(|e| e.to_string())?;
+
+        self.builder.position_at_end(check_hdr_bb);
+        let magic_ptr = unsafe {
+            self.builder
+                .build_gep(i8t, old, &[i64t.const_int((-24i64) as u64, true)], "arr.mp")
+                .map_err(|e| e.to_string())?
+        };
+        let magic = self
+            .builder
+            .build_load(i64t, magic_ptr, "arr.magic")
+            .map_err(|e| e.to_string())?
+            .into_int_value();
+        let is_obj = self
+            .builder
+            .build_int_compare(
+                inkwell::IntPredicate::EQ,
+                magic,
+                i64t.const_int(0x5149_4F42_4A43_0001u64, false),
+                "arr.isobj",
             )
+            .map_err(|e| e.to_string())?;
+        let rc_ptr = unsafe {
+            self.builder
+                .build_gep(
+                    i8t,
+                    old,
+                    &[i64t.const_int((-16i64) as u64, true)],
+                    "arr.rcp",
+                )
+                .map_err(|e| e.to_string())?
+        };
+        let rc_val = self
+            .builder
+            .build_load(i64t, rc_ptr, "arr.rc")
+            .map_err(|e| e.to_string())?;
+        if let Some(inst) = rc_val.as_instruction_value() {
+            let _ = inst.set_alignment(8);
+            let _ = inst.set_atomic_ordering(inkwell::AtomicOrdering::Acquire);
+        }
+        let is_uniq = self
+            .builder
+            .build_int_compare(
+                inkwell::IntPredicate::EQ,
+                rc_val.into_int_value(),
+                i64t.const_int(1, false),
+                "arr.uniq",
+            )
+            .map_err(|e| e.to_string())?;
+        let uniq_obj = self
+            .builder
+            .build_and(is_obj, is_uniq, "arr.uniqobj")
+            .map_err(|e| e.to_string())?;
+        self.builder
+            .build_conditional_branch(uniq_obj, check_cap_bb, slow_bb)
+            .map_err(|e| e.to_string())?;
+
+        self.builder.position_at_end(check_cap_bb);
+        let head = self.slot_ptr(old, i64t.into(), 0)?;
+        let len_val = self
+            .builder
+            .build_load(i64t, head, "arr.pm.len")
+            .map_err(|e| e.to_string())?;
+        if let Some(inst) = len_val.as_instruction_value() {
+            self.tag_array_len_tbaa(inst);
+        }
+        let len = len_val.into_int_value();
+        let len_ok = self
+            .builder
+            .build_int_compare(
+                inkwell::IntPredicate::SGE,
+                len,
+                i64t.const_zero(),
+                "arr.lenok",
+            )
+            .map_err(|e| e.to_string())?;
+        let need_bytes = if is_bool {
+            self.builder
+                .build_int_add(len, i64t.const_int(extra + 8, false), "arr.nbytes")
+                .map_err(|e| e.to_string())?
+        } else {
+            let need_slots = self
+                .builder
+                .build_int_add(len, i64t.const_int(extra + 1, false), "arr.nslots")
+                .map_err(|e| e.to_string())?;
+            self.builder
+                .build_left_shift(need_slots, i64t.const_int(3, false), "arr.nbytes")
+                .map_err(|e| e.to_string())?
+        };
+        let cap_ptr = unsafe {
+            self.builder
+                .build_gep(
+                    i8t,
+                    old,
+                    &[i64t.const_int((-8i64) as u64, true)],
+                    "arr.capp",
+                )
+                .map_err(|e| e.to_string())?
+        };
+        let cap_bytes = self
+            .builder
+            .build_load(i64t, cap_ptr, "arr.cap")
+            .map_err(|e| e.to_string())?
+            .into_int_value();
+        let cap_ok = self
+            .builder
+            .build_int_compare(
+                inkwell::IntPredicate::SGE,
+                cap_bytes,
+                need_bytes,
+                "arr.capok",
+            )
+            .map_err(|e| e.to_string())?;
+        let fast_ok = self
+            .builder
+            .build_and(len_ok, cap_ok, "arr.fastok")
+            .map_err(|e| e.to_string())?;
+        self.builder
+            .build_conditional_branch(fast_ok, done_bb, slow_bb)
+            .map_err(|e| e.to_string())?;
+
+        self.builder.position_at_end(slow_bb);
+        let slow_args: Vec<inkwell::values::BasicMetadataValueEnum<'ctx>> = if is_bool {
+            vec![
+                old.into(),
+                i64t.const_int(extra, false).into(),
+                i64t.const_int(arc, false).into(),
+            ]
+        } else {
+            vec![
+                old.into(),
+                i64t.const_int(extra, false).into(),
+                i64t.const_int(elem_rc, false).into(),
+                i64t.const_int(arc, false).into(),
+            ]
+        };
+        let new = self
+            .builder
+            .build_call(f, &slow_args, "arr.mut")
             .map_err(|e| e.to_string())?
             .try_as_basic_value()
             .basic()
@@ -136,7 +325,17 @@ impl<'ctx> CodegenBackend<'ctx> {
         self.builder
             .build_store(slot, new)
             .map_err(|e| e.to_string())?;
-        Ok(new)
+        self.builder
+            .build_unconditional_branch(done_bb)
+            .map_err(|e| e.to_string())?;
+
+        self.builder.position_at_end(done_bb);
+        let phi = self
+            .builder
+            .build_phi(ptrt, "arr.ready")
+            .map_err(|e| e.to_string())?;
+        phi.add_incoming(&[(&old, check_cap_bb), (&new, slow_bb)]);
+        Ok(phi.as_basic_value().into_pointer_value())
     }
 
     /// `甲.添加(x)`：先求值（从左到右的直觉，也让 x 里读 甲 时看到的是旧样子），
@@ -184,9 +383,9 @@ impl<'ctx> CodegenBackend<'ctx> {
             .builder
             .build_int_add(len, i64t.const_int(1, false), "arr.len1")
             .map_err(|e| e.to_string())?;
-        // 第 len 个元素在第 len+1 号槽
-        let elem_llvm = self.elem_llvm_type(super::super::types::ElemType::from_scalar(elem_qi));
-        let slot = self.slot_ptr_dyn(arr, elem_llvm, new_len)?;
+        // 第 len 个元素（0-based 下标 = len）
+        let elem = super::super::types::ElemType::from_scalar(elem_qi);
+        let slot = self.elem_slot_ptr_dyn(arr, elem, len)?;
         let est = self
             .builder
             .build_store(slot, v)
@@ -249,9 +448,14 @@ impl<'ctx> CodegenBackend<'ctx> {
         self.emit_throw(&msg)?;
 
         self.builder.position_at_end(take_bb);
-        let elem_llvm = self.elem_llvm_type(super::super::types::ElemType::from_scalar(elem_qi));
-        // 末元素在第 len 号槽
-        let slot = self.slot_ptr_dyn(arr, elem_llvm, len)?;
+        let elem = super::super::types::ElemType::from_scalar(elem_qi);
+        let elem_llvm = self.elem_llvm_type(elem);
+        let new_len = self
+            .builder
+            .build_int_sub(len, i64t.const_int(1, false), "arr.len0")
+            .map_err(|e| e.to_string())?;
+        // 末元素（0-based 下标 = len - 1）
+        let slot = self.elem_slot_ptr_dyn(arr, elem, new_len)?;
         let v = self
             .builder
             .build_load(elem_llvm, slot, "arr.pop")
@@ -268,10 +472,6 @@ impl<'ctx> CodegenBackend<'ctx> {
                 .map_err(|e| e.to_string())?;
             self.tag_array_elem_tbaa(cst);
         }
-        let new_len = self
-            .builder
-            .build_int_sub(len, i64t.const_int(1, false), "arr.len0")
-            .map_err(|e| e.to_string())?;
         let hst = self
             .builder
             .build_store(head, new_len)

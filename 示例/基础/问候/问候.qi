@@ -1,12 +1,12 @@
-包 主程序;
+包 主程序
 
 // 无参数函数测试 | Function Without Parameters Test
 // 测试无参数函数定义和调用 | Test function definition and call without parameters
 
 函数 问候() {
-    打印("你好！欢迎使用Qi语言！");
+    打印("你好！欢迎使用Qi语言！")
 }
 
 函数 入口() {
-    问候();
+    问候()
 }

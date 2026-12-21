@@ -219,17 +219,29 @@ pub enum Commands {
         #[arg(short, long)]
         verbose: bool,
 
-        /// 启用内存监控 | Enable memory monitoring
+        /// 启用按类型内存剖析与泄漏报告（QI_MEM_PROF + QI_RC_REPORT）| Enable typed memory profiling
         #[arg(long)]
         memory: bool,
 
-        /// 启用性能分析 | Enable performance profiling
+        /// 启用 CPU 性能剖析（QI_PROF + self-time）| Enable CPU profiling
         #[arg(long)]
         profile: bool,
 
-        /// 启用堆栈跟踪 | Enable stack tracing
+        /// 启用崩溃/异常中文符号化调用栈 | Enable demangled stack traces & crash handler
         #[arg(long)]
         stack_trace: bool,
+
+        /// 性能剖析输出交互式 SVG 火焰图路径 | Write SVG flamegraph path
+        #[arg(long = "火焰图", alias = "flamegraph")]
+        flamegraph: Option<PathBuf>,
+
+        /// 启动 /debug/qi 实时诊断 HTTP 服务地址（如 127.0.0.1:46060）| Start /debug/qi HTTP server
+        #[arg(long = "诊断地址", alias = "debug-addr")]
+        debug_addr: Option<String>,
+
+        /// 以 LLDB 交互式调试器启动（自动加载 Qi 中文格式化脚本）| Launch under LLDB with Qi pretty-printers
+        #[arg(long)]
+        lldb: bool,
     },
 
     /// 先查语法再运行 | Check syntax, then run
@@ -349,6 +361,18 @@ pub enum Commands {
         #[arg(long = "查漏", alias = "leak")]
         leak: bool,
 
+        /// 导出交互式 CPU 火焰图 SVG（自动启用 CPU 剖析）| Emit interactive CPU flamegraph SVG
+        #[arg(long = "火焰图", alias = "flamegraph")]
+        flamegraph: Option<PathBuf>,
+
+        /// 导出 Brendan Gregg folded 调用栈文本 | Emit folded stack text
+        #[arg(long)]
+        folded: Option<PathBuf>,
+
+        /// 启用按结构体类型 + 字节数内存剖析（QI_MEM_PROF=1）| Enable per-type memory breakdown
+        #[arg(long = "内存详情", alias = "mem-prof")]
+        mem_prof: bool,
+
         /// 长驻服务超时采样秒数（到点发信号收报告）| Timeout seconds for long-running services
         #[arg(long = "超时", alias = "timeout")]
         timeout: Option<u64>,
@@ -360,6 +384,106 @@ pub enum Commands {
         /// 显示帮助信息 | Show help information
         #[arg(short, long, action = clap::ArgAction::Help)]
         help: Option<bool>,
+    },
+
+    /// 终端实时监控运行中的 Qi 进程（CPU% / 内存 / 堆分布 / 协程 / 热点）| Live monitor for Qi processes
+    #[command(visible_aliases = &["监控"])]
+    Top {
+        /// 接入开启了 /debug/qi 的服务地址（如 http://127.0.0.1:46060）| Debug server URL
+        #[arg(long = "地址", alias = "url")]
+        url: Option<String>,
+
+        /// 直接按进程号 PID 监控任意本地进程 | Target process PID
+        #[arg(long)]
+        pid: Option<u32>,
+
+        /// 刷新间隔秒数（默认 1）| Refresh interval seconds
+        #[arg(long = "间隔", alias = "interval", default_value_t = 1)]
+        interval: u64,
+
+        /// 仅采样一次后退出 | Sample once and exit
+        #[arg(long = "单次", alias = "once")]
+        once: bool,
+
+        /// 输出机器可读 JSON | Output JSON
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// 创建新 Qi 项目脚手架（基础 / cli / web / liveview / agent / 库）| Scaffold a new Qi project
+    #[command(visible_aliases = &["新建", "init", "初始化"])]
+    New {
+        /// 项目名称 | Project name
+        #[arg(required = true)]
+        name: String,
+
+        /// 项目模板（基础 | cli | web | liveview | agent | 库）| Template name
+        #[arg(short = 'T', long = "模板", alias = "template", default_value = "基础")]
+        template: String,
+
+        /// 可选目标目录（默认与项目名相同）| Optional target directory
+        #[arg(long = "目录", alias = "dir")]
+        dir: Option<PathBuf>,
+    },
+
+    /// 监听源码变更并自动重编重启（热重载开发模式）| Watch .qi files and auto-rebuild/restart
+    #[command(visible_aliases = &["监听"])]
+    Watch {
+        /// 入口 .qi 文件路径 | Entry .qi file
+        #[arg(required = true)]
+        file: PathBuf,
+
+        /// 透传给程序的运行参数 | Runtime args
+        #[arg(trailing_var_arg = true)]
+        args: Vec<String>,
+
+        /// 轮询间隔毫秒数（默认 400）| Poll interval ms
+        #[arg(long = "间隔", alias = "interval", default_value_t = 400)]
+        interval_ms: u64,
+
+        /// 仅编译运行一次后退出（用于脚本测试）| Run once and exit
+        #[arg(long = "单次", alias = "once")]
+        once: bool,
+    },
+
+    /// 从 Qi 源码与注释生成中文 Markdown API 文档 | Generate Markdown API docs from Qi source
+    #[command(visible_aliases = &["文档"])]
+    Doc {
+        /// 源文件或目录路径（默认当前目录）| Source file or directory
+        #[arg(default_value = ".")]
+        path: PathBuf,
+
+        /// 输出 Markdown 文件路径（省略则打印到标准输出）| Output .md file
+        #[arg(short = 'o', long = "输出", alias = "output")]
+        output: Option<PathBuf>,
+
+        /// 仅导出 `公开` 符号 | Only include public symbols
+        #[arg(long = "仅公开", alias = "public-only")]
+        public_only: bool,
+    },
+
+    /// 运行微基准测试（-O maximum + 预热 + 多轮采样统计）| Run microbenchmarks
+    #[command(visible_aliases = &["基准"])]
+    Bench {
+        /// 基准文件或目录（目录自动发现 *_基准.qi / *_bench.qi）| Benchmark file or dir
+        #[arg(default_value = ".")]
+        path: PathBuf,
+
+        /// 透传给基准程序的参数 | Runtime args
+        #[arg(trailing_var_arg = true)]
+        args: Vec<String>,
+
+        /// 采样轮数（默认 5）| Measured iterations
+        #[arg(short = 'n', long = "次数", alias = "iters", default_value_t = 5)]
+        iters: usize,
+
+        /// 预热轮数（默认 1）| Warmup iterations
+        #[arg(long = "预热", alias = "warmup", default_value_t = 1)]
+        warmup: usize,
+
+        /// 输出机器可读 JSON | Emit JSON
+        #[arg(long)]
+        json: bool,
     },
 
     /// 发现并运行测试（*_测.qi）| Discover and run tests
@@ -482,6 +606,13 @@ impl Cli {
                 help: _,
             }) => {
                 let mut config = config;
+                // `qi compile` 未显式指定 `-O` 时默认采用 Standard (O2)，启用循环自动向量化与完整内联；
+                // `qi run` 仍保持 Basic (O1) 换取极速开发迭代。
+                if self.optimization.is_none()
+                    && config.optimization_level == crate::config::OptimizationLevel::Basic
+                {
+                    config.optimization_level = crate::config::OptimizationLevel::Standard;
+                }
                 if let Some(ref lib) = library {
                     match crate::config::LibraryKind::parse(lib) {
                         Some(k) => config.library_kind = Some(k),
@@ -512,9 +643,23 @@ impl Cli {
                 memory,
                 profile,
                 stack_trace,
+                flamegraph,
+                debug_addr,
+                lldb,
             }) => {
-                self.debug_file(file, args, verbose, memory, profile, stack_trace, config)
-                    .await
+                self.debug_file(
+                    file,
+                    args,
+                    verbose,
+                    memory,
+                    profile,
+                    stack_trace,
+                    flamegraph,
+                    debug_addr,
+                    lldb,
+                    config,
+                )
+                .await
             }
             Some(Commands::CheckRun {
                 file,
@@ -555,13 +700,48 @@ impl Cli {
                 args,
                 cpu,
                 leak,
+                flamegraph,
+                folded,
+                mem_prof,
                 timeout,
                 json,
                 help: _,
             }) => {
-                self.doctor_file(file, args, cpu, leak, timeout, json, config)
-                    .await
+                self.doctor_file(
+                    file, args, cpu, leak, flamegraph, folded, mem_prof, timeout, json, config,
+                )
+                .await
             }
+            Some(Commands::Top {
+                url,
+                pid,
+                interval,
+                once,
+                json,
+            }) => crate::cli::top::run_top(url, pid, interval, once, json),
+            Some(Commands::New {
+                name,
+                template,
+                dir,
+            }) => crate::cli::dev_tools::cmd_new(name, template, dir),
+            Some(Commands::Watch {
+                file,
+                args,
+                interval_ms,
+                once,
+            }) => crate::cli::dev_tools::cmd_watch(file, args, interval_ms, once, config),
+            Some(Commands::Doc {
+                path,
+                output,
+                public_only,
+            }) => crate::cli::dev_tools::cmd_doc(path, output, public_only),
+            Some(Commands::Bench {
+                path,
+                args,
+                iters,
+                warmup,
+                json,
+            }) => crate::cli::dev_tools::cmd_bench(path, args, iters, warmup, json, config),
             Some(Commands::Test {
                 path,
                 filter,
@@ -1630,16 +1810,23 @@ impl Cli {
     }
 
     /// 调试运行 Qi 程序
+    #[allow(clippy::too_many_arguments)]
     async fn debug_file(
         &self,
         file: PathBuf,
         args: Vec<String>,
         verbose: bool,
         memory: bool,
-        profile: bool,
+        mut profile: bool,
         stack_trace: bool,
+        flamegraph: Option<PathBuf>,
+        debug_addr: Option<String>,
+        lldb: bool,
         config: crate::config::CompilerConfig,
     ) -> Result<(), CliError> {
+        if flamegraph.is_some() {
+            profile = true;
+        }
         println!("🐛 调试模式启动");
         println!("📁 源文件: {:?}", file);
         println!("⚙️  调试选项:");
@@ -1647,81 +1834,111 @@ impl Cli {
             println!("  • 详细输出: 开启");
         }
         if memory {
-            println!("  • 内存监控: 开启");
+            println!("  • 按类型内存剖析 (QI_MEM_PROF + QI_RC_REPORT): 开启");
         }
         if profile {
-            println!("  • 性能分析: 开启");
+            println!("  • CPU 性能剖析 (QI_PROF + self-time): 开启");
         }
         if stack_trace {
-            println!("  • 堆栈跟踪: 开启");
+            println!("  • 中文符号化调用栈 & 崩溃捕获 (QI_DEBUG_STACK): 开启");
+        }
+        if let Some(svg) = &flamegraph {
+            println!("  • 火焰图 SVG: {}", svg.display());
+        }
+        if let Some(addr) = &debug_addr {
+            println!("  • 实时诊断面板 (/debug/qi): http://{}/debug/qi", addr);
+        }
+        if lldb {
+            println!("  • 交互式 LLDB 调试器: 开启");
         }
         println!();
 
-        // Step 1: Parse and analyze the source file for debugging info
-        if verbose || config.verbose {
-            println!("🔍 正在分析源代码...");
-        }
-
-        use crate::parser::Parser;
-        let parser = Parser::new();
-        let source = std::fs::read_to_string(&file).map_err(|e| CliError::Io(e))?;
-
-        let program = match parser.parse_source(&source) {
-            Ok(program) => {
-                if verbose || config.verbose {
-                    println!("  ✓ 语法解析成功");
-                    println!("  📊 解析统计:");
-                    println!("    - 语句数量: {}", program.statements.len());
-                }
-                program
-            }
-            Err(parse_error) => {
-                eprintln!("{}", parse_error);
-                return Err(CliError::Compilation(crate::CompilerError::Codegen(
-                    "语法解析失败".to_string(),
-                )));
-            }
-        };
-
-        // Step 2: Compile with debug symbols
+        // Step 1: Compile with debug symbols (and QI_PROF / QI_MEM_PROF instrumentation when requested)
         if verbose || config.verbose {
             println!("🛠️  正在编译调试版本...");
         }
 
+        let old_prof = std::env::var("QI_PROF").ok();
+        let old_mem = std::env::var("QI_MEM_PROF").ok();
+        if profile {
+            std::env::set_var("QI_PROF", "1");
+        }
+        if memory {
+            std::env::set_var("QI_MEM_PROF", "1");
+        }
+
         let mut debug_config = config.clone();
         debug_config.debug_symbols = true;
-        debug_config.optimization_level = crate::config::OptimizationLevel::None; // No optimization for debugging
+        debug_config.optimization_level = crate::config::OptimizationLevel::None;
 
         let compiler = crate::QiCompiler::with_config(debug_config);
-        let compile_result = compiler.compile(file.clone())?;
+        let compile_result = compiler.compile(file.clone());
+
+        match old_prof {
+            Some(v) => std::env::set_var("QI_PROF", v),
+            None => std::env::remove_var("QI_PROF"),
+        }
+        match old_mem {
+            Some(v) => std::env::set_var("QI_MEM_PROF", v),
+            None => std::env::remove_var("QI_MEM_PROF"),
+        }
+        let compile_result = compile_result?;
 
         if verbose || config.verbose {
             println!("  ✓ 编译完成，耗时: {}ms", compile_result.duration_ms);
-            println!("  🔧 调试符号: 已嵌入");
-            println!("  ⚡ 优化级别: 无");
+            println!("  🔧 调试符号: 已嵌入 (DWARF)");
+            println!("  ⚡ 优化级别: 无 (-O0)");
         }
 
-        // Step 3: Setup debugging environment
-        if verbose || config.verbose {
-            println!("🎯 正在设置调试环境...");
+        // Step 2: Interactive LLDB mode (auto-load qi_lldb.py pretty-printer if present)
+        if lldb {
+            let mut cmd = std::process::Command::new("lldb");
+            if let Some(script) = find_qi_lldb_script() {
+                println!("  🐍 加载 Qi LLDB 格式化脚本: {}", script.display());
+                cmd.arg("-o")
+                    .arg(format!("command script import {}", script.display()));
+            }
+            cmd.arg(&compile_result.executable_path);
+            if !args.is_empty() {
+                cmd.arg("--").args(&args);
+            }
+            let status = cmd.status().map_err(CliError::Io)?;
+            if !status.success() {
+                return Err(CliError::Compilation(crate::CompilerError::Codegen(
+                    format!("lldb 退出码: {:?}", status.code()),
+                )));
+            }
+            return Ok(());
         }
 
-        // Setup environment variables for debugging
+        // Step 3: Setup debugging environment (now genuinely wired to qi-runtime!)
         let mut debug_env = std::env::vars().collect::<std::collections::HashMap<String, String>>();
 
         if memory {
             debug_env.insert("QI_DEBUG_MEMORY".to_string(), "1".to_string());
-            println!("  💾 内存监控: 已启用");
+            debug_env.insert("QI_MEM_PROF".to_string(), "1".to_string());
+            debug_env.insert("QI_RC_REPORT".to_string(), "1".to_string());
+            println!("  💾 内存剖析: 已启用");
         }
 
         if profile {
             debug_env.insert("QI_DEBUG_PROFILE".to_string(), "1".to_string());
+            debug_env.insert("QI_PROF".to_string(), "1".to_string());
+            if let Some(svg) = &flamegraph {
+                debug_env.insert("QI_PROF_SVG".to_string(), svg.display().to_string());
+            }
             println!("  📈 性能分析: 已启用");
         }
 
         if stack_trace {
             debug_env.insert("QI_DEBUG_STACK".to_string(), "1".to_string());
+            debug_env.insert("RUST_BACKTRACE".to_string(), "1".to_string());
             println!("  📚 堆栈跟踪: 已启用");
+        }
+
+        if let Some(addr) = &debug_addr {
+            debug_env.insert("QI_DEBUG_ADDR".to_string(), addr.clone());
+            println!("  🌐 诊断面板: http://{}/debug/qi", addr);
         }
 
         println!();
@@ -1729,34 +1946,28 @@ impl Cli {
         println!("📝 运行参数: {:?}", args);
         println!("{}", "─".repeat(50));
 
-        // Step 4: Run with debugging
+        // Step 4: Run compiled debug executable directly with wired diagnostic env
         match config.target_platform {
-            crate::config::CompilationTarget::MacOS => {
-                self.run_macos_executable_debug(
-                    &compile_result.executable_path,
-                    &args,
-                    debug_env,
-                    config,
-                )
-                .await?;
-            }
-            crate::config::CompilationTarget::Linux => {
-                self.run_executable_debug(
-                    &compile_result.executable_path,
-                    &args,
-                    debug_env,
-                    config,
-                )
-                .await?;
-            }
-            crate::config::CompilationTarget::Windows => {
-                self.run_executable_debug(
-                    &compile_result.executable_path,
-                    &args,
-                    debug_env,
-                    config,
-                )
-                .await?;
+            crate::config::CompilationTarget::MacOS
+            | crate::config::CompilationTarget::Linux
+            | crate::config::CompilationTarget::Windows => {
+                let status = std::process::Command::new(&compile_result.executable_path)
+                    .args(&args)
+                    .envs(&debug_env)
+                    .status()
+                    .map_err(CliError::Io)?;
+                for obj in &compile_result.object_paths {
+                    let _ = std::fs::remove_file(obj);
+                }
+                for ir in &compile_result.ir_paths {
+                    let _ = std::fs::remove_file(ir);
+                }
+                let _ = std::fs::remove_file(&compile_result.executable_path);
+                if !status.success() {
+                    return Err(CliError::Compilation(crate::CompilerError::Codegen(
+                        format!("程序异常退出，状态码: {:?}", status.code()),
+                    )));
+                }
             }
             crate::config::CompilationTarget::Wasm => {
                 return Err(CliError::Compilation(crate::CompilerError::Codegen(
@@ -2481,4 +2692,39 @@ fn link_wasm(obj: &std::path::Path, out: &std::path::Path, verbose: bool) -> Res
         );
     }
     Err(CliError::Compilation(crate::CompilerError::Codegen(msg)))
+}
+
+/// 定位 Qi 的 LLDB 中文格式化脚本（`qi_lldb.py`）：
+/// 依次查找 `QI_LLDB_SCRIPT` → `<prefix>/share/qi/qi_lldb.py` → `~/.local/share/qi/qi_lldb.py`
+/// → 工作区 `qi-vscode/debugger/qi_lldb.py`。
+fn find_qi_lldb_script() -> Option<PathBuf> {
+    if let Ok(p) = std::env::var("QI_LLDB_SCRIPT") {
+        let pb = PathBuf::from(p);
+        if pb.is_file() {
+            return Some(pb);
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(prefix) = exe.parent().and_then(|p| p.parent()) {
+            let cand = prefix.join("share").join("qi").join("qi_lldb.py");
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        let cand = PathBuf::from(home)
+            .join(".local")
+            .join("share")
+            .join("qi")
+            .join("qi_lldb.py");
+        if cand.is_file() {
+            return Some(cand);
+        }
+    }
+    let rel = PathBuf::from("qi-vscode/debugger/qi_lldb.py");
+    if rel.is_file() {
+        return Some(rel);
+    }
+    None
 }

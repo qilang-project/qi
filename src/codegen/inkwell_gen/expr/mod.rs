@@ -20,6 +20,21 @@ mod llm_sugar;
 /// 不朽引用计数（qi_str.rs::IMMORTAL_RC）：runtime 对 refcount >= 此值的串 retain/free 一律 no-op。
 const QI_STR_IMMORTAL_RC: u64 = 1 << 61;
 
+/// 允许 LLVM 对浮点乘加做硬件 FMA 融合（`contract` 标志，与 Clang `-ffp-contract=on` 对齐），
+/// 不破坏 NaN/Inf/signed-zero 语义。
+#[inline]
+fn mark_fp_contract(v: inkwell::values::FloatValue<'_>) {
+    use inkwell::values::AsValueRef;
+    if v.as_instruction().is_some() {
+        unsafe {
+            inkwell::llvm_sys::core::LLVMSetFastMathFlags(
+                v.as_value_ref(),
+                inkwell::llvm_sys::LLVMFastMathAllowContract,
+            );
+        }
+    }
+}
+
 impl<'ctx> CodegenBackend<'ctx> {
     /// 把字符串字面量 emit 成带 immortal header 的全局常量，返回指向 data 字段的 i8* 指针。
     ///
@@ -125,6 +140,12 @@ impl<'ctx> CodegenBackend<'ctx> {
                 // 否则可能是「函数名当值」→ 取函数指针
                 if let Some(v) = self.ident_as_fn_value(&id.name)? {
                     return Ok(Some(v));
+                }
+                // 中文属格成员访问：`自身的姓名` / `客人的年龄` / `列表的长度` / `颜色的红`
+                if let Some((rewritten, _)) =
+                    self.symbol.resolve_possessive_chain(&id.name, id.span)
+                {
+                    return self.emit_expr(&rewritten);
                 }
                 Err(format!("未声明的变量: {}", id.name))
             }
@@ -235,10 +256,10 @@ impl<'ctx> CodegenBackend<'ctx> {
                         }
                     }
                 }
-                // 数组 / 字典 .长度 属性
-                if fa.field == "长度" {
+                // 数组 / 字典 / 字符串内建属性：.长度 / .字节数 / .字数 / .为空
+                if matches!(fa.field.as_str(), "长度" | "字节数" | "字数" | "为空") {
                     let obj_ty = infer_expr_type(&fa.object, &self.symbol);
-                    if obj_ty.array_elem().is_some() {
+                    if fa.field == "长度" && obj_ty.array_elem().is_some() {
                         let (av, at) = self
                             .emit_expr(&fa.object)?
                             .ok_or_else(|| "数组表达式无值".to_string())?;
@@ -246,12 +267,20 @@ impl<'ctx> CodegenBackend<'ctx> {
                         self.arc_release_if_owned(av, at, &fa.object);
                         return Ok(Some(res));
                     }
-                    if obj_ty.dict_key_val().is_some() {
+                    if fa.field == "长度" && obj_ty.dict_key_val().is_some() {
                         let (dv, dt) = self
                             .emit_expr(&fa.object)?
                             .ok_or_else(|| "字典表达式无值".to_string())?;
                         let res = self.emit_dict_len(dv.into_pointer_value())?;
                         self.arc_release_if_owned(dv, dt, &fa.object);
+                        return Ok(Some(res));
+                    }
+                    if obj_ty == QiType::String {
+                        let (sv, st) = self
+                            .emit_expr(&fa.object)?
+                            .ok_or_else(|| "字符串表达式无值".to_string())?;
+                        let res = self.emit_string_property(sv, &fa.field)?;
+                        self.arc_release_if_owned(sv, st, &fa.object);
                         return Ok(Some(res));
                     }
                 }
@@ -391,6 +420,12 @@ impl<'ctx> CodegenBackend<'ctx> {
                 if let Some(v) = self.try_dict_method(&mc.object, &mc.method_name, &mc.arguments)? {
                     return Ok(v);
                 }
+                // 0.7) 原生字符串 SVO 方法：`s.包含(sub)` / `s.切分(",")` / `s.去空白()` 等
+                if let Some(v) =
+                    self.try_string_method(&mc.object, &mc.method_name, &mc.arguments)?
+                {
+                    return Ok(v);
+                }
                 // 1) 结构体方法（接收者是结构体，含链式）
                 if let Some(v) =
                     self.emit_method_call(&mc.object, &mc.method_name, &mc.arguments)?
@@ -500,6 +535,18 @@ impl<'ctx> CodegenBackend<'ctx> {
             AstNode::AssignExpr(a) => {
                 match a.target.as_ref() {
                     AstNode::IdentExpr(id) => {
+                        // 中文属格字段赋值：`客人的年龄 = 20` → `客人.年龄 = 20`
+                        if !self.var_table.contains_key(&id.name)
+                            && !self.global_vars.contains_key(&id.name)
+                        {
+                            if let Some((AstNode::FieldAccessExpr(fa), _)) =
+                                self.symbol.resolve_possessive_chain(&id.name, id.span)
+                            {
+                                return self
+                                    .emit_field_assign(&fa.object, &fa.field, &a.value)
+                                    .map(Some);
+                            }
+                        }
                         let (mut v, vt) = self
                             .emit_expr(&a.value)?
                             .ok_or_else(|| "赋值右值无值".to_string())?;
@@ -540,13 +587,399 @@ impl<'ctx> CodegenBackend<'ctx> {
                 }
             }
 
-            // 匹配（match）：语句语义的 if-else 链降级（见 匹配.rs），不产生值
+            // 匹配（match）：值表达式/语句式均走 emit_match
             AstNode::MatchExpr(m) => self.emit_match(m),
+
+            // `如果 条件 { ... } 否则 { ... }` 值表达式
+            AstNode::IfStmt(if_s) => self.emit_if_expr(if_s),
 
             AstNode::FormatStringExpr(fs) => self.gen_format_string(fs).map(Some),
 
             _ => Ok(None),
         }
+    }
+
+    /// `如果 条件 { 分支1 } 否则 { 分支2 }` 作为值表达式降级（支持 `否则如果` 链），
+    /// 复用 `emit_match_arm_body` 与 `merge_match_arm_values`，保持统一的 ARC +1 OWNED 纪律。
+    fn emit_if_expr(
+        &mut self,
+        if_s: &crate::parser::ast::IfStatement,
+    ) -> Result<Option<(BasicValueEnum<'ctx>, QiType)>, String> {
+        let func = self
+            .builder
+            .get_insert_block()
+            .and_then(|b| b.get_parent())
+            .ok_or_else(|| "如果表达式不在函数体内".to_string())?;
+        let cond = self.emit_cond(&if_s.condition)?;
+        let then_bb = self.ctx.append_basic_block(func, "ifexpr.then");
+        let else_bb = self.ctx.append_basic_block(func, "ifexpr.else");
+        let end_bb = self.ctx.append_basic_block(func, "ifexpr.end");
+
+        self.builder
+            .build_conditional_branch(cond, then_bb, else_bb)
+            .map_err(|e| e.to_string())?;
+
+        let mut arm_vals: Vec<(
+            BasicValueEnum<'ctx>,
+            QiType,
+            inkwell::basic_block::BasicBlock<'ctx>,
+        )> = Vec::with_capacity(2);
+        let mut has_empty_arm = false;
+
+        // then 分支
+        self.builder.position_at_end(then_bb);
+        let then_val = self.emit_match_arm_body(&if_s.then_branch, func)?;
+        if !self.cur_block_terminated() {
+            let cur_bb = self.builder.get_insert_block().unwrap();
+            match then_val {
+                Some((v, t)) => arm_vals.push((v, t, cur_bb)),
+                None => has_empty_arm = true,
+            }
+            self.builder
+                .build_unconditional_branch(end_bb)
+                .map_err(|e| e.to_string())?;
+        }
+
+        // else 分支（块或嵌套 `否则如果`）
+        self.builder.position_at_end(else_bb);
+        let else_val = match if_s.else_branch.as_deref() {
+            Some(AstNode::BlockStmt(bs)) => self.emit_match_arm_body(&bs.statements, func)?,
+            Some(AstNode::IfStmt(nested)) => self.emit_if_expr(nested)?,
+            Some(other) => {
+                self.emit_stmt(other, func)?;
+                None
+            }
+            None => None,
+        };
+        if !self.cur_block_terminated() {
+            let cur_bb = self.builder.get_insert_block().unwrap();
+            match else_val {
+                Some((v, t)) => arm_vals.push((v, t, cur_bb)),
+                None => has_empty_arm = true,
+            }
+            self.builder
+                .build_unconditional_branch(end_bb)
+                .map_err(|e| e.to_string())?;
+        }
+
+        self.builder.position_at_end(end_bb);
+        self.merge_match_arm_values(arm_vals, has_empty_arm, false, None, end_bb)
+    }
+
+    /// 声明或复用外部字符串运行时函数。
+    fn declare_str_ffi(
+        &self,
+        name: &str,
+        params: &[inkwell::types::BasicMetadataTypeEnum<'ctx>],
+        ret_ptr: bool,
+    ) -> inkwell::values::FunctionValue<'ctx> {
+        if let Some(f) = self.module.get_function(name) {
+            return f;
+        }
+        let ft = if ret_ptr {
+            self.ctx
+                .ptr_type(inkwell::AddressSpace::default())
+                .fn_type(params, false)
+        } else {
+            self.ctx.i64_type().fn_type(params, false)
+        };
+        self.module.add_function(name, ft, None)
+    }
+
+    /// 字符串内建属性：`.长度` / `.字节数` / `.字数` / `.为空`。
+    fn emit_string_property(
+        &mut self,
+        sv: BasicValueEnum<'ctx>,
+        prop: &str,
+    ) -> Result<(BasicValueEnum<'ctx>, QiType), String> {
+        let ptrt = self.ctx.ptr_type(inkwell::AddressSpace::default());
+        let i64t = self.ctx.i64_type();
+        match prop {
+            "长度" | "字节数" => {
+                let f = self.declare_str_ffi("qi_string_byte_length", &[ptrt.into()], false);
+                let v = self
+                    .builder
+                    .build_call(f, &[sv.into()], "str.len")
+                    .map_err(|e| e.to_string())?
+                    .try_as_basic_value()
+                    .basic()
+                    .ok_or_else(|| "qi_string_byte_length 未返回值".to_string())?;
+                Ok((v, QiType::Int))
+            }
+            "字数" => {
+                let f = self.declare_str_ffi("qi_string_char_count", &[ptrt.into()], false);
+                let v = self
+                    .builder
+                    .build_call(f, &[sv.into()], "str.chars")
+                    .map_err(|e| e.to_string())?
+                    .try_as_basic_value()
+                    .basic()
+                    .ok_or_else(|| "qi_string_char_count 未返回值".to_string())?;
+                Ok((v, QiType::Int))
+            }
+            "为空" => {
+                let f = self.declare_str_ffi("qi_string_byte_length", &[ptrt.into()], false);
+                let len = self
+                    .builder
+                    .build_call(f, &[sv.into()], "str.len")
+                    .map_err(|e| e.to_string())?
+                    .try_as_basic_value()
+                    .basic()
+                    .ok_or_else(|| "qi_string_byte_length 未返回值".to_string())?
+                    .into_int_value();
+                let is_empty = self
+                    .builder
+                    .build_int_compare(IntPredicate::EQ, len, i64t.const_zero(), "str.empty")
+                    .map_err(|e| e.to_string())?;
+                Ok((is_empty.into(), QiType::Bool))
+            }
+            _ => Err(format!("字符串不支持属性 .{}", prop)),
+        }
+    }
+
+    /// 原生字符串 SVO 方法分发（接收者类型为 `QiType::String`）。
+    fn try_string_method(
+        &mut self,
+        object: &AstNode,
+        method: &str,
+        args: &[AstNode],
+    ) -> Result<Option<Option<(BasicValueEnum<'ctx>, QiType)>>, String> {
+        let method = method.trim_start_matches(':');
+        if infer_expr_type(object, &self.symbol) != QiType::String {
+            return Ok(None);
+        }
+        // 只拦截明确的字符串方法，其他情况返回 None 交后续兜底
+        let is_str_method = matches!(
+            method,
+            "包含"
+                | "前缀"
+                | "开头是"
+                | "后缀"
+                | "结尾是"
+                | "查找"
+                | "字节查找"
+                | "替换"
+                | "去空白"
+                | "转大写"
+                | "转小写"
+                | "取字"
+                | "第几字"
+                | "取单字"
+                | "从字"
+                | "切分"
+                | "字符数组"
+                | "长度"
+                | "字节数"
+                | "字数"
+                | "为空"
+        );
+        if !is_str_method {
+            return Ok(None);
+        }
+
+        let (sv, st) = self
+            .emit_expr(object)?
+            .ok_or_else(|| "字符串接收者无值".to_string())?;
+        let ptrt = self.ctx.ptr_type(inkwell::AddressSpace::default());
+        let i64t = self.ctx.i64_type();
+
+        let check_arity = |want: usize| -> Result<(), String> {
+            if args.len() != want {
+                Err(format!(
+                    "字符串方法 .{} 需要 {} 个参数，实际传入 {} 个",
+                    method,
+                    want,
+                    args.len()
+                ))
+            } else {
+                Ok(())
+            }
+        };
+
+        let result: (BasicValueEnum<'ctx>, QiType) = match method {
+            "长度" | "字节数" | "字数" | "为空" => {
+                check_arity(0)?;
+                let res = self.emit_string_property(sv, method)?;
+                self.arc_release_if_owned(sv, st, object);
+                return Ok(Some(Some(res)));
+            }
+            "去空白" | "转大写" | "转小写" => {
+                check_arity(0)?;
+                let ffi = match method {
+                    "去空白" => "qi_string_trim",
+                    "转大写" => "qi_string_to_upper",
+                    _ => "qi_string_to_lower",
+                };
+                let f = self.declare_str_ffi(ffi, &[ptrt.into()], true);
+                let v = self
+                    .builder
+                    .build_call(f, &[sv.into()], "str.op")
+                    .map_err(|e| e.to_string())?
+                    .try_as_basic_value()
+                    .basic()
+                    .ok_or_else(|| format!("{} 未返回值", ffi))?;
+                self.arc_release_if_owned(sv, st, object);
+                (v, QiType::String)
+            }
+            "字符数组" => {
+                check_arity(0)?;
+                let f = self.declare_str_ffi("qi_string_chars_array", &[ptrt.into()], true);
+                let v = self
+                    .builder
+                    .build_call(f, &[sv.into()], "str.chars_arr")
+                    .map_err(|e| e.to_string())?
+                    .try_as_basic_value()
+                    .basic()
+                    .ok_or_else(|| "qi_string_chars_array 未返回值".to_string())?;
+                self.arc_release_if_owned(sv, st, object);
+                (v, QiType::Array(super::types::ElemType::Pointer))
+            }
+            "包含" | "前缀" | "开头是" | "后缀" | "结尾是" => {
+                check_arity(1)?;
+                let (av, at) = self
+                    .emit_expr(&args[0])?
+                    .ok_or_else(|| format!("字符串方法 .{} 实参无值", method))?;
+                let ffi = match method {
+                    "包含" => "qi_string_contains",
+                    "前缀" | "开头是" => "qi_string_starts_with",
+                    _ => "qi_string_ends_with",
+                };
+                let f = self.declare_str_ffi(ffi, &[ptrt.into(), ptrt.into()], false);
+                let r = self
+                    .builder
+                    .build_call(f, &[sv.into(), av.into()], "str.pred")
+                    .map_err(|e| e.to_string())?
+                    .try_as_basic_value()
+                    .basic()
+                    .ok_or_else(|| format!("{} 未返回值", ffi))?
+                    .into_int_value();
+                self.arc_release_if_owned(av, at, &args[0]);
+                self.arc_release_if_owned(sv, st, object);
+                let b = self
+                    .builder
+                    .build_int_compare(IntPredicate::NE, r, i64t.const_zero(), "str.bool")
+                    .map_err(|e| e.to_string())?;
+                (b.into(), QiType::Bool)
+            }
+            "查找" | "字节查找" => {
+                check_arity(1)?;
+                let (av, at) = self
+                    .emit_expr(&args[0])?
+                    .ok_or_else(|| format!("字符串方法 .{} 实参无值", method))?;
+                let ffi = if method == "查找" {
+                    "qi_string_char_find"
+                } else {
+                    "qi_string_find"
+                };
+                let f = self.declare_str_ffi(ffi, &[ptrt.into(), ptrt.into()], false);
+                let r = self
+                    .builder
+                    .build_call(f, &[sv.into(), av.into()], "str.find")
+                    .map_err(|e| e.to_string())?
+                    .try_as_basic_value()
+                    .basic()
+                    .ok_or_else(|| format!("{} 未返回值", ffi))?;
+                self.arc_release_if_owned(av, at, &args[0]);
+                self.arc_release_if_owned(sv, st, object);
+                (r, QiType::Int)
+            }
+            "切分" => {
+                check_arity(1)?;
+                let (av, at) = self
+                    .emit_expr(&args[0])?
+                    .ok_or_else(|| "字符串方法 .切分 实参无值".to_string())?;
+                let f = self.declare_str_ffi(
+                    "qi_string_split_array",
+                    &[ptrt.into(), ptrt.into()],
+                    true,
+                );
+                let r = self
+                    .builder
+                    .build_call(f, &[sv.into(), av.into()], "str.split")
+                    .map_err(|e| e.to_string())?
+                    .try_as_basic_value()
+                    .basic()
+                    .ok_or_else(|| "qi_string_split_array 未返回值".to_string())?;
+                self.arc_release_if_owned(av, at, &args[0]);
+                self.arc_release_if_owned(sv, st, object);
+                (r, QiType::Array(super::types::ElemType::Pointer))
+            }
+            "第几字" | "取单字" | "从字" => {
+                check_arity(1)?;
+                let (av, at) = self
+                    .emit_expr(&args[0])?
+                    .ok_or_else(|| format!("字符串方法 .{} 实参无值", method))?;
+                let idx_v = self.coerce_to_type(av, at, QiType::Int)?;
+                let ffi = if method == "从字" {
+                    "qi_string_char_from"
+                } else {
+                    "qi_string_char_at"
+                };
+                let f = self.declare_str_ffi(ffi, &[ptrt.into(), i64t.into()], true);
+                let r = self
+                    .builder
+                    .build_call(f, &[sv.into(), idx_v.into()], "str.ch")
+                    .map_err(|e| e.to_string())?
+                    .try_as_basic_value()
+                    .basic()
+                    .ok_or_else(|| format!("{} 未返回值", ffi))?;
+                self.arc_release_if_owned(sv, st, object);
+                (r, QiType::String)
+            }
+            "取字" => {
+                check_arity(2)?;
+                let (a0, t0) = self
+                    .emit_expr(&args[0])?
+                    .ok_or_else(|| "字符串方法 .取字 第1参数无值".to_string())?;
+                let (a1, t1) = self
+                    .emit_expr(&args[1])?
+                    .ok_or_else(|| "字符串方法 .取字 第2参数无值".to_string())?;
+                let s_v = self.coerce_to_type(a0, t0, QiType::Int)?;
+                let c_v = self.coerce_to_type(a1, t1, QiType::Int)?;
+                let f = self.declare_str_ffi(
+                    "qi_string_char_substring",
+                    &[ptrt.into(), i64t.into(), i64t.into()],
+                    true,
+                );
+                let r = self
+                    .builder
+                    .build_call(f, &[sv.into(), s_v.into(), c_v.into()], "str.sub")
+                    .map_err(|e| e.to_string())?
+                    .try_as_basic_value()
+                    .basic()
+                    .ok_or_else(|| "qi_string_char_substring 未返回值".to_string())?;
+                self.arc_release_if_owned(sv, st, object);
+                (r, QiType::String)
+            }
+            "替换" => {
+                check_arity(2)?;
+                let (a0, t0) = self
+                    .emit_expr(&args[0])?
+                    .ok_or_else(|| "字符串方法 .替换 第1参数无值".to_string())?;
+                let (a1, t1) = self
+                    .emit_expr(&args[1])?
+                    .ok_or_else(|| "字符串方法 .替换 第2参数无值".to_string())?;
+                let f = self.declare_str_ffi(
+                    "qi_string_replace",
+                    &[ptrt.into(), ptrt.into(), ptrt.into()],
+                    true,
+                );
+                let r = self
+                    .builder
+                    .build_call(f, &[sv.into(), a0.into(), a1.into()], "str.rep")
+                    .map_err(|e| e.to_string())?
+                    .try_as_basic_value()
+                    .basic()
+                    .ok_or_else(|| "qi_string_replace 未返回值".to_string())?;
+                self.arc_release_if_owned(a1, t1, &args[1]);
+                self.arc_release_if_owned(a0, t0, &args[0]);
+                self.arc_release_if_owned(sv, st, object);
+                (r, QiType::String)
+            }
+            _ => unreachable!(),
+        };
+
+        Ok(Some(Some(result)))
     }
 
     /// 字面量降级。
@@ -785,21 +1218,30 @@ impl<'ctx> CodegenBackend<'ctx> {
             let lf = self.to_float(lv, lt)?;
             let rf = self.to_float(rv, rt)?;
             let v: BasicValueEnum = match b.operator {
-                Add => self
-                    .builder
-                    .build_float_add(lf, rf, "fadd")
-                    .map_err(|e| e.to_string())?
-                    .into(),
-                Sub => self
-                    .builder
-                    .build_float_sub(lf, rf, "fsub")
-                    .map_err(|e| e.to_string())?
-                    .into(),
-                Mul => self
-                    .builder
-                    .build_float_mul(lf, rf, "fmul")
-                    .map_err(|e| e.to_string())?
-                    .into(),
+                Add => {
+                    let r = self
+                        .builder
+                        .build_float_add(lf, rf, "fadd")
+                        .map_err(|e| e.to_string())?;
+                    mark_fp_contract(r);
+                    r.into()
+                }
+                Sub => {
+                    let r = self
+                        .builder
+                        .build_float_sub(lf, rf, "fsub")
+                        .map_err(|e| e.to_string())?;
+                    mark_fp_contract(r);
+                    r.into()
+                }
+                Mul => {
+                    let r = self
+                        .builder
+                        .build_float_mul(lf, rf, "fmul")
+                        .map_err(|e| e.to_string())?;
+                    mark_fp_contract(r);
+                    r.into()
+                }
                 Div => self
                     .builder
                     .build_float_div(lf, rf, "fdiv")

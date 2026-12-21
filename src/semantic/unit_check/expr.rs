@@ -277,6 +277,39 @@ impl UnitChecker {
                 }
                 result
             }
+            AstNode::IfStmt(if_s) => {
+                self.infer_expr(&if_s.condition);
+                let mut infer_branch = |stmts: &[AstNode]| -> Inferred {
+                    self.push_scope();
+                    let mut tail: Inferred = None;
+                    let len = stmts.len();
+                    for (i, st) in stmts.iter().enumerate() {
+                        if i + 1 == len {
+                            match st {
+                                AstNode::ExprStmt(es) => {
+                                    tail = self.infer_expr(&es.expression);
+                                    continue;
+                                }
+                                AstNode::MatchExpr(_) | AstNode::IfStmt(_) => {
+                                    tail = self.infer_expr(st);
+                                    continue;
+                                }
+                                _ => {}
+                            }
+                        }
+                        self.walk_stmt(st);
+                    }
+                    self.pop_scope();
+                    tail
+                };
+                let then_ty = infer_branch(&if_s.then_branch);
+                let else_ty = match if_s.else_branch.as_deref() {
+                    Some(AstNode::BlockStmt(bs)) => infer_branch(&bs.statements),
+                    Some(other @ AstNode::IfStmt(_)) => self.infer_expr(other),
+                    _ => None,
+                };
+                then_ty.or(else_ty)
+            }
             AstNode::FormatStringExpr(f) => {
                 // 洞内表达式走正常检查，但只保留「未定义变量/未定义函数」
                 // （家族比对暂不开——逐步开火纪律，见 检查模板串）
@@ -354,6 +387,7 @@ impl UnitChecker {
     }
 
     pub(super) fn check_assign(&mut self, a: &AssignmentExpression) -> Inferred {
+        self.check_match_value_position(&a.value, "赋值右值", a.span);
         let val_ty = self.infer_expr(&a.value);
         let val_is_lit = self.is_literal_origin(&a.value);
         let target_ty: Inferred = match a.target.as_ref() {
@@ -793,7 +827,24 @@ impl UnitChecker {
             Some(TypeNode::ArrayType(at)) if method == "弹出" && mc.arguments.is_empty() => {
                 Some(*at.element_type)
             }
-            _ => None, // 字符串/数组/句柄上的内建方法（s.长度() 等）→ 沉默
+            // 原生字符串 SVO 方法
+            Some(TypeNode::BasicType(BasicType::String)) => match method {
+                "包含" | "前缀" | "开头是" | "后缀" | "结尾是" | "为空" => {
+                    Some(TypeNode::BasicType(BasicType::Bool))
+                }
+                "查找" | "字节查找" | "长度" | "字节数" | "字数" => {
+                    Some(TypeNode::BasicType(BasicType::Int))
+                }
+                "替换" | "去空白" | "转大写" | "转小写" | "取字" | "第几字" | "取单字" | "从字" => {
+                    Some(TypeNode::BasicType(BasicType::String))
+                }
+                "切分" | "字符数组" => Some(TypeNode::ArrayType(ArrayType {
+                    element_type: Box::new(TypeNode::BasicType(BasicType::String)),
+                    size: None,
+                })),
+                _ => None,
+            },
+            _ => None, // 其他句柄/扩展方法 → 沉默
         }
     }
 
@@ -924,12 +975,16 @@ impl UnitChecker {
                     None // 枚举值的 .字段？（如变体载荷访问）→ 沉默
                 }
             }
-            // 数组/列表/字符串的 .长度 属性
-            Some(
-                TypeNode::ArrayType(_)
-                | TypeNode::ListType(_)
-                | TypeNode::BasicType(BasicType::String),
-            ) if fa.field == "长度" => Some(TypeNode::BasicType(BasicType::Int)),
+            // 数组/列表的 .长度 属性
+            Some(TypeNode::ArrayType(_) | TypeNode::ListType(_)) if fa.field == "长度" => {
+                Some(TypeNode::BasicType(BasicType::Int))
+            }
+            // 字符串属性：.长度 / .字节数 / .字数 / .为空
+            Some(TypeNode::BasicType(BasicType::String)) => match fa.field.as_str() {
+                "长度" | "字节数" | "字数" => Some(TypeNode::BasicType(BasicType::Int)),
+                "为空" => Some(TypeNode::BasicType(BasicType::Bool)),
+                _ => None,
+            },
             _ => None,
         }
     }
@@ -943,7 +998,14 @@ impl UnitChecker {
         let val_ty: Vec<Inferred> = sl
             .fields
             .iter()
-            .map(|f| self.infer_expr(&f.value))
+            .map(|f| {
+                self.check_match_value_position(
+                    &f.value,
+                    &format!("字段 `{}` 的初值", f.name),
+                    sl.span,
+                );
+                self.infer_expr(&f.value)
+            })
             .collect();
 
         let info = match self.struct_table.get(&sl.struct_name) {
@@ -1014,5 +1076,211 @@ impl UnitChecker {
         }
 
         Some(TypeNode::CustomType(sl.struct_name.clone()))
+    }
+
+    /// Check that a `匹配` expression used in a value-consuming position actually
+    /// yields a value, mirroring codegen's `emit_match` / `emit_match_arm_body` /
+    /// `merge_match_arm_values` rules so `qi check` catches `初值无值` / `返回表达式无值`
+    /// before codegen.
+    pub(super) fn check_match_value_position(
+        &mut self,
+        expr: &AstNode,
+        context_desc: &str,
+        span: crate::lexer::Span,
+    ) {
+        let AstNode::MatchExpr(m) = expr else {
+            return;
+        };
+        let (yielding_arms, has_empty_arm, has_return) = self.analyze_match_value_arms(m);
+        if yielding_arms == 0 {
+            let message = if has_return {
+                format!(
+                    "{} 中的 `匹配` 表达式没有产出值（分支里写了 `返回` 会直接从外层函数返回；若要让 `匹配` 作为值表达式，请直接写 `模式 => 值` 或块尾表达式，不要写 `返回`）",
+                    context_desc
+                )
+            } else {
+                format!("{} 中的 `匹配` 表达式没有分支产出值", context_desc)
+            };
+            self.report(TypeError::General { message, span });
+        } else if has_empty_arm {
+            self.report(TypeError::General {
+                message: format!(
+                    "{} 中的 `匹配` 表达式存在未产出值的分支（每个未终结分支末尾都需要一个值表达式）",
+                    context_desc
+                ),
+                span,
+            });
+        }
+    }
+
+    fn analyze_match_value_arms(&self, m: &MatchExpression) -> (usize, bool, bool) {
+        let mut yielding_arms = 0usize;
+        let mut has_empty_arm = false;
+        let mut has_return = false;
+
+        for arm in &m.arms {
+            if return_paths::block_contains_return(&arm.body) {
+                has_return = true;
+            }
+            if return_paths::block_terminates_or_jumps(&arm.body) {
+                continue;
+            }
+            match arm.body.last() {
+                Some(AstNode::ExprStmt(es)) => match es.expression.as_ref() {
+                    AstNode::MatchExpr(inner) => {
+                        let (inner_yields, inner_empty, inner_ret) =
+                            self.analyze_match_value_arms(inner);
+                        has_return |= inner_ret;
+                        if inner_yields == 0 || inner_empty {
+                            has_empty_arm = true;
+                        } else {
+                            yielding_arms += 1;
+                        }
+                    }
+                    other => {
+                        if self.expr_is_known_void(other) {
+                            has_empty_arm = true;
+                        } else {
+                            yielding_arms += 1;
+                        }
+                    }
+                },
+                _ => {
+                    has_empty_arm = true;
+                }
+            }
+        }
+        (yielding_arms, has_empty_arm, has_return)
+    }
+
+    /// Pure, side-effect-free check for expressions known to return `Void` in codegen.
+    /// Unknown expressions conservatively return `false` to preserve zero false positives.
+    fn expr_is_known_void(&self, expr: &AstNode) -> bool {
+        match expr {
+            AstNode::ChannelSendExpr(_) => true,
+            AstNode::CallExpr(call) => {
+                if matches!(call.callee.as_str(), "打印" | "打印行") {
+                    return true;
+                }
+                if let Some(cands) = self.fn_table.get(&call.callee) {
+                    if !cands.is_empty()
+                        && cands.iter().all(|sig| {
+                            matches!(sig.ret, Some(TypeNode::BasicType(BasicType::Void)))
+                        })
+                    {
+                        return true;
+                    }
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod match_value_tests {
+    use crate::parser::Parser;
+    use crate::semantic::analyze_unit;
+
+    fn check_source(src: &str) -> Vec<String> {
+        let prog = Parser::new()
+            .parse_source(src)
+            .expect("source should parse");
+        analyze_unit(&[prog])
+            .into_iter()
+            .map(|e| e.to_string())
+            .collect()
+    }
+
+    #[test]
+    fn rejects_match_value_with_return_in_arms() {
+        let errs = check_source(
+            r#"
+包 主程序;
+函数 测试(方向: 字符串): 字符串 {
+    变量 符号: 字符串 = 匹配 方向 {
+        "收入" => { 返回 "+"; }
+        _ => { 返回 "-"; }
+    };
+    返回 符号;
+}
+"#,
+        );
+        assert!(
+            errs.iter()
+                .any(|e| e.contains("没有产出值") && e.contains("返回")),
+            "expected match value error, got: {:?}",
+            errs
+        );
+    }
+
+    #[test]
+    fn rejects_match_value_with_empty_or_void_arm() {
+        let errs = check_source(
+            r#"
+包 主程序;
+函数 测试(n: 整数): 字符串 {
+    变量 符号: 字符串 = 匹配 n {
+        1 => { 打印行("hi"); }
+        _ => "-"
+    };
+    返回 符号;
+}
+"#,
+        );
+        assert!(
+            errs.iter().any(|e| e.contains("存在未产出值的分支")),
+            "expected empty arm error, got: {:?}",
+            errs
+        );
+    }
+
+    #[test]
+    fn rejects_return_of_non_yielding_match() {
+        let errs = check_source(
+            r#"
+包 主程序;
+函数 测试(n: 整数): 整数 {
+    返回 匹配 n {
+        1 => { 返回 10; }
+        _ => { 返回 20; }
+    };
+}
+"#,
+        );
+        assert!(
+            errs.iter()
+                .any(|e| e.contains("返回表达式") && e.contains("没有产出值")),
+            "expected return match value error, got: {:?}",
+            errs
+        );
+    }
+
+    #[test]
+    fn accepts_valid_match_value_and_statement_match() {
+        let errs = check_source(
+            r#"
+包 主程序;
+函数 合法值匹配(n: 整数): 字符串 {
+    变量 a: 字符串 = 匹配 n {
+        0 => { 抛出 "坏"; }
+        1 => {
+            变量 暂 = "+";
+            暂;
+        }
+        _ => "-"
+    };
+    返回 a;
+}
+函数 合法语句匹配(n: 整数): 字符串 {
+    匹配 n {
+        1 => { 返回 "+"; }
+        _ => { 返回 "-"; }
+    }
+}
+"#,
+        );
+        assert!(errs.is_empty(), "expected no errors, got: {:?}", errs);
     }
 }

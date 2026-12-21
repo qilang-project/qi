@@ -132,6 +132,23 @@ ModuleIdentifier: String = {
     <id:r"[\u4e00-\u9fff][a-zA-Z0-9_\u4e00-\u9fff]*"> => id.to_string(),
     "数组" => "数组".to_string(),
     "通道" => "通道".to_string(),
+    "新建" => "新建".to_string(),
+    "延迟" => "延迟".to_string(),
+    "为" => "为".to_string(),
+    "公开" => "公开".to_string(),
+    "在" => "在".to_string(),
+    "外部" => "外部".to_string(),
+    "实现" => "实现".to_string(),
+    "导出" => "导出".to_string(),
+    "尝试" => "尝试".to_string(),
+    "异步" => "异步".to_string(),
+    "弱" => "弱".to_string(),
+    "枚举" => "枚举".to_string(),
+    "特性" => "特性".to_string(),
+    "类型" => "类型".to_string(),
+    "结构体" => "结构体".to_string(),
+    "超时" => "超时".to_string(),
+    "选择" => "选择".to_string(),
 };
 
 Statement: AstNode = {
@@ -370,11 +387,6 @@ BindName: String = {
     "_" => "_".to_string(),
 };
 
-Visibility: Visibility = {
-    "公开" => Visibility::Public,
-    => Visibility::Private,  // Default to private if not specified
-};
-
 // 泛型类型参数声明：`<T>` / `<T, E>`（函数/枚举/结构体声明名字后可选）。
 // 名字任意标识符；个数上限由 codegen 校验（1 或 2）。
 TypeParamsDecl: Vec<String> = {
@@ -409,192 +421,204 @@ AnnotatedFunctionDeclaration: AstNode = {
     <attrs:Annotation+> <f:FunctionDeclaration> => attach_fn_annotations(f, attrs),
 };
 
+FnBody: Vec<AstNode> = {
+    <body:Block> => body,
+    <sp_l:@L> "=>" <expr:Expr> ";" <sp_r:@R> => make_arrow_body(expr, Span::new(sp_l, sp_r)),
+};
+
 FunctionDeclaration: AstNode = {
+    FunctionDeclCore,
+    "异步" <f:FunctionDeclCore> => set_fn_async(f),
+    "公开" <f:FunctionDeclCore> => set_decl_public(f),
+    "公开" "异步" <f:FunctionDeclCore> => set_decl_public(set_fn_async(f)),
+};
+
+FunctionDeclCore: AstNode = {
     <sp_l:@L> // 带接收器的函数(方法) - Go 风格
-    <vis:Visibility> <is_async_kw:"异步"?> "函数" "(" <receiver_name:ReceiverIdentifier> <receiver_type:Identifier> ")" <name:Identifier> "(" ")" ":" <return_type:Type> "{" <body:Statement*> "}" <sp_r:@R> => AstNode::MethodDecl(MethodDeclaration {
+    "函数" "(" <receiver_name:ReceiverIdentifier> <receiver_type:Identifier> ")" <name:Identifier> "(" ")" ":" <return_type:Type> <body:FnBody> <sp_r:@R> => AstNode::MethodDecl(MethodDeclaration {
         receiver_name,
         receiver_type,
         is_receiver_mutable: false,
         method_name: name,
         parameters: vec![],
-        return_type: wrap_async_return(is_async_kw.is_some(), Some(return_type)),
+        return_type: Some(return_type),
         body,
-        visibility: vis,
+        visibility: Visibility::Private,
         span: Span::new(sp_l, sp_r),
     }),
-    <sp_l:@L> <vis:Visibility> <is_async_kw:"异步"?> "函数" "(" <receiver_name:ReceiverIdentifier> <receiver_type:Identifier> ")" <name:Identifier> "(" ")" "{" <body:Statement*> "}" <sp_r:@R> => AstNode::MethodDecl(MethodDeclaration {
+    <sp_l:@L> "函数" "(" <receiver_name:ReceiverIdentifier> <receiver_type:Identifier> ")" <name:Identifier> "(" ")" "{" <body:Statement*> "}" <sp_r:@R> => AstNode::MethodDecl(MethodDeclaration {
         receiver_name,
         receiver_type,
         is_receiver_mutable: false,
         method_name: name,
         parameters: vec![],
-        return_type: wrap_async_return(is_async_kw.is_some(), None),
+        return_type: None,
         body,
-        visibility: vis,
+        visibility: Visibility::Private,
         span: Span::new(sp_l, sp_r),
     }),
-    <sp_l:@L> <vis:Visibility> <is_async_kw:"异步"?> "函数" "(" <receiver_name:ReceiverIdentifier> <receiver_type:Identifier> ")" <name:Identifier> "(" <params:ParameterList> ")" ":" <return_type:Type> "{" <body:Statement*> "}" <sp_r:@R> => AstNode::MethodDecl(MethodDeclaration {
+    <sp_l:@L> "函数" "(" <receiver_name:ReceiverIdentifier> <receiver_type:Identifier> ")" <name:Identifier> "(" <params:ParameterList> ")" ":" <return_type:Type> <body:FnBody> <sp_r:@R> => AstNode::MethodDecl(MethodDeclaration {
         receiver_name,
         receiver_type,
         is_receiver_mutable: false,
         method_name: name,
         parameters: params,
-        return_type: wrap_async_return(is_async_kw.is_some(), Some(return_type)),
+        return_type: Some(return_type),
         body,
-        visibility: vis,
+        visibility: Visibility::Private,
         span: Span::new(sp_l, sp_r),
     }),
-    <sp_l:@L> <vis:Visibility> <is_async_kw:"异步"?> "函数" "(" <receiver_name:ReceiverIdentifier> <receiver_type:Identifier> ")" <name:Identifier> "(" <params:ParameterList> ")" "{" <body:Statement*> "}" <sp_r:@R> => AstNode::MethodDecl(MethodDeclaration {
+    <sp_l:@L> "函数" "(" <receiver_name:ReceiverIdentifier> <receiver_type:Identifier> ")" <name:Identifier> "(" <params:ParameterList> ")" "{" <body:Statement*> "}" <sp_r:@R> => AstNode::MethodDecl(MethodDeclaration {
         receiver_name,
         receiver_type,
         is_receiver_mutable: false,
         method_name: name,
         parameters: params,
-        return_type: wrap_async_return(is_async_kw.is_some(), None),
+        return_type: None,
         body,
-        visibility: vis,
+        visibility: Visibility::Private,
         span: Span::new(sp_l, sp_r),
     }),
     <sp_l:@L> // 可变接收器的函数
-    <vis:Visibility> <is_async_kw:"异步"?> "函数" "(" "变量" <receiver_name:ReceiverIdentifier> <receiver_type:Identifier> ")" <name:Identifier> "(" ")" ":" <return_type:Type> "{" <body:Statement*> "}" <sp_r:@R> => AstNode::MethodDecl(MethodDeclaration {
+    "函数" "(" "变量" <receiver_name:ReceiverIdentifier> <receiver_type:Identifier> ")" <name:Identifier> "(" ")" ":" <return_type:Type> <body:FnBody> <sp_r:@R> => AstNode::MethodDecl(MethodDeclaration {
         receiver_name,
         receiver_type,
         is_receiver_mutable: true,
         method_name: name,
         parameters: vec![],
-        return_type: wrap_async_return(is_async_kw.is_some(), Some(return_type)),
+        return_type: Some(return_type),
         body,
-        visibility: vis,
+        visibility: Visibility::Private,
         span: Span::new(sp_l, sp_r),
     }),
-    <sp_l:@L> <vis:Visibility> <is_async_kw:"异步"?> "函数" "(" "变量" <receiver_name:ReceiverIdentifier> <receiver_type:Identifier> ")" <name:Identifier> "(" ")" "{" <body:Statement*> "}" <sp_r:@R> => AstNode::MethodDecl(MethodDeclaration {
+    <sp_l:@L> "函数" "(" "变量" <receiver_name:ReceiverIdentifier> <receiver_type:Identifier> ")" <name:Identifier> "(" ")" "{" <body:Statement*> "}" <sp_r:@R> => AstNode::MethodDecl(MethodDeclaration {
         receiver_name,
         receiver_type,
         is_receiver_mutable: true,
         method_name: name,
         parameters: vec![],
-        return_type: wrap_async_return(is_async_kw.is_some(), None),
+        return_type: None,
         body,
-        visibility: vis,
+        visibility: Visibility::Private,
         span: Span::new(sp_l, sp_r),
     }),
-    <sp_l:@L> <vis:Visibility> <is_async_kw:"异步"?> "函数" "(" "变量" <receiver_name:ReceiverIdentifier> <receiver_type:Identifier> ")" <name:Identifier> "(" <params:ParameterList> ")" ":" <return_type:Type> "{" <body:Statement*> "}" <sp_r:@R> => AstNode::MethodDecl(MethodDeclaration {
+    <sp_l:@L> "函数" "(" "变量" <receiver_name:ReceiverIdentifier> <receiver_type:Identifier> ")" <name:Identifier> "(" <params:ParameterList> ")" ":" <return_type:Type> <body:FnBody> <sp_r:@R> => AstNode::MethodDecl(MethodDeclaration {
         receiver_name,
         receiver_type,
         is_receiver_mutable: true,
         method_name: name,
         parameters: params,
-        return_type: wrap_async_return(is_async_kw.is_some(), Some(return_type)),
+        return_type: Some(return_type),
         body,
-        visibility: vis,
+        visibility: Visibility::Private,
         span: Span::new(sp_l, sp_r),
     }),
-    <sp_l:@L> <vis:Visibility> <is_async_kw:"异步"?> "函数" "(" "变量" <receiver_name:ReceiverIdentifier> <receiver_type:Identifier> ")" <name:Identifier> "(" <params:ParameterList> ")" "{" <body:Statement*> "}" <sp_r:@R> => AstNode::MethodDecl(MethodDeclaration {
+    <sp_l:@L> "函数" "(" "变量" <receiver_name:ReceiverIdentifier> <receiver_type:Identifier> ")" <name:Identifier> "(" <params:ParameterList> ")" "{" <body:Statement*> "}" <sp_r:@R> => AstNode::MethodDecl(MethodDeclaration {
         receiver_name,
         receiver_type,
         is_receiver_mutable: true,
         method_name: name,
         parameters: params,
-        return_type: wrap_async_return(is_async_kw.is_some(), None),
+        return_type: None,
         body,
-        visibility: vis,
+        visibility: Visibility::Private,
         span: Span::new(sp_l, sp_r),
     }),
     <sp_l:@L> // 普通函数(无接收器)
-    <vis:Visibility> <is_async_kw:"异步"?> "函数" <name:Identifier> <tps:TypeParamsDecl?> "(" ")" ":" <return_type:Type> "{" <body:Statement*> "}" <sp_r:@R> => AstNode::FnDecl(FunctionDeclaration {
+    "函数" <name:Identifier> <tps:TypeParamsDecl?> "(" ")" ":" <return_type:Type> <body:FnBody> <sp_r:@R> => AstNode::FnDecl(FunctionDeclaration {
         name,
         type_params: tps.unwrap_or_default(),
         parameters: vec![],
-        return_type: wrap_async_return(is_async_kw.is_some(), Some(return_type)),
+        return_type: Some(return_type),
         body,
-        visibility: vis,
+        visibility: Visibility::Private,
         is_inline: false,
-        is_async: is_async_kw.is_some(),
+        is_async: false,
         annotations: vec![],
         span: Span::new(sp_l, sp_r),
     }),
-    <sp_l:@L> <vis:Visibility> <is_async_kw:"异步"?> "函数" <name:Identifier> <tps:TypeParamsDecl?> "(" ")" "{" <body:Statement*> "}" <sp_r:@R> => AstNode::FnDecl(FunctionDeclaration {
+    <sp_l:@L> "函数" <name:Identifier> <tps:TypeParamsDecl?> "(" ")" "{" <body:Statement*> "}" <sp_r:@R> => AstNode::FnDecl(FunctionDeclaration {
         name,
         type_params: tps.unwrap_or_default(),
         parameters: vec![],
-        return_type: wrap_async_return(is_async_kw.is_some(), None),
+        return_type: None,
         body,
-        visibility: vis,
+        visibility: Visibility::Private,
         is_inline: false,
-        is_async: is_async_kw.is_some(),
+        is_async: false,
         annotations: vec![],
         span: Span::new(sp_l, sp_r),
     }),
-    <sp_l:@L> <vis:Visibility> <is_async_kw:"异步"?> "函数" <name:Identifier> <tps:TypeParamsDecl?> "(" <params:ParameterList> ")" ":" <return_type:Type> "{" <body:Statement*> "}" <sp_r:@R> => AstNode::FnDecl(FunctionDeclaration {
+    <sp_l:@L> "函数" <name:Identifier> <tps:TypeParamsDecl?> "(" <params:ParameterList> ")" ":" <return_type:Type> <body:FnBody> <sp_r:@R> => AstNode::FnDecl(FunctionDeclaration {
         name,
         type_params: tps.unwrap_or_default(),
         parameters: params,
-        return_type: wrap_async_return(is_async_kw.is_some(), Some(return_type)),
+        return_type: Some(return_type),
         body,
-        visibility: vis,
+        visibility: Visibility::Private,
         is_inline: false,
-        is_async: is_async_kw.is_some(),
+        is_async: false,
         annotations: vec![],
         span: Span::new(sp_l, sp_r),
     }),
-    <sp_l:@L> <vis:Visibility> <is_async_kw:"异步"?> "函数" <name:Identifier> <tps:TypeParamsDecl?> "(" <params:ParameterList> ")" "{" <body:Statement*> "}" <sp_r:@R> => AstNode::FnDecl(FunctionDeclaration {
+    <sp_l:@L> "函数" <name:Identifier> <tps:TypeParamsDecl?> "(" <params:ParameterList> ")" "{" <body:Statement*> "}" <sp_r:@R> => AstNode::FnDecl(FunctionDeclaration {
         name,
         type_params: tps.unwrap_or_default(),
         parameters: params,
-        return_type: wrap_async_return(is_async_kw.is_some(), None),
+        return_type: None,
         body,
-        visibility: vis,
+        visibility: Visibility::Private,
         is_inline: false,
-        is_async: is_async_kw.is_some(),
+        is_async: false,
         annotations: vec![],
         span: Span::new(sp_l, sp_r),
     }),
     <sp_l:@L> // 中文括号版本
-    <vis:Visibility> <is_async_kw:"异步"?> "函数" <name:Identifier> <tps:TypeParamsDecl?> "（" "）" ":" <return_type:Type> "{" <body:Statement*> "}" <sp_r:@R> => AstNode::FnDecl(FunctionDeclaration {
+    "函数" <name:Identifier> <tps:TypeParamsDecl?> "（" "）" ":" <return_type:Type> "{" <body:Statement*> "}" <sp_r:@R> => AstNode::FnDecl(FunctionDeclaration {
         name,
         type_params: tps.unwrap_or_default(),
         parameters: vec![],
-        return_type: wrap_async_return(is_async_kw.is_some(), Some(return_type)),
+        return_type: Some(return_type),
         body,
-        visibility: vis,
+        visibility: Visibility::Private,
         is_inline: false,
-        is_async: is_async_kw.is_some(),
+        is_async: false,
         annotations: vec![],
         span: Span::new(sp_l, sp_r),
     }),
-    <sp_l:@L> <vis:Visibility> <is_async_kw:"异步"?> "函数" <name:Identifier> <tps:TypeParamsDecl?> "（" "）" "{" <body:Statement*> "}" <sp_r:@R> => AstNode::FnDecl(FunctionDeclaration {
+    <sp_l:@L> "函数" <name:Identifier> <tps:TypeParamsDecl?> "（" "）" "{" <body:Statement*> "}" <sp_r:@R> => AstNode::FnDecl(FunctionDeclaration {
         name,
         type_params: tps.unwrap_or_default(),
         parameters: vec![],
-        return_type: wrap_async_return(is_async_kw.is_some(), None),
+        return_type: None,
         body,
-        visibility: vis,
+        visibility: Visibility::Private,
         is_inline: false,
-        is_async: is_async_kw.is_some(),
+        is_async: false,
         annotations: vec![],
         span: Span::new(sp_l, sp_r),
     }),
-    <sp_l:@L> <vis:Visibility> <is_async_kw:"异步"?> "函数" <name:Identifier> <tps:TypeParamsDecl?> "（" <params:ParameterList> "）" ":" <return_type:Type> "{" <body:Statement*> "}" <sp_r:@R> => AstNode::FnDecl(FunctionDeclaration {
+    <sp_l:@L> "函数" <name:Identifier> <tps:TypeParamsDecl?> "（" <params:ParameterList> "）" ":" <return_type:Type> "{" <body:Statement*> "}" <sp_r:@R> => AstNode::FnDecl(FunctionDeclaration {
         name,
         type_params: tps.unwrap_or_default(),
         parameters: params,
-        return_type: wrap_async_return(is_async_kw.is_some(), Some(return_type)),
+        return_type: Some(return_type),
         body,
-        visibility: vis,
+        visibility: Visibility::Private,
         is_inline: false,
-        is_async: is_async_kw.is_some(),
+        is_async: false,
         annotations: vec![],
         span: Span::new(sp_l, sp_r),
     }),
-    <sp_l:@L> <vis:Visibility> <is_async_kw:"异步"?> "函数" <name:Identifier> <tps:TypeParamsDecl?> "（" <params:ParameterList> "）" "{" <body:Statement*> "}" <sp_r:@R> => AstNode::FnDecl(FunctionDeclaration {
+    <sp_l:@L> "函数" <name:Identifier> <tps:TypeParamsDecl?> "（" <params:ParameterList> "）" "{" <body:Statement*> "}" <sp_r:@R> => AstNode::FnDecl(FunctionDeclaration {
         name,
         type_params: tps.unwrap_or_default(),
         parameters: params,
-        return_type: wrap_async_return(is_async_kw.is_some(), None),
+        return_type: None,
         body,
-        visibility: vis,
+        visibility: Visibility::Private,
         is_inline: false,
-        is_async: is_async_kw.is_some(),
+        is_async: false,
         annotations: vec![],
         span: Span::new(sp_l, sp_r),
     }),
@@ -647,6 +671,7 @@ IfStatement: AstNode = {
 };
 
 // If statements with else (higher precedence to resolve dangling-else)
+// 同时支持作为值表达式（`变量 x = 如果 条件 { "甲" } 否则 { "乙" };`）。
 //
 // `否则如果`（else if 链）：语法层直接用连续两个 token `"否则" "如果"` 匹配。
 // LALRPOP 内部词法器最大匹配：源码里连写 `否则如果` 与空格分开 `否则 如果`
@@ -982,53 +1007,58 @@ ThrowStatement: AstNode = {
 
 
 TypeDeclaration: AstNode = {
-    <sp_l:@L> <vis:Visibility> "类型" <name:Identifier> "{" <fields:StructFieldList> "}" <sp_r:@R> => AstNode::StructDecl(StructDeclaration {
+    TypeDeclCore,
+    "公开" <t:TypeDeclCore> => set_decl_public(t),
+};
+
+TypeDeclCore: AstNode = {
+    <sp_l:@L> "类型" <name:Identifier> "{" <fields:StructFieldList> "}" <sp_r:@R> => AstNode::StructDecl(StructDeclaration {
         name,
         type_params: vec![],
         fields,
         methods: vec![],
-        visibility: vis,
+        visibility: Visibility::Private,
         span: Span::new(sp_l, sp_r),
     }),
     <sp_l:@L> // 泛型结构体：类型 对<T> { T 左; T 右; } / 结构体 对<T> { 左: T, 右: T }
-    <vis:Visibility> "类型" <name:Identifier> <tps:TypeParamsDecl> "{" <fields:StructFieldList> "}" <sp_r:@R> => AstNode::StructDecl(StructDeclaration {
+    "类型" <name:Identifier> <tps:TypeParamsDecl> "{" <fields:StructFieldList> "}" <sp_r:@R> => AstNode::StructDecl(StructDeclaration {
         name,
         type_params: tps,
         fields,
         methods: vec![],
-        visibility: vis,
+        visibility: Visibility::Private,
         span: Span::new(sp_l, sp_r),
     }),
-    <sp_l:@L> <vis:Visibility> "结构体" <name:Identifier> <tps:TypeParamsDecl> "{" <fields:StructFieldList> "}" <sp_r:@R> => AstNode::StructDecl(StructDeclaration {
+    <sp_l:@L> "结构体" <name:Identifier> <tps:TypeParamsDecl> "{" <fields:StructFieldList> "}" <sp_r:@R> => AstNode::StructDecl(StructDeclaration {
         name,
         type_params: tps,
         fields,
         methods: vec![],
-        visibility: vis,
+        visibility: Visibility::Private,
         span: Span::new(sp_l, sp_r),
     }),
-    <sp_l:@L> <vis:Visibility> "类型" <name:Identifier> "{" "}" <sp_r:@R> => AstNode::StructDecl(StructDeclaration {
+    <sp_l:@L> "类型" <name:Identifier> "{" "}" <sp_r:@R> => AstNode::StructDecl(StructDeclaration {
         name,
         type_params: vec![],
         fields: vec![],
         methods: vec![],
-        visibility: vis,
+        visibility: Visibility::Private,
         span: Span::new(sp_l, sp_r),
     }),
-    <sp_l:@L> <vis:Visibility> "结构体" <name:Identifier> "{" <fields:StructFieldList> "}" <sp_r:@R> => AstNode::StructDecl(StructDeclaration {
+    <sp_l:@L> "结构体" <name:Identifier> "{" <fields:StructFieldList> "}" <sp_r:@R> => AstNode::StructDecl(StructDeclaration {
         name,
         type_params: vec![],
         fields,
         methods: vec![],
-        visibility: vis,
+        visibility: Visibility::Private,
         span: Span::new(sp_l, sp_r),
     }),
-    <sp_l:@L> <vis:Visibility> "结构体" <name:Identifier> "{" "}" <sp_r:@R> => AstNode::StructDecl(StructDeclaration {
+    <sp_l:@L> "结构体" <name:Identifier> "{" "}" <sp_r:@R> => AstNode::StructDecl(StructDeclaration {
         name,
         type_params: vec![],
         fields: vec![],
         methods: vec![],
-        visibility: vis,
+        visibility: Visibility::Private,
         span: Span::new(sp_l, sp_r),
     }),
 };
@@ -1037,26 +1067,31 @@ TypeDeclaration: AstNode = {
 // 变体形如 `红`（无载荷）或 `圆(浮点数)` / `矩形(浮点数, 浮点数)`（带载荷）。
 // 任一变体带载荷 ⇒ 整个枚举装箱（堆指针）；否则为纯 i64 tag。
 EnumDeclaration: AstNode = {
-    <sp_l:@L> <vis:Visibility> "枚举" <name:Identifier> "{" <variants:Comma<EnumVariantDecl>> "}" <sp_r:@R> => AstNode::EnumDecl(EnumDeclaration {
+    EnumDeclCore,
+    "公开" <e:EnumDeclCore> => set_decl_public(e),
+};
+
+EnumDeclCore: AstNode = {
+    <sp_l:@L> "枚举" <name:Identifier> "{" <variants:Comma<EnumVariantDecl>> "}" <sp_r:@R> => AstNode::EnumDecl(EnumDeclaration {
         name,
         type_params: vec![],
         variants,
-        visibility: vis,
+        visibility: Visibility::Private,
         span: Span::new(sp_l, sp_r),
     }),
     <sp_l:@L> // 泛型枚举：枚举 盒装<T> { 满(T), 空盒 }
-    <vis:Visibility> "枚举" <name:Identifier> <tps:TypeParamsDecl> "{" <variants:Comma<EnumVariantDecl>> "}" <sp_r:@R> => AstNode::EnumDecl(EnumDeclaration {
+    "枚举" <name:Identifier> <tps:TypeParamsDecl> "{" <variants:Comma<EnumVariantDecl>> "}" <sp_r:@R> => AstNode::EnumDecl(EnumDeclaration {
         name,
         type_params: tps,
         variants,
-        visibility: vis,
+        visibility: Visibility::Private,
         span: Span::new(sp_l, sp_r),
     }),
-    <sp_l:@L> <vis:Visibility> "枚举" <name:Identifier> "{" "}" <sp_r:@R> => AstNode::EnumDecl(EnumDeclaration {
+    <sp_l:@L> "枚举" <name:Identifier> "{" "}" <sp_r:@R> => AstNode::EnumDecl(EnumDeclaration {
         name,
         type_params: vec![],
         variants: vec![],
-        visibility: vis,
+        visibility: Visibility::Private,
         span: Span::new(sp_l, sp_r),
     }),
 };
@@ -1078,16 +1113,21 @@ EnumVariantDecl: EnumVariant = {
 
 // 特性声明: 特性 名称 { 方法签名... }
 TraitDeclaration: AstNode = {
-    <sp_l:@L> <vis:Visibility> "特性" <name:Identifier> "{" <methods:TraitMethodList> "}" <sp_r:@R> => AstNode::TraitDecl(TraitDeclaration {
+    TraitDeclCore,
+    "公开" <t:TraitDeclCore> => set_decl_public(t),
+};
+
+TraitDeclCore: AstNode = {
+    <sp_l:@L> "特性" <name:Identifier> "{" <methods:TraitMethodList> "}" <sp_r:@R> => AstNode::TraitDecl(TraitDeclaration {
         name,
         methods,
-        visibility: vis,
+        visibility: Visibility::Private,
         span: Span::new(sp_l, sp_r),
     }),
-    <sp_l:@L> <vis:Visibility> "特性" <name:Identifier> "{" "}" <sp_r:@R> => AstNode::TraitDecl(TraitDeclaration {
+    <sp_l:@L> "特性" <name:Identifier> "{" "}" <sp_r:@R> => AstNode::TraitDecl(TraitDeclaration {
         name,
         methods: vec![],
-        visibility: vis,
+        visibility: Visibility::Private,
         span: Span::new(sp_l, sp_r),
     }),
 };
@@ -1130,8 +1170,8 @@ TraitMethod: TraitMethod = {
         default_body: None,
         span: Span::new(sp_l, sp_r),
     },
-    <sp_l:@L> // ── 带默认实现的特性方法：签名后跟 `{ ... }` 体（实现块未覆盖时按具体类型合成）──
-    "函数" <name:Identifier> "(" ")" ":" <return_type:Type> "{" <body:Statement*> "}" <sp_r:@R> => TraitMethod {
+    <sp_l:@L> // ── 带默认实现的特性方法：签名后跟 `{ ... }` 或 `=> 表达式;` 体（实现块未覆盖时按具体类型合成）──
+    "函数" <name:Identifier> "(" ")" ":" <return_type:Type> <body:FnBody> <sp_r:@R> => TraitMethod {
         name,
         parameters: vec![],
         return_type: Some(return_type),
@@ -1139,7 +1179,7 @@ TraitMethod: TraitMethod = {
         default_body: Some(body),
         span: Span::new(sp_l, sp_r),
     },
-    <sp_l:@L> "函数" <name:Identifier> "(" <params:ParameterList> ")" ":" <return_type:Type> "{" <body:Statement*> "}" <sp_r:@R> => TraitMethod {
+    <sp_l:@L> "函数" <name:Identifier> "(" <params:ParameterList> ")" ":" <return_type:Type> <body:FnBody> <sp_r:@R> => TraitMethod {
         name,
         parameters: params,
         return_type: Some(return_type),
@@ -1201,9 +1241,22 @@ ExternSemi: () = {
     "；" => (),
 };
 
-// 实现块: 实现 特性 对于 类型 { 方法... } 或 实现 类型 { 方法... }
+// 实现块: 为 类型 实现 特性 { 方法... } / 实现 特性 对于 类型 { 方法... } / 实现 类型 { 方法... }
 ImplementationBlock: AstNode = {
-    <sp_l:@L> // 实现特性: 实现 特性名 对于 类型名 { ... }
+    <sp_l:@L> // 中文语序实现特性: 为 类型名 实现 特性名 { ... }（`为` 为上下文关键字）
+    "为" <target_type:Identifier> "实现" <trait_name:Identifier> "{" <methods:ImplMethodList> "}" <sp_r:@R> => AstNode::ImplBlock(ImplementationBlock {
+        trait_name: Some(trait_name),
+        target_type,
+        methods,
+        span: Span::new(sp_l, sp_r),
+    }),
+    <sp_l:@L> "为" <target_type:Identifier> "实现" <trait_name:Identifier> "{" "}" <sp_r:@R> => AstNode::ImplBlock(ImplementationBlock {
+        trait_name: Some(trait_name),
+        target_type,
+        methods: vec![],
+        span: Span::new(sp_l, sp_r),
+    }),
+    <sp_l:@L> // 兼容旧写法: 实现 特性名 对于 类型名 { ... }
     "实现" <trait_name:Identifier> "对于" <target_type:Identifier> "{" <methods:ImplMethodList> "}" <sp_r:@R> => AstNode::ImplBlock(ImplementationBlock {
         trait_name: Some(trait_name),
         target_type,
@@ -1237,7 +1290,7 @@ ImplMethodList: Vec<MethodDeclaration> = {
 
 // 实现块中的方法
 ImplMethod: MethodDeclaration = {
-    <sp_l:@L> <is_async_kw:"异步"?> "函数" <name:Identifier> "(" ")" ":" <return_type:Type> "{" <body:Statement*> "}" <sp_r:@R> => MethodDeclaration {
+    <sp_l:@L> <is_async_kw:"异步"?> "函数" <name:Identifier> "(" ")" ":" <return_type:Type> <body:FnBody> <sp_r:@R> => MethodDeclaration {
         receiver_name: "自己".to_string(),
         receiver_type: String::new(),  // Will be filled from context
         is_receiver_mutable: false,
@@ -1248,7 +1301,7 @@ ImplMethod: MethodDeclaration = {
         visibility: Visibility::Public,
         span: Span::new(sp_l, sp_r),
     },
-    <sp_l:@L> <is_async_kw:"异步"?> "函数" <name:Identifier> "(" <params:ParameterList> ")" ":" <return_type:Type> "{" <body:Statement*> "}" <sp_r:@R> => MethodDeclaration {
+    <sp_l:@L> <is_async_kw:"异步"?> "函数" <name:Identifier> "(" <params:ParameterList> ")" ":" <return_type:Type> <body:FnBody> <sp_r:@R> => MethodDeclaration {
         receiver_name: "自己".to_string(),
         receiver_type: String::new(),
         is_receiver_mutable: false,
@@ -1291,15 +1344,28 @@ StructFieldList: Vec<StructField> = {
 
 // 传统 C 风格字段声明（`整数 计数;`）不支持默认值 —— 默认值一律 None。
 LegacyStructField: StructField = {
-    <sp_l:@L> <vis:Visibility> <type_annotation:Type> <name:FieldIdentifier> ";" <sp_r:@R> => StructField { name, type_annotation, is_embedded: false, is_weak: false, visibility: vis, default: None, annotations: vec![], span: Span::new(sp_l, sp_r) },
-    <sp_l:@L> <vis:Visibility> <type_annotation:Type> <name:FieldIdentifier> "；" <sp_r:@R> => StructField { name, type_annotation, is_embedded: false, is_weak: false, visibility: vis, default: None, annotations: vec![], span: Span::new(sp_l, sp_r) },
+    <sp_l:@L> <type_annotation:Type> <name:FieldIdentifier> ";" <sp_r:@R> => StructField { name, type_annotation, is_embedded: false, is_weak: false, visibility: Visibility::Private, default: None, annotations: vec![], span: Span::new(sp_l, sp_r) },
+    <sp_l:@L> <type_annotation:Type> <name:FieldIdentifier> "；" <sp_r:@R> => StructField { name, type_annotation, is_embedded: false, is_weak: false, visibility: Visibility::Private, default: None, annotations: vec![], span: Span::new(sp_l, sp_r) },
+    <sp_l:@L> "公开" <type_annotation:Type> <name:FieldIdentifier> ";" <sp_r:@R> => StructField { name, type_annotation, is_embedded: false, is_weak: false, visibility: Visibility::Public, default: None, annotations: vec![], span: Span::new(sp_l, sp_r) },
+    <sp_l:@L> "公开" <type_annotation:Type> <name:FieldIdentifier> "；" <sp_r:@R> => StructField { name, type_annotation, is_embedded: false, is_weak: false, visibility: Visibility::Public, default: None, annotations: vec![], span: Span::new(sp_l, sp_r) },
 };
 
 // 字段声明可选带注解、弱引用修饰与默认值：`@描述("宽度") 图宽: 整数 = 1200` / `弱 父节点: 节点`。默认值语法上收全表达式，
 // 语义上仅允许常量字面量（整数/浮点/字符串/布尔），非字面量在 登记结构体名字 报错。
 StructField: StructField = {
-    <sp_l:@L> <attrs:Annotation*> <vis:Visibility> <is_weak:"弱"?> <name:FieldIdentifier> ":" <type_annotation:Type> <default:("=" <Expr>)?> <sp_r:@R> => StructField { name, type_annotation, is_embedded: false, is_weak: is_weak.is_some(), visibility: vis, default: default.map(Box::new), annotations: attrs, span: Span::new(sp_l, sp_r) },
-    <sp_l:@L> <attrs:Annotation*> <vis:Visibility> <is_weak:"弱"?> <name:FieldIdentifier> "：" <type_annotation:Type> <default:("=" <Expr>)?> <sp_r:@R> => StructField { name, type_annotation, is_embedded: false, is_weak: is_weak.is_some(), visibility: vis, default: default.map(Box::new), annotations: attrs, span: Span::new(sp_l, sp_r) },
+    <attrs:Annotation*> <mut f:StructFieldBody> => { f.annotations = attrs; f },
+};
+
+StructFieldBody: StructField = {
+    StructFieldCore,
+    "公开" <f:StructFieldCore> => set_field_public(f),
+};
+
+StructFieldCore: StructField = {
+    <sp_l:@L> <name:FieldIdentifier> ":" <type_annotation:Type> <default:("=" <Expr>)?> <sp_r:@R> => StructField { name, type_annotation, is_embedded: false, is_weak: false, visibility: Visibility::Private, default: default.map(Box::new), annotations: vec![], span: Span::new(sp_l, sp_r) },
+    <sp_l:@L> <name:FieldIdentifier> "：" <type_annotation:Type> <default:("=" <Expr>)?> <sp_r:@R> => StructField { name, type_annotation, is_embedded: false, is_weak: false, visibility: Visibility::Private, default: default.map(Box::new), annotations: vec![], span: Span::new(sp_l, sp_r) },
+    <sp_l:@L> "弱" <name:FieldIdentifier> ":" <type_annotation:Type> <default:("=" <Expr>)?> <sp_r:@R> => StructField { name, type_annotation, is_embedded: false, is_weak: true, visibility: Visibility::Private, default: default.map(Box::new), annotations: vec![], span: Span::new(sp_l, sp_r) },
+    <sp_l:@L> "弱" <name:FieldIdentifier> "：" <type_annotation:Type> <default:("=" <Expr>)?> <sp_r:@R> => StructField { name, type_annotation, is_embedded: false, is_weak: true, visibility: Visibility::Private, default: default.map(Box::new), annotations: vec![], span: Span::new(sp_l, sp_r) },
 };
 
 
@@ -1401,6 +1467,15 @@ Precedence1: AstNode = {
         span: Span::new(sp_l, sp_r),
     }),
     MatchExpression,
+    IfWithElse,
+    ClosureExpression,
+    Precedence1_2,
+};
+
+// Level 1.2: Pipeline operator (left-associative): x |> f |> g(a)
+Precedence1_2: AstNode = {
+    <sp_l:@L> <left:Precedence1_2> "|>" <right:Precedence1_5> <sp_r:@R> =>
+        make_pipe_expr(left, right, Span::new(sp_l, sp_r)),
     Precedence1_5,
 };
 
@@ -1939,7 +2014,6 @@ Atom: AstNode = {
     FormatStringLiteral,
     CharLiteral,
     ArrayLiteral,
-    ClosureExpression,
     // Parenthesized expressions
     "(" <Expr> ")",
     "（" <Expr> "）",
@@ -2063,8 +2137,13 @@ Atom: AstNode = {
 
 // 闭包表达式: 闭包 [捕获列表]? (参数列表) : 返回类型 { 函数体 }
 // 捕获列表用于弱捕获标注：`闭包 [弱 自身] {...}` —— 打破 self.回调=闭包{self} 引用环。
+ClosureBody: Vec<AstNode> = {
+    <body:Block> => body,
+    <sp_l:@L> "=>" <expr:Precedence1> <sp_r:@R> => make_arrow_body(expr, Span::new(sp_l, sp_r)),
+};
+
 ClosureExpression: AstNode = {
-    <sp_l:@L> "闭包" "(" <params:ParameterList> ")" ":" <return_type:Type> <body:Block> <sp_r:@R> => AstNode::ClosureExpr(ClosureExpression {
+    <sp_l:@L> "闭包" "(" <params:ParameterList> ")" ":" <return_type:Type> <body:ClosureBody> <sp_r:@R> => AstNode::ClosureExpr(ClosureExpression {
         parameters: params,
         return_type: Some(return_type),
         body,
@@ -2072,7 +2151,7 @@ ClosureExpression: AstNode = {
         weak_captures: vec![],
         span: Span::new(sp_l, sp_r),
     }),
-    <sp_l:@L> "闭包" "(" <params:ParameterList> ")" <body:Block> <sp_r:@R> => AstNode::ClosureExpr(ClosureExpression {
+    <sp_l:@L> "闭包" "(" <params:ParameterList> ")" <body:ClosureBody> <sp_r:@R> => AstNode::ClosureExpr(ClosureExpression {
         parameters: params,
         return_type: None,
         body,
@@ -2080,7 +2159,7 @@ ClosureExpression: AstNode = {
         weak_captures: vec![],
         span: Span::new(sp_l, sp_r),
     }),
-    <sp_l:@L> "闭包" "(" ")" ":" <return_type:Type> <body:Block> <sp_r:@R> => AstNode::ClosureExpr(ClosureExpression {
+    <sp_l:@L> "闭包" "(" ")" ":" <return_type:Type> <body:ClosureBody> <sp_r:@R> => AstNode::ClosureExpr(ClosureExpression {
         parameters: vec![],
         return_type: Some(return_type),
         body,
@@ -2088,7 +2167,7 @@ ClosureExpression: AstNode = {
         weak_captures: vec![],
         span: Span::new(sp_l, sp_r),
     }),
-    <sp_l:@L> "闭包" "(" ")" <body:Block> <sp_r:@R> => AstNode::ClosureExpr(ClosureExpression {
+    <sp_l:@L> "闭包" "(" ")" <body:ClosureBody> <sp_r:@R> => AstNode::ClosureExpr(ClosureExpression {
         parameters: vec![],
         return_type: None,
         body,
@@ -2101,7 +2180,7 @@ ClosureExpression: AstNode = {
     // 在语句位 `函数` 既可开始函数/方法声明（需先把空 Visibility 归约），又会开始
     // 闭包表达式（直接移进 `函数`），构成 LR(1) 无法消解的 shift/reduce 冲突
     // （lalrpop 报 “reduce to a `Visibility` but we can also shift”）。故只交付任务 A。
-    "闭包" <caps:CaptureList> "(" <params:ParameterList> ")" ":" <return_type:Type> <body:Block> <sp_r:@R> => AstNode::ClosureExpr(ClosureExpression {
+    "闭包" <caps:CaptureList> "(" <params:ParameterList> ")" ":" <return_type:Type> <body:ClosureBody> <sp_r:@R> => AstNode::ClosureExpr(ClosureExpression {
         parameters: params,
         return_type: Some(return_type),
         body,
@@ -2109,7 +2188,7 @@ ClosureExpression: AstNode = {
         weak_captures: caps,
         span: Span::new(sp_l, sp_r),
     }),
-    <sp_l:@L> "闭包" <caps:CaptureList> "(" <params:ParameterList> ")" <body:Block> <sp_r:@R> => AstNode::ClosureExpr(ClosureExpression {
+    <sp_l:@L> "闭包" <caps:CaptureList> "(" <params:ParameterList> ")" <body:ClosureBody> <sp_r:@R> => AstNode::ClosureExpr(ClosureExpression {
         parameters: params,
         return_type: None,
         body,
@@ -2117,7 +2196,7 @@ ClosureExpression: AstNode = {
         weak_captures: caps,
         span: Span::new(sp_l, sp_r),
     }),
-    <sp_l:@L> "闭包" <caps:CaptureList> "(" ")" ":" <return_type:Type> <body:Block> <sp_r:@R> => AstNode::ClosureExpr(ClosureExpression {
+    <sp_l:@L> "闭包" <caps:CaptureList> "(" ")" ":" <return_type:Type> <body:ClosureBody> <sp_r:@R> => AstNode::ClosureExpr(ClosureExpression {
         parameters: vec![],
         return_type: Some(return_type),
         body,
@@ -2125,7 +2204,7 @@ ClosureExpression: AstNode = {
         weak_captures: caps,
         span: Span::new(sp_l, sp_r),
     }),
-    <sp_l:@L> "闭包" <caps:CaptureList> "(" ")" <body:Block> <sp_r:@R> => AstNode::ClosureExpr(ClosureExpression {
+    <sp_l:@L> "闭包" <caps:CaptureList> "(" ")" <body:ClosureBody> <sp_r:@R> => AstNode::ClosureExpr(ClosureExpression {
         parameters: vec![],
         return_type: None,
         body,
@@ -2455,6 +2534,15 @@ StructFieldValue: StructFieldValue = {
         value: Box::new(value),
         span: Span::new(sp_l, sp_r),
     },
+    // 结构体字段同名简写：`新建 用户 { 姓名, 年龄 }` ≡ `新建 用户 { 姓名: 姓名, 年龄: 年龄 }`
+    <sp_l:@L> <name:Identifier> <sp_r:@R> => StructFieldValue {
+        name: name.clone(),
+        value: Box::new(AstNode::IdentExpr(IdentifierExpression {
+            name,
+            span: Span::new(sp_l, sp_r),
+        })),
+        span: Span::new(sp_l, sp_r),
+    },
 };
 
 DictEntryList: Vec<(AstNode, AstNode)> = {
@@ -2717,11 +2805,24 @@ CastTargetType: TypeNode = {
 Identifier: String = {
     <id:r"[a-zA-Z_][a-zA-Z0-9_\u4e00-\u9fff]*"> => id.to_string(),
     <id:r"[\u4e00-\u9fff][a-zA-Z0-9_\u4e00-\u9fff]*"> => id.to_string(),
-    // 上下文关键字：`新建` 只有紧跟「类型名 {」才是结构体字面量，其余位置
-    // （函数名 `新建()`、方法名 `点.新建()`、变量名）都是普通名字。
+    // 上下文关键字（19 个）：只在各自固定搭配里起语法作用，其余位置皆为普通标识符。
     "新建" => "新建".to_string(),
-    // 上下文关键字：`延迟` 紧跟 `{` 或调用表达式是延迟清理语句，其余位置是普通标识符。
     "延迟" => "延迟".to_string(),
+    "为" => "为".to_string(),
+    "公开" => "公开".to_string(),
+    "在" => "在".to_string(),
+    "外部" => "外部".to_string(),
+    "实现" => "实现".to_string(),
+    "导出" => "导出".to_string(),
+    "尝试" => "尝试".to_string(),
+    "异步" => "异步".to_string(),
+    "弱" => "弱".to_string(),
+    "枚举" => "枚举".to_string(),
+    "特性" => "特性".to_string(),
+    "类型" => "类型".to_string(),
+    "结构体" => "结构体".to_string(),
+    "超时" => "超时".to_string(),
+    "选择" => "选择".to_string(),
 };
 
 // 方法接收者标识符：复用普通标识符（`自身`、`自己`、`自我` 等均为普通标识符）
@@ -2729,16 +2830,12 @@ ReceiverIdentifier: String = {
     <id:Identifier> => id,
 };
 
-// FieldIdentifier allows certain keyword tokens to be used as struct field names
-// e.g. "类型", "通道" are reserved words but commonly used as field names in qi-web
+// FieldIdentifier allows certain remaining hard keyword tokens to be used as struct field names
 FieldIdentifier: String = {
     <id:Identifier> => id,
-    "类型" => "类型".to_string(),
     "通道" => "通道".to_string(),
     "继续" => "继续".to_string(),
     "匹配" => "匹配".to_string(),
-    // 常用名词类保留字松绑：在字段名 / 形参名等安全位置放行为普通名字，
-    // 关键字在类型 / 语句位置的本职用法不受影响（列表<T>、数组<T>、默认分支、最终块）。
     "数组" => "数组".to_string(),
     "默认" => "默认".to_string(),
     "最终" => "最终".to_string(),
