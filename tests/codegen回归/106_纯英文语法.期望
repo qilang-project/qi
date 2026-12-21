@@ -1,0 +1,12 @@
+Alice (25) [adult]
+pipe=36, sqrt=4
+str=HELLO WORLD, parts=3
+json=Alice:25
+csv=[{"name":"Bob","city":"Tokyo"}]
+yaml={"host":"localhost","port":43910}
+jwt_ok=1
+cron_valid=1
+[defer] done
+div=5
+nick=guest
+chan_sum=30

@@ -5,6 +5,7 @@ pub mod ast;
 pub mod error;
 mod html;
 mod literal_scan;
+pub mod multilingual;
 pub use literal_scan::{
     ascii_quoted_string_close_cn, ascii_quoted_string_end_cn, char_literal_end,
     cn_char_literal_end, cn_hole_close, cn_hole_end, cn_quoted_string_close, cn_quoted_string_end,
@@ -1032,6 +1033,7 @@ impl Parser {
             out
         }
         let cleaned = normalize_chinese_punctuation(&cleaned);
+        let cleaned = multilingual::normalize_source(&cleaned);
 
         // 中文插值前缀归一化：字符串外的 模板"/模版" → f"。
         // 自定义 lexer 路径（run/compile）在 token text 里已做过同样归一化；
