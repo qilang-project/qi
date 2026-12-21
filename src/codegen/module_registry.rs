@@ -143,6 +143,11 @@ impl ModuleRegistry {
         self.register_env_module();
         self.register_process_module();
         self.register_process_stats_module();
+        self.register_csv_module();
+        self.register_yaml_module();
+        self.register_jwt_module();
+        self.register_logger_module();
+        self.register_cron_module();
         self.register_subprocess_module();
         self.register_config_module();
         self.register_compress_module();
@@ -5609,11 +5614,257 @@ impl ModuleRegistry {
             "统计JSON",
             "qi_proc_stats_json",
             vec![],
-            "字符串", // {"rss_bytes":…,"cpu_user_ms":…,"goroutines":…,…}
+            "字符串", // {"rss_bytes":…,"cpu_percent":…,"goroutines":…,…}
+        ));
+        m.add_function(ModuleFunction::new(
+            "CPU占比",
+            "qi_proc_cpu_percent",
+            vec![],
+            "浮点数", // 瞬时 CPU 使用率百分比（多核可超 100.0）
+        ));
+        m.add_function(ModuleFunction::new(
+            "堆快照JSON",
+            "qi_proc_heap_snapshot_json",
+            vec![],
+            "字符串", // 按类型 RC 活跃数/字节/累计分配与 TLS 池命中率
+        ));
+        m.add_function(ModuleFunction::new(
+            "标记堆基线",
+            "qi_proc_heap_mark",
+            vec![],
+            "字符串", // 拍下当前堆基线快照供 堆增量JSON 对比
+        ));
+        m.add_function(ModuleFunction::new(
+            "堆增量JSON",
+            "qi_proc_heap_diff_json",
+            vec![],
+            "字符串", // 当前堆相对基线快照的增量（ΔRSS/Δ对象/Δ字节）
+        ));
+        m.add_function(ModuleFunction::new(
+            "协程转储JSON",
+            "qi_proc_goroutines_json",
+            vec![],
+            "字符串", // 活跃协程 ID/耗时/线程转储
+        ));
+        m.add_function(ModuleFunction::new(
+            "启动诊断服务",
+            "qi_proc_start_debug_server",
+            vec!["字符串".to_string()],
+            "整数", // 启动 /debug/qi HTTP 诊断面板，成功返回 1
+        ));
+        m.add_function(ModuleFunction::new(
+            "调用栈",
+            "qi_backtrace_string",
+            vec![],
+            "字符串", // 当前已还原中文符号的调用栈文本
         ));
 
         self.modules.insert("进程统计".to_string(), m.clone());
         self.modules.insert("标准库.进程统计".to_string(), m);
+    }
+
+    /// 注册 CSV 模块（`CSV` / `标准库.CSV`）
+    fn register_csv_module(&mut self) {
+        let mut m = Module::new("CSV");
+        m.add_function(ModuleFunction::new(
+            "解析",
+            "qi_csv_parse",
+            vec!["字符串".to_string()],
+            "字符串",
+        ));
+        m.add_function(ModuleFunction::new(
+            "解析为对象",
+            "qi_csv_parse_objects",
+            vec!["字符串".to_string()],
+            "字符串",
+        ));
+        m.add_function(ModuleFunction::new(
+            "编码",
+            "qi_csv_stringify",
+            vec!["字符串".to_string()],
+            "字符串",
+        ));
+        m.add_function(ModuleFunction::new(
+            "读取文件",
+            "qi_csv_read_file",
+            vec!["字符串".to_string()],
+            "字符串",
+        ));
+        m.add_function(ModuleFunction::new(
+            "写入文件",
+            "qi_csv_write_file",
+            vec!["字符串".to_string(), "字符串".to_string()],
+            "整数",
+        ));
+        self.modules.insert("CSV".to_string(), m.clone());
+        self.modules.insert("标准库.CSV".to_string(), m);
+    }
+
+    /// 注册 YAML 模块（`YAML` / `标准库.YAML`）
+    fn register_yaml_module(&mut self) {
+        let mut m = Module::new("YAML");
+        m.add_function(ModuleFunction::new(
+            "解析",
+            "qi_yaml_parse",
+            vec!["字符串".to_string()],
+            "字符串",
+        ));
+        m.add_function(ModuleFunction::new(
+            "编码",
+            "qi_yaml_stringify",
+            vec!["字符串".to_string()],
+            "字符串",
+        ));
+        m.add_function(ModuleFunction::new(
+            "读取文件",
+            "qi_yaml_read_file",
+            vec!["字符串".to_string()],
+            "字符串",
+        ));
+        m.add_function(ModuleFunction::new(
+            "写入文件",
+            "qi_yaml_write_file",
+            vec!["字符串".to_string(), "字符串".to_string()],
+            "整数",
+        ));
+        self.modules.insert("YAML".to_string(), m.clone());
+        self.modules.insert("标准库.YAML".to_string(), m);
+    }
+
+    /// 注册 JWT 模块（`JWT` / `标准库.JWT`）
+    fn register_jwt_module(&mut self) {
+        let mut m = Module::new("JWT");
+        m.add_function(ModuleFunction::new(
+            "签发",
+            "qi_jwt_sign",
+            vec![
+                "字符串".to_string(),
+                "字符串".to_string(),
+                "整数".to_string(),
+            ],
+            "字符串",
+        ));
+        m.add_function(ModuleFunction::new(
+            "签发算法",
+            "qi_jwt_sign_alg",
+            vec![
+                "字符串".to_string(),
+                "字符串".to_string(),
+                "字符串".to_string(),
+                "整数".to_string(),
+            ],
+            "字符串",
+        ));
+        m.add_function(ModuleFunction::new(
+            "验证",
+            "qi_jwt_verify",
+            vec!["字符串".to_string(), "字符串".to_string()],
+            "字符串",
+        ));
+        m.add_function(ModuleFunction::new(
+            "仅解码",
+            "qi_jwt_decode_unverified",
+            vec!["字符串".to_string()],
+            "字符串",
+        ));
+        self.modules.insert("JWT".to_string(), m.clone());
+        self.modules.insert("标准库.JWT".to_string(), m);
+    }
+
+    /// 注册结构化日志模块（`日志` / `标准库.日志`）
+    fn register_logger_module(&mut self) {
+        let mut m = Module::new("日志");
+        m.add_function(ModuleFunction::new(
+            "设置级别",
+            "qi_log_set_level",
+            vec!["字符串".to_string()],
+            "空",
+        ));
+        m.add_function(ModuleFunction::new(
+            "设置格式",
+            "qi_log_set_format",
+            vec!["字符串".to_string()],
+            "空",
+        ));
+        m.add_function(ModuleFunction::new(
+            "设置文件",
+            "qi_log_set_file",
+            vec!["字符串".to_string(), "整数".to_string()],
+            "整数",
+        ));
+        m.add_function(ModuleFunction::new(
+            "调试",
+            "qi_log_debug",
+            vec!["字符串".to_string()],
+            "空",
+        ));
+        m.add_function(ModuleFunction::new(
+            "信息",
+            "qi_log_info",
+            vec!["字符串".to_string()],
+            "空",
+        ));
+        m.add_function(ModuleFunction::new(
+            "警告",
+            "qi_log_warn",
+            vec!["字符串".to_string()],
+            "空",
+        ));
+        m.add_function(ModuleFunction::new(
+            "错误",
+            "qi_log_error",
+            vec!["字符串".to_string()],
+            "空",
+        ));
+        m.add_function(ModuleFunction::new(
+            "带字段",
+            "qi_log_with_fields",
+            vec![
+                "字符串".to_string(),
+                "字符串".to_string(),
+                "字符串".to_string(),
+            ],
+            "空",
+        ));
+        self.modules.insert("日志".to_string(), m.clone());
+        self.modules.insert("标准库.日志".to_string(), m);
+    }
+
+    /// 注册 Cron 定时表达式模块（`定时` / `标准库.定时`）
+    fn register_cron_module(&mut self) {
+        let mut m = Module::new("定时");
+        m.add_function(ModuleFunction::new(
+            "校验",
+            "qi_cron_validate",
+            vec!["字符串".to_string()],
+            "整数",
+        ));
+        m.add_function(ModuleFunction::new(
+            "是否匹配",
+            "qi_cron_matches",
+            vec!["字符串".to_string(), "整数".to_string()],
+            "整数",
+        ));
+        m.add_function(ModuleFunction::new(
+            "下次触发秒",
+            "qi_cron_next_epoch",
+            vec!["字符串".to_string(), "整数".to_string()],
+            "整数",
+        ));
+        m.add_function(ModuleFunction::new(
+            "下次触发文本",
+            "qi_cron_next_text",
+            vec!["字符串".to_string()],
+            "字符串",
+        ));
+        m.add_function(ModuleFunction::new(
+            "解析详情",
+            "qi_cron_describe",
+            vec!["字符串".to_string()],
+            "字符串",
+        ));
+        self.modules.insert("定时".to_string(), m.clone());
+        self.modules.insert("标准库.定时".to_string(), m);
     }
 
     /// 注册子进程模块

@@ -15,6 +15,7 @@ struct HotspotRow {
     nm: String,
     call_count: String,
     total_ms: f64,
+    self_ms: f64,
     ratio: f64,
 }
 
@@ -36,17 +37,28 @@ struct MemCounts {
 }
 
 impl Cli {
-    /// `qi doctor 程序.qi [--测CPU] [--查漏] [--超时 秒] [--json] [-- 参数...]`
+    /// `qi doctor 程序.qi [--测CPU] [--查漏] [--火焰图 out.svg] [--folded out.folded] [--内存详情] [--超时 秒] [--json] [-- 参数...]`
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn doctor_file(
         &self,
         file: PathBuf,
         args: Vec<String>,
         mut cpu_prof: bool,
         mut leak_check: bool,
+        flamegraph: Option<PathBuf>,
+        folded: Option<PathBuf>,
+        mem_detail: bool,
         timeout: Option<u64>,
         json: bool,
         config: crate::config::CompilerConfig,
     ) -> Result<(), CliError> {
+        // 指定火焰图/folded 时自动启用 CPU 剖析；指定内存详情时自动启用查漏
+        if flamegraph.is_some() || folded.is_some() {
+            cpu_prof = true;
+        }
+        if mem_detail {
+            leak_check = true;
+        }
         // 默认（两个动态开关都没给）：做全面体检（CPU + 查漏都开）。
         if !cpu_prof && !leak_check {
             cpu_prof = true;
@@ -62,28 +74,35 @@ impl Cli {
         // ━━ 动态段：编译（按需插桩）+ 运行，捕获 profiler / RC 报告 ━━
         let mut hotspots: Vec<HotspotRow> = Vec::new();
         let mut mem: Option<MemCounts> = None;
+        let mut mem_prof_lines: Vec<String> = Vec::new();
         let mut dyn_err: Option<String> = None;
 
         if cpu_prof || leak_check {
-            // 插桩门控 QI_PROF 在 后端::new() 读取 —— 编译前置好进程环境变量。
-            // （与 test_files 设 QI_TEST_* 同一手法；doctor 单线程编排，安全。）
             let old_prof = std::env::var("QI_PROF").ok();
+            let old_mem = std::env::var("QI_MEM_PROF").ok();
             if cpu_prof {
                 std::env::set_var("QI_PROF", "1");
             } else {
                 std::env::remove_var("QI_PROF");
             }
-            // 静态段已单独报过环 —— 编译期 QI_LINT 警告在此静默，免得报告里重出一遍。
+            if mem_detail {
+                std::env::set_var("QI_MEM_PROF", "1");
+            } else {
+                std::env::remove_var("QI_MEM_PROF");
+            }
             let old_lint = std::env::var("QI_LINT").ok();
             std::env::set_var("QI_LINT", "0");
 
             let dyn_compiler = crate::QiCompiler::with_config(config.clone());
             let compiled = dyn_compiler.compile(file.clone());
 
-            // 复原环境，避免污染同进程后续（doctor 通常即退出，但保持干净）。
             match old_prof {
                 Some(v) => std::env::set_var("QI_PROF", v),
                 None => std::env::remove_var("QI_PROF"),
+            }
+            match old_mem {
+                Some(v) => std::env::set_var("QI_MEM_PROF", v),
+                None => std::env::remove_var("QI_MEM_PROF"),
             }
             match old_lint {
                 Some(v) => std::env::set_var("QI_LINT", v),
@@ -92,17 +111,29 @@ impl Cli {
 
             match compiled {
                 Ok(compile_res) => {
-                    // 子进程环境：CPU → QI_PROF=1；查漏 → QI_RC_REPORT=1。
-                    let mut sub_env: Vec<(&str, &str)> = Vec::new();
+                    let mut sub_env: Vec<(String, String)> = Vec::new();
                     if cpu_prof {
-                        sub_env.push(("QI_PROF", "1"));
+                        sub_env.push(("QI_PROF".into(), "1".into()));
                     }
                     if leak_check {
-                        sub_env.push(("QI_RC_REPORT", "1"));
+                        sub_env.push(("QI_RC_REPORT".into(), "1".into()));
+                    }
+                    if mem_detail {
+                        sub_env.push(("QI_MEM_PROF".into(), "1".into()));
+                    }
+                    if let Some(svg_path) = &flamegraph {
+                        sub_env.push(("QI_PROF_SVG".into(), svg_path.display().to_string()));
+                    }
+                    if let Some(folded_path) = &folded {
+                        sub_env.push(("QI_PROF_FOLDED".into(), folded_path.display().to_string()));
                     }
 
+                    let env_refs: Vec<(&str, &str)> = sub_env
+                        .iter()
+                        .map(|(k, v)| (k.as_str(), v.as_str()))
+                        .collect();
                     let run_fn =
-                        run_and_capture(&compile_res.executable_path, &args, &sub_env, timeout);
+                        run_and_capture(&compile_res.executable_path, &args, &env_refs, timeout);
 
                     // 清理编译中间产物 + 可执行文件
                     for obj in &compile_res.object_paths {
@@ -120,6 +151,9 @@ impl Cli {
                             }
                             if leak_check {
                                 mem = parse_rc_report(&diag_out);
+                                if mem_detail {
+                                    mem_prof_lines = extract_mem_prof_section(&diag_out);
+                                }
                             }
                         }
                         Err(e) => dyn_err = Some(e),
@@ -132,11 +166,28 @@ impl Cli {
         // ━━ 呈现 ━━
         if json {
             print_json_report(
-                &file, &is_static, &hotspots, mem, cpu_prof, leak_check, &dyn_err,
+                &file,
+                &is_static,
+                &hotspots,
+                mem,
+                cpu_prof,
+                leak_check,
+                flamegraph.as_deref(),
+                &dyn_err,
             );
         } else {
             print_text_report(
-                &file, &is_static, &hotspots, mem, cpu_prof, leak_check, timeout, &dyn_err,
+                &file,
+                &is_static,
+                &hotspots,
+                mem,
+                &mem_prof_lines,
+                cpu_prof,
+                leak_check,
+                flamegraph.as_deref(),
+                folded.as_deref(),
+                timeout,
+                &dyn_err,
             );
         }
         Ok(())
@@ -221,10 +272,11 @@ fn kill_child_process(child: &mut std::process::Child) {
     let _ = child.kill();
 }
 
-/// 从合并输出里抠 profiler 报告表，解析成热点行（已按总耗时降序，profiler 侧已排好）。
+/// 从合并输出里抠 profiler 报告表，解析成热点行（兼容 5 列旧格式和 6 列带自身耗时格式）。
 fn parse_prof_report(output: &str) -> Vec<HotspotRow> {
     let mut rows: Vec<HotspotRow> = Vec::new();
     let mut in_table = false;
+    let mut has_self_col = false;
     for line in output.lines() {
         if line.contains("=== Qi Profiler") {
             in_table = true;
@@ -236,29 +288,59 @@ fn parse_prof_report(output: &str) -> Vec<HotspotRow> {
         if line.starts_with("=== (") {
             break;
         }
-        // 跳过表头行（含「占比%」列名）
         if line.contains("占比%") {
+            has_self_col = line.contains("自身(ms)");
             continue;
         }
-        // 数据行：末尾 4 列 = 调用次数 总耗时ms 每次µs 占比%；其余为函数名。
         let toks: Vec<&str> = line.split_whitespace().collect();
-        if toks.len() < 5 {
-            continue;
-        }
         let n = toks.len();
-        let ratio_str = toks[n - 1].trim_end_matches('%');
-        let ratio: f64 = ratio_str.parse().unwrap_or(0.0);
-        let total_ms: f64 = toks[n - 3].parse().unwrap_or(0.0);
-        let call_count = toks[n - 4].to_string();
-        let nm = toks[..n - 4].join(" ");
-        rows.push(HotspotRow {
-            nm,
-            call_count,
-            total_ms,
-            ratio,
-        });
+        if has_self_col && n >= 6 {
+            let ratio: f64 = toks[n - 1].trim_end_matches('%').parse().unwrap_or(0.0);
+            let self_ms: f64 = toks[n - 3].parse().unwrap_or(0.0);
+            let total_ms: f64 = toks[n - 4].parse().unwrap_or(0.0);
+            let call_count = toks[n - 5].to_string();
+            let nm = toks[..n - 5].join(" ");
+            rows.push(HotspotRow {
+                nm,
+                call_count,
+                total_ms,
+                self_ms,
+                ratio,
+            });
+        } else if n >= 5 {
+            let ratio: f64 = toks[n - 1].trim_end_matches('%').parse().unwrap_or(0.0);
+            let total_ms: f64 = toks[n - 3].parse().unwrap_or(0.0);
+            let call_count = toks[n - 4].to_string();
+            let nm = toks[..n - 4].join(" ");
+            rows.push(HotspotRow {
+                nm,
+                call_count,
+                total_ms,
+                self_ms: total_ms,
+                ratio,
+            });
+        }
     }
     rows
+}
+
+fn extract_mem_prof_section(output: &str) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut in_sec = false;
+    for line in output.lines() {
+        if line.contains("=== Qi Memory Profiler") {
+            in_sec = true;
+            continue;
+        }
+        if !in_sec {
+            continue;
+        }
+        if line.starts_with("=== (") {
+            break;
+        }
+        lines.push(line.to_string());
+    }
+    lines
 }
 
 /// 从合并输出里找 `[qi-rc] 活跃对象=.. 活跃字符串=.. 活跃闭包=..`。
@@ -292,8 +374,11 @@ fn print_text_report(
     is_static: &crate::codegen::inkwell_gen::StaticDiag,
     hotspots: &[HotspotRow],
     mem: Option<MemCounts>,
+    mem_prof_lines: &[String],
     cpu_prof: bool,
     leak_check: bool,
+    flamegraph: Option<&std::path::Path>,
+    folded: Option<&std::path::Path>,
     timeout: Option<u64>,
     dyn_err: &Option<String>,
 ) {
@@ -352,16 +437,22 @@ fn print_text_report(
             );
         } else {
             println!(
-                "  {:<24} {:>10} {:>12} {:>8}",
-                "函数", "调用次数", "总耗时(ms)", "占比%"
+                "  {:<22} {:>10} {:>11} {:>11} {:>8}",
+                "函数", "调用次数", "总耗时(ms)", "自身(ms)", "占比%"
             );
             for h in hotspots.iter().take(8) {
                 println!(
-                    "  {:<24} {:>10} {:>12.3} {:>7.1}%",
-                    h.nm, h.call_count, h.total_ms, h.ratio
+                    "  {:<22} {:>10} {:>11.3} {:>11.3} {:>7.1}%",
+                    h.nm, h.call_count, h.total_ms, h.self_ms, h.ratio
                 );
             }
-            println!("  (wall-inclusive：占比以最大值为 100% 基准，父含子)");
+            println!("  (总耗时含子调用；自身耗时已扣除子调用)");
+        }
+        if let Some(p) = flamegraph {
+            println!("  🔥 火焰图 SVG: {}", p.display());
+        }
+        if let Some(p) = folded {
+            println!("  📄 Folded 调用栈: {}", p.display());
         }
     }
 
@@ -392,6 +483,12 @@ fn print_text_report(
                 } else {
                     println!("  ✓ 退出时活跃对象 0 · 字符串 0 · 闭包 0（无明显泄漏）");
                 }
+            }
+        }
+        if !mem_prof_lines.is_empty() {
+            println!("\n  [按类型内存详情]");
+            for ln in mem_prof_lines.iter().take(18) {
+                println!("  {}", ln);
             }
         }
     }
@@ -494,6 +591,7 @@ fn print_json_report(
     mem: Option<MemCounts>,
     cpu_prof: bool,
     leak_check: bool,
+    flamegraph: Option<&std::path::Path>,
     dyn_err: &Option<String>,
 ) {
     // 手写 JSON（避免引入 serde 到本命令；字段值均为已知形状，做最小转义）。
@@ -536,19 +634,28 @@ fn print_json_report(
 
     // CPU
     if cpu_prof {
-        let rows =
-            hotspots
-                .iter()
-                .take(8)
-                .map(|h| {
-                    format!(
-                    "{{\"name\": \"{}\", \"calls\": \"{}\", \"total_ms\": {:.3}, \"pct\": {:.1}}}",
-                    esc(&h.nm), esc(&h.call_count), h.total_ms, h.ratio
+        let rows = hotspots
+            .iter()
+            .take(8)
+            .map(|h| {
+                format!(
+                    "{{\"name\": \"{}\", \"calls\": \"{}\", \"total_ms\": {:.3}, \"self_ms\": {:.3}, \"pct\": {:.1}}}",
+                    esc(&h.nm),
+                    esc(&h.call_count),
+                    h.total_ms,
+                    h.self_ms,
+                    h.ratio
                 )
-                })
-                .collect::<Vec<_>>()
-                .join(", ");
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
         out.push_str(&format!("  \"cpu\": [{}],\n", rows));
+        if let Some(p) = flamegraph {
+            out.push_str(&format!(
+                "  \"flamegraph_svg\": \"{}\",\n",
+                esc(&p.display().to_string())
+            ));
+        }
     }
 
     // 内存

@@ -640,6 +640,18 @@ impl<'ctx> CodegenBackend<'ctx> {
             return Ok(Some((phi.as_basic_value(), ret)));
         }
 
+        // 热路径内联：数学常量与基础数学运算直接降级成 LLVM 常量 / intrinsic，
+        // 免跨 FFI 调用，并解锁常量折叠、死代码消除、硬件单指令（fsqrt/fabs/frint*/fmaxnm）与 SIMD 向量化。
+        if let Some(inlined) = self.try_inline_math_stdlib(&mf.runtime_name, &args)? {
+            for v in arc_pending_free {
+                self.arc_release_str(v);
+            }
+            for (v, t) in arc_pending_obj {
+                self.arc_release_any(v, t);
+            }
+            return Ok(Some((inlined, ret)));
+        }
+
         let cs = self
             .builder
             .build_call(func, &args, "stdcall")
@@ -670,6 +682,72 @@ impl<'ctx> CodegenBackend<'ctx> {
             }
             None => Ok(None),
         }
+    }
+
+    /// 把高频数学标准库调用直接降级为编译期常量或 LLVM intrinsic（`llvm.sqrt.f64` 等），
+    /// 消除跨 FFI 开销并允许常量折叠、单指令降级与向量化。
+    fn try_inline_math_stdlib(
+        &self,
+        runtime_name: &str,
+        args: &[BasicMetadataValueEnum<'ctx>],
+    ) -> Result<Option<BasicValueEnum<'ctx>>, String> {
+        let f64t = self.ctx.f64_type();
+        match (runtime_name, args.len()) {
+            ("qi_math_pi", 0) => return Ok(Some(f64t.const_float(std::f64::consts::PI).into())),
+            ("qi_math_e", 0) => return Ok(Some(f64t.const_float(std::f64::consts::E).into())),
+            _ => {}
+        }
+        let unary_intrinsic = match runtime_name {
+            "qi_math_sqrt" | "qi_runtime_math_sqrt" => Some("llvm.sqrt"),
+            "qi_math_abs" | "qi_runtime_math_abs_float" => Some("llvm.fabs"),
+            "qi_math_ceil" | "qi_runtime_math_ceil" => Some("llvm.ceil"),
+            "qi_math_floor" | "qi_runtime_math_floor" => Some("llvm.floor"),
+            "qi_math_round" | "qi_runtime_math_round" => Some("llvm.round"),
+            "qi_math_exp" => Some("llvm.exp"),
+            "qi_math_ln" => Some("llvm.log"),
+            "qi_math_log10" => Some("llvm.log10"),
+            "qi_math_log2" => Some("llvm.log2"),
+            "qi_math_sin" | "qi_runtime_math_sin" => Some("llvm.sin"),
+            "qi_math_cos" | "qi_runtime_math_cos" => Some("llvm.cos"),
+            _ => None,
+        };
+        if let Some(iname) = unary_intrinsic {
+            if args.len() == 1 && args[0].is_float_value() {
+                if let Some(intr) = inkwell::intrinsics::Intrinsic::find(iname) {
+                    if let Some(decl) = intr.get_declaration(&self.module, &[f64t.into()]) {
+                        let cs = self
+                            .builder
+                            .build_call(decl, args, "math.intr")
+                            .map_err(|e| e.to_string())?;
+                        if let Some(v) = cs.try_as_basic_value().basic() {
+                            return Ok(Some(v));
+                        }
+                    }
+                }
+            }
+        }
+        let binary_intrinsic = match runtime_name {
+            "qi_math_pow" | "qi_runtime_math_pow" => Some("llvm.pow"),
+            "qi_math_max" => Some("llvm.maxnum"),
+            "qi_math_min" => Some("llvm.minnum"),
+            _ => None,
+        };
+        if let Some(iname) = binary_intrinsic {
+            if args.len() == 2 && args[0].is_float_value() && args[1].is_float_value() {
+                if let Some(intr) = inkwell::intrinsics::Intrinsic::find(iname) {
+                    if let Some(decl) = intr.get_declaration(&self.module, &[f64t.into()]) {
+                        let cs = self
+                            .builder
+                            .build_call(decl, args, "math.intr2")
+                            .map_err(|e| e.to_string())?;
+                        if let Some(v) = cs.try_as_basic_value().basic() {
+                            return Ok(Some(v));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(None)
     }
 
     /// 实参适配：布尔→i32、整数↔浮点、指针句柄→i64、其它原样。

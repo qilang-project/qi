@@ -200,6 +200,13 @@ impl<'ctx> CodegenBackend<'ctx> {
             .map_err(|e| e.to_string())?;
         if let Some(inst) = len_val.as_instruction_value() {
             self.tag_array_len_tbaa(inst);
+            // 数组长度恒在 [0, i64::MAX) 内：提供 !range 元数据辅助 LLVM 消除冗余越界检查。
+            let range_kind = self.ctx.get_kind_id("range");
+            let range_md = self.ctx.metadata_node(&[
+                i64t.const_zero().into(),
+                i64t.const_int(i64::MAX as u64, false).into(),
+            ]);
+            let _ = inst.set_metadata(range_md, range_kind);
         }
         let len = len_val.into_int_value();
         // 无符号比较：负下标看作巨大的无符号数，一条比较同时挡住两头

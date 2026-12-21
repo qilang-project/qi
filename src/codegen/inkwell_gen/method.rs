@@ -39,10 +39,19 @@ impl<'ctx> CodegenBackend<'ctx> {
         Ok(())
     }
 
-    /// 生成所有方法体。
-    pub(super) fn emit_all_method_bodies(&mut self, program: &Program) -> Result<(), String> {
+    /// 生成所有方法体（可按方法名集合过滤，供大包按需 IR 生成跳过不可达方法）。
+    pub(super) fn emit_all_method_bodies_filtered(
+        &mut self,
+        program: &Program,
+        reachable: Option<&std::collections::HashSet<String>>,
+    ) -> Result<(), String> {
         let methods = collect_methods(program, &self.symbol);
         for m in &methods {
+            if let Some(r) = reachable {
+                if !m.method_name.starts_with("__qi_") && !r.contains(&m.method_name) {
+                    continue;
+                }
+            }
             self.emit_method_body(m)?;
         }
         Ok(())
@@ -175,6 +184,7 @@ impl<'ctx> CodegenBackend<'ctx> {
         self.prof_enter(&prof_display_name)?;
 
         // 接收者 自身：alloca 存指针
+        let saved_weak_locals = std::mem::take(&mut self.weak_locals);
         let ptrt = self.ctx.ptr_type(inkwell::AddressSpace::default());
         let recv_ptr = self
             .builder
@@ -186,13 +196,34 @@ impl<'ctx> CodegenBackend<'ctx> {
         self.builder
             .build_store(recv_ptr, recv_arg)
             .map_err(|e| e.to_string())?;
-        // ARC：接收者（结构体指针，对调用方是借用）落地进局部槽 → retain 一次，
-        // 与出口「释放 RC 局部」平衡
-        self.arc_retain_any(recv_arg, recv_type);
+        // ARC：若方法体可证明只借用接收者（无覆写、无别名释放风险），跳过 retain/release
+        // `自己` / `自身` 互为别名，检查借用安全性时两名字一起算。
+        let recv_alias: Option<&str> = match m.receiver_name.as_str() {
+            "自己" if !m.parameters.iter().any(|p| p.name == "自身") => Some("自身"),
+            "自身" if !m.parameters.iter().any(|p| p.name == "自己") => Some("自己"),
+            _ => None,
+        };
+        if self.arc_enabled()
+            && super::ownership::body_can_borrow_rc_param(&m.body, &m.receiver_name)
+            && recv_alias.map_or(true, |a| {
+                super::ownership::body_can_borrow_rc_param(&m.body, a)
+            })
+        {
+            self.weak_locals.insert(m.receiver_name.clone());
+        } else {
+            self.arc_retain_any(recv_arg, recv_type);
+        }
         self.dbg_local_var(&m.receiver_name, recv_type, recv_ptr, m.span, Some(1));
         self.var_table
             .insert(m.receiver_name.clone(), (recv_ptr, recv_type));
         self.symbol.declare_var(&m.receiver_name, recv_type);
+        if let Some(alias) = recv_alias {
+            // 别名共享同一槽指针，标为 weak 避免出口二次释放
+            self.weak_locals.insert(alias.to_string());
+            self.var_table
+                .insert(alias.to_string(), (recv_ptr, recv_type));
+            self.symbol.declare_var(alias, recv_type);
+        }
 
         // 其余形参
         for (i, p) in m.parameters.iter().enumerate() {
@@ -210,8 +241,15 @@ impl<'ctx> CodegenBackend<'ctx> {
             self.builder
                 .build_store(ptr, arg)
                 .map_err(|e| e.to_string())?;
-            // ARC：RC 参数（借用）落地进局部槽 → retain 一次，与出口统一释放平衡
-            self.arc_retain_any(arg, t);
+            // ARC：可安全借用的 RC 形参跳过序言 retain + 出口 release
+            if self.arc_enabled()
+                && super::ownership::is_rc_type(t)
+                && super::ownership::body_can_borrow_rc_param(&m.body, &p.name)
+            {
+                self.weak_locals.insert(p.name.clone());
+            } else {
+                self.arc_retain_any(arg, t);
+            }
             // 形参序号从 2 起：1 号是接收者 自身
             self.dbg_local_var(&p.name, t, ptr, p.span, Some(i as u32 + 2));
             if super::char_display::is_char_annotation(p.type_annotation.as_ref()) {
@@ -221,37 +259,42 @@ impl<'ctx> CodegenBackend<'ctx> {
             self.symbol.declare_var(&p.name, t);
         }
 
-        for stmt in &m.body {
-            self.emit_stmt(stmt, func)?;
-            if self.cur_block_terminated() {
-                break;
+        let body_res: Result<(), String> = (|| {
+            for stmt in &m.body {
+                self.emit_stmt(stmt, func)?;
+                if self.cur_block_terminated() {
+                    break;
+                }
             }
-        }
 
-        if !self.cur_block_terminated() {
-            self.emit_defers(func)?;
-            self.prof_exit()?; // 剖析：落底出口计时
-            self.arc_release_locals()?; // ARC：落底默认返回前释放字符串局部
-            if sig.ret.future_inner().is_some() {
-                let fut =
-                    self.wrap_ready_future(self.ctx.i64_type().const_zero().into(), QiType::Int)?;
-                self.builder
-                    .build_return(Some(&fut))
-                    .map_err(|e| e.to_string())?;
-            } else {
-                match self.llvm_basic_type(sig.ret) {
-                    Some(rt) => {
-                        let zero = rt.const_zero();
-                        self.builder
-                            .build_return(Some(&zero))
-                            .map_err(|e| e.to_string())?;
-                    }
-                    None => {
-                        self.builder.build_return(None).map_err(|e| e.to_string())?;
+            if !self.cur_block_terminated() {
+                self.emit_defers(func)?;
+                self.prof_exit()?; // 剖析：落底出口计时
+                self.arc_release_locals()?; // ARC：落底默认返回前释放字符串局部
+                if sig.ret.future_inner().is_some() {
+                    let fut = self
+                        .wrap_ready_future(self.ctx.i64_type().const_zero().into(), QiType::Int)?;
+                    self.builder
+                        .build_return(Some(&fut))
+                        .map_err(|e| e.to_string())?;
+                } else {
+                    match self.llvm_basic_type(sig.ret) {
+                        Some(rt) => {
+                            let zero = rt.const_zero();
+                            self.builder
+                                .build_return(Some(&zero))
+                                .map_err(|e| e.to_string())?;
+                        }
+                        None => {
+                            self.builder.build_return(None).map_err(|e| e.to_string())?;
+                        }
                     }
                 }
             }
-        }
+            Ok(())
+        })();
+        self.weak_locals = saved_weak_locals;
+        body_res?;
 
         if self.fn_used_try {
             self.protect_setjmp_locals(func);

@@ -106,9 +106,9 @@ if build && miss && output_is "早上好，缓存"; then pass "导入模块改�
 write_mod "你好"
 if build && hit && output_is "你好，缓存"; then pass "模块改回原样重新命中"; else fail "模块改回原样重新命中"; cat "$LOG"; fi
 
-# ④ 优化档位
-if build -O standard && miss && output_is "你好，缓存"; then pass "优化档位变化不命中"; else fail "优化档位变化不命中"; cat "$LOG"; fi
-if build -O standard && hit; then pass "同一优化档位再编命中"; else fail "同一优化档位再编命中"; cat "$LOG"; fi
+# ④ 优化档位（compile 默认已是 standard/O2，切到 maximum 应未命中，再编同档命中）
+if build -O maximum && miss && output_is "你好，缓存"; then pass "优化档位变化不命中"; else fail "优化档位变化不命中"; cat "$LOG"; fi
+if build -O maximum && hit; then pass "同一优化档位再编命中"; else fail "同一优化档位再编命中"; cat "$LOG"; fi
 
 # ⑤ 影响 codegen 的环境变量
 if QI_LINT=0 build && miss; then pass "QI_LINT 变化不命中"; else fail "QI_LINT 变化不命中"; cat "$LOG"; fi

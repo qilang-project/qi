@@ -1,6 +1,6 @@
-包 主程序;
+包 主程序
 
 函数 入口() {
-    变量 Result = MD5哈希("test");
-    打印行(Result);
+    变量 Result = MD5哈希("test")
+    打印行(Result)
 }

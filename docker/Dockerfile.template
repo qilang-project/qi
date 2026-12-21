@@ -1,0 +1,45 @@
+# Qi 应用多阶段极简 Docker 镜像模板（最终产物 ~20MB）
+#
+# 用法：
+#   docker build -f Dockerfile.template --build-arg ENTRY=主程序.qi -t my-qi-app .
+#   docker run -p 43910:43910 -e QI_DEBUG_ADDR=127.0.0.1:46060 my-qi-app
+
+# ── Stage 1: 编译阶段 ──
+FROM debian:bookworm-slim AS builder
+
+ARG ENTRY=主程序.qi
+ARG OPT=standard
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    curl ca-certificates clang lld git && \
+    rm -rf /var/lib/apt/lists/* && \
+    curl -fsSL https://raw.githubusercontent.com/qilang-project/qi/main/scripts/install.sh | bash
+
+ENV PATH="/root/.local/bin:/usr/local/bin:${PATH}"
+WORKDIR /app
+
+COPY qi.toml ./
+COPY . .
+
+# 拉取依赖并编译为原生 Linux 可执行文件
+RUN if [ -f qi.toml ]; then qi 包 安装 || true; fi && \
+    qi -O "${OPT}" --无调试信息 compile "${ENTRY}" -o /app/server
+
+# ── Stage 2: 极简运行阶段 ──
+FROM debian:bookworm-slim AS runtime
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates tzdata && \
+    rm -rf /var/lib/apt/lists/* && \
+    useradd -m -u 10001 qiapp
+
+WORKDIR /app
+COPY --from=builder /app/server /app/server
+# 若项目包含 static/ 静态资源，可取消下面注释：
+# COPY --from=builder /app/static /app/static
+
+USER qiapp
+EXPOSE 43910
+
+# 可通过 -e QI_DEBUG_ADDR=127.0.0.1:46060 零改代码开启 /debug/qi 诊断面板
+ENTRYPOINT ["/app/server"]

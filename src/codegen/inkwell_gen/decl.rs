@@ -400,6 +400,7 @@ impl<'ctx> CodegenBackend<'ctx> {
         self.prof_enter(&f.name)?;
 
         // 形参落地为 alloca 局部变量
+        let saved_weak_locals = std::mem::take(&mut self.weak_locals);
         for (i, p) in f.parameters.iter().enumerate() {
             let t = sig.params.get(i).copied().unwrap_or(QiType::Int);
             let llvmt = self
@@ -415,9 +416,16 @@ impl<'ctx> CodegenBackend<'ctx> {
             self.builder
                 .build_store(ptr, arg)
                 .map_err(|e| e.to_string())?;
-            // ARC：RC 参数（字符串/结构体/数组，对调用方是借用）落地进局部槽
-            // → retain 一次，与出口「释放所有 RC 局部」平衡；覆写时释放旧值也自洽。
-            self.arc_retain_any(arg, t);
+            // ARC：若函数体可证明对本 RC 形参只借用（无覆写、无别名释放风险），
+            // 则跳过序言 retain 与出口 release（零原子开销）；否则按保守路径 retain + 出口 release。
+            if self.arc_enabled()
+                && super::ownership::is_rc_type(t)
+                && super::ownership::body_can_borrow_rc_param(&f.body, &p.name)
+            {
+                self.weak_locals.insert(p.name.clone());
+            } else {
+                self.arc_retain_any(arg, t);
+            }
             // 调试信息：形参序号 1-based，lldb `frame variable` 据此列参数。
             self.dbg_local_var(&p.name, t, ptr, p.span, Some(i as u32 + 1));
             if super::char_display::is_char_annotation(p.type_annotation.as_ref()) {
@@ -427,38 +435,43 @@ impl<'ctx> CodegenBackend<'ctx> {
             self.symbol.declare_var(&p.name, t);
         }
 
-        for stmt in &f.body {
-            self.emit_stmt(stmt, func)?;
-            if self.cur_block_terminated() {
-                break;
+        let body_res: Result<(), String> = (|| {
+            for stmt in &f.body {
+                self.emit_stmt(stmt, func)?;
+                if self.cur_block_terminated() {
+                    break;
+                }
             }
-        }
 
-        // body 未显式 return 时补默认返回
-        if !self.cur_block_terminated() {
-            self.emit_defers(func)?;
-            self.prof_exit()?; // 剖析：落底出口计时
-            self.arc_release_locals()?; // ARC：落底出口释放字符串局部
-            if sig.ret.future_inner().is_some() {
-                let fut =
-                    self.wrap_ready_future(self.ctx.i64_type().const_zero().into(), QiType::Int)?;
-                self.builder
-                    .build_return(Some(&fut))
-                    .map_err(|e| e.to_string())?;
-            } else {
-                match self.llvm_basic_type(sig.ret) {
-                    Some(rt) => {
-                        let zero = rt.const_zero();
-                        self.builder
-                            .build_return(Some(&zero))
-                            .map_err(|e| e.to_string())?;
-                    }
-                    None => {
-                        self.builder.build_return(None).map_err(|e| e.to_string())?;
+            // body 未显式 return 时补默认返回
+            if !self.cur_block_terminated() {
+                self.emit_defers(func)?;
+                self.prof_exit()?; // 剖析：落底出口计时
+                self.arc_release_locals()?; // ARC：落底出口释放字符串局部
+                if sig.ret.future_inner().is_some() {
+                    let fut = self
+                        .wrap_ready_future(self.ctx.i64_type().const_zero().into(), QiType::Int)?;
+                    self.builder
+                        .build_return(Some(&fut))
+                        .map_err(|e| e.to_string())?;
+                } else {
+                    match self.llvm_basic_type(sig.ret) {
+                        Some(rt) => {
+                            let zero = rt.const_zero();
+                            self.builder
+                                .build_return(Some(&zero))
+                                .map_err(|e| e.to_string())?;
+                        }
+                        None => {
+                            self.builder.build_return(None).map_err(|e| e.to_string())?;
+                        }
                     }
                 }
             }
-        }
+            Ok(())
+        })();
+        self.weak_locals = saved_weak_locals;
+        body_res?;
 
         if self.fn_used_try {
             self.protect_setjmp_locals(func);

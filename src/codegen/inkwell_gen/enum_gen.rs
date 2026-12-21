@@ -269,9 +269,45 @@ impl<'ctx> CodegenBackend<'ctx> {
         }
     }
 
-    /// 生成表达式；若目标处有期望类型（返回/变量注解/形参/载荷位），先透传给构造子定型。
-    /// 非构造子表达式直接走 生成表达式（期望被忽略）。这是四条定型规则的统一注入点。
-    /// 用户泛型枚举构造（盒装.满(x) / 盒装.空盒）同样在此接收期望。
+    /// 将已知的 `QiType` 还原为 AST `TypeNode`，供省略 `::<T>` 时按期望类型自动补齐。
+    pub(super) fn qi_type_to_type_node(&self, t: QiType) -> Option<crate::parser::ast::TypeNode> {
+        use crate::parser::ast::{ArrayType, BasicType, DictionaryType, TypeNode};
+        match t {
+            QiType::Int => Some(TypeNode::BasicType(BasicType::Int)),
+            QiType::Float => Some(TypeNode::BasicType(BasicType::Float)),
+            QiType::Bool => Some(TypeNode::BasicType(BasicType::Bool)),
+            QiType::String => Some(TypeNode::BasicType(BasicType::String)),
+            QiType::Void => Some(TypeNode::BasicType(BasicType::Void)),
+            QiType::Struct(idx) => self
+                .symbol
+                .struct_info(idx)
+                .map(|s| TypeNode::CustomType(s.name.clone())),
+            QiType::Enum(idx) | QiType::BoxedEnum(idx) => self
+                .symbol
+                .enum_info(idx)
+                .map(|e| TypeNode::CustomType(e.name.clone())),
+            QiType::Array(elem) => {
+                let inner = self.qi_type_to_type_node(elem.scalar())?;
+                Some(TypeNode::ArrayType(ArrayType {
+                    element_type: Box::new(inner),
+                    size: None,
+                }))
+            }
+            QiType::Dict(_) => {
+                let (k, v) = t.dict_key_val()?;
+                let kt = self.qi_type_to_type_node(k.scalar())?;
+                let vt = self.qi_type_to_type_node(v.scalar())?;
+                Some(TypeNode::DictType(DictionaryType {
+                    key_type: Box::new(kt),
+                    value_type: Box::new(vt),
+                }))
+            }
+            _ => None,
+        }
+    }
+
+    /// 生成表达式；若目标处有期望类型（返回/变量注解/形参/载荷位），先透传给构造子定型，
+    /// 以及为省略 `::<T>` 的 `询问`/`尝试询问`/`异步询问`/`JSON解码`/`解码为` 自动补齐类型参数。
     pub(super) fn emit_with_expected(
         &mut self,
         node: &AstNode,
@@ -284,6 +320,33 @@ impl<'ctx> CodegenBackend<'ctx> {
             return self
                 .emit_generic_enum_construct(&template, &variant, &params, expected)
                 .map(Some);
+        }
+        if let (Some(exp_ty), AstNode::CallExpr(call)) = (expected, node) {
+            if call.module_qualifier.is_none() && call.type_arguments.is_empty() {
+                let target_ty: Option<QiType> = match call.callee.as_str() {
+                    "询问" | "JSON解码" | "解码为" => Some(exp_ty),
+                    "异步询问" => exp_ty.future_inner().map(|e| e.scalar()),
+                    "尝试询问" => match exp_ty {
+                        QiType::BoxedEnum(eidx) => self.symbol.enum_info(eidx).and_then(|info| {
+                            if info.name.starts_with("结果$") {
+                                info.lookup_variant("成")
+                                    .and_then(|v| v.payload.first().copied())
+                            } else {
+                                None
+                            }
+                        }),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if let Some(tty) = target_ty {
+                    if let Some(tn) = self.qi_type_to_type_node(tty) {
+                        let mut cloned = call.clone();
+                        cloned.type_arguments = vec![tn];
+                        return self.emit_fn_call(&cloned);
+                    }
+                }
+            }
         }
         self.emit_expr(node)
     }
@@ -410,19 +473,16 @@ impl<'ctx> CodegenBackend<'ctx> {
             .build_conditional_branch(isnull, ret_bb, dec_bb)
             .map_err(|e| e.to_string())?;
 
-        // dec：旧 refcount == 1 才真释放
+        // dec：旧 refcount == 1 才真释放（内联快路径，免 FFI 与唯一持有者原子 RMW）
         self.builder.position_at_end(dec_bb);
-        let dec = self
-            .module
-            .get_function("qi_obj_dec")
-            .ok_or("qi_obj_dec 未声明")?;
+        let dec = self.arc_obj_dec_helper();
         let old = self
             .builder
             .build_call(dec, &[p.into()], "old")
             .map_err(|e| e.to_string())?
             .try_as_basic_value()
             .basic()
-            .ok_or("qi_obj_dec 未返回")?
+            .ok_or("qi.arc.obj_dec 未返回")?
             .into_int_value();
         let last = self
             .builder

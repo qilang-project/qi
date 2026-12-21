@@ -843,11 +843,109 @@ impl UnitChecker {
         ) {
             return None;
         }
+        // 中文属格成员访问：`自身的姓名` / `客人的年龄` / `列表的长度` / `姓名的字数` / `颜色的红`
+        if let Some(inferred) = self.resolve_possessive_ident(&id.name) {
+            return inferred;
+        }
         if should_error {
             self.report(TypeError::UndefinedVariable {
                 name: id.name.clone(),
                 span: id.span,
             });
+        }
+        None
+    }
+
+    /// 语义层的中文属格解析：把未直接命中的 `甲的乙` / `甲的乙的丙` 按作用域变量和字段表展开。
+    fn resolve_possessive_ident(&self, name: &str) -> Option<Inferred> {
+        if !name.contains('的') {
+            return None;
+        }
+        let de_len = '的'.len_utf8();
+        for (pos, ch) in name.char_indices() {
+            if ch != '的' || pos == 0 {
+                continue;
+            }
+            let head = &name[..pos];
+            let rest = &name[pos + de_len..];
+            if rest.is_empty() {
+                continue;
+            }
+            if let Some(root_ty_opt) = self
+                .lookup_local(head)
+                .or_else(|| self.global_var.get(head))
+            {
+                if let Some(root_ty) = root_ty_opt {
+                    if let Some(res) = self.resolve_possessive_type_tail(root_ty, rest) {
+                        return Some(res);
+                    }
+                } else {
+                    // 变量类型未知（如模式绑定/不透明导入）时放行明确属性名或全局已知结构体字段名
+                    if matches!(rest, "长度" | "字节数" | "字数" | "为空")
+                        || self
+                            .struct_table
+                            .values()
+                            .any(|s| s.field.iter().any(|f| f.name == rest))
+                    {
+                        return Some(None);
+                    }
+                }
+            }
+            if self.lookup_local(head).is_none()
+                && !self.global_var.contains_key(head)
+                && self
+                    .enum_table
+                    .get(head)
+                    .is_some_and(|vs| vs.contains(rest))
+            {
+                return Some(Some(TypeNode::CustomType(head.to_string())));
+            }
+        }
+        None
+    }
+
+    fn lookup_possessive_type_member(&self, ty: &TypeNode, member: &str) -> Option<Inferred> {
+        match ty {
+            TypeNode::CustomType(nm) => {
+                let info = self.struct_table.get(nm)?;
+                let f = info.field.iter().find(|f| f.name == member)?;
+                Some(self.resolve_type_node(&f.type_annotation))
+            }
+            TypeNode::ArrayType(_) | TypeNode::ListType(_) | TypeNode::DictType(_)
+                if member == "长度" =>
+            {
+                Some(Some(TypeNode::BasicType(BasicType::Int)))
+            }
+            TypeNode::BasicType(BasicType::String) => match member {
+                "长度" | "字节数" | "字数" => {
+                    Some(Some(TypeNode::BasicType(BasicType::Int)))
+                }
+                "为空" => Some(Some(TypeNode::BasicType(BasicType::Bool))),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn resolve_possessive_type_tail(&self, base_ty: &TypeNode, rest: &str) -> Option<Inferred> {
+        if let Some(ft) = self.lookup_possessive_type_member(base_ty, rest) {
+            return Some(ft);
+        }
+        let de_len = '的'.len_utf8();
+        for (pos, ch) in rest.char_indices() {
+            if ch != '的' || pos == 0 {
+                continue;
+            }
+            let seg = &rest[..pos];
+            let tail = &rest[pos + de_len..];
+            if tail.is_empty() {
+                continue;
+            }
+            if let Some(Some(next_ty)) = self.lookup_possessive_type_member(base_ty, seg) {
+                if let Some(res) = self.resolve_possessive_type_tail(&next_ty, tail) {
+                    return Some(res);
+                }
+            }
         }
         None
     }
@@ -902,6 +1000,7 @@ impl UnitChecker {
         match node {
             AstNode::VarDecl(d) => self.check_var_decl(d),
             AstNode::TupleDestructureDecl(td) => {
+                self.check_match_value_position(&td.initializer, "元组解构初值", td.span);
                 let init_t = self.infer_expr(&td.initializer);
                 let elem_types: Vec<Option<TypeNode>> = match init_t {
                     Some(TypeNode::TupleType(elems)) => {
@@ -936,15 +1035,15 @@ impl UnitChecker {
             AstNode::ExportFn(ef) => self.walk_stmt(&ef.decl),
             AstNode::StructDecl(s) => {
                 for m in &s.methods {
-                    self.check_method_body(m);
+                    self.check_method_body_with_target(m, Some(&s.name));
                 }
             }
             AstNode::ImplBlock(imp) => {
                 for m in &imp.methods {
-                    self.check_method_body(m);
+                    self.check_method_body_with_target(m, Some(&imp.target_type));
                 }
             }
-            AstNode::MethodDecl(m) => self.check_method_body(m),
+            AstNode::MethodDecl(m) => self.check_method_body_with_target(m, None),
             AstNode::TraitDecl(t) => {
                 // 特性默认实现体：接收者环境不完整，宽容起见只走不报（静默检查）
                 for m in &t.methods {
@@ -1070,6 +1169,9 @@ impl UnitChecker {
                 });
             }
         }
+        if let Some(init) = d.initializer.as_deref() {
+            self.check_match_value_position(init, &format!("变量 `{}` 的初值", d.name), d.span);
+        }
         let init_ty: Inferred = d.initializer.as_deref().and_then(|e| self.infer_expr(e));
         let decl_ty: Inferred = d
             .type_annotation
@@ -1115,6 +1217,10 @@ impl UnitChecker {
                     Some(TypeNode::BasicType(BasicType::Int)),
                     self.resolve_type_node(&l.element_type),
                 ),
+                Some(TypeNode::BasicType(BasicType::String)) => (
+                    Some(TypeNode::BasicType(BasicType::Int)),
+                    Some(TypeNode::BasicType(BasicType::String)),
+                ),
                 _ => (None, None),
             };
             self.push_scope();
@@ -1141,7 +1247,10 @@ impl UnitChecker {
                 Some(TypeNode::ArrayType(a)) => self.resolve_type_node(&a.element_type),
                 Some(TypeNode::ListType(l)) => self.resolve_type_node(&l.element_type),
                 Some(TypeNode::DictType(d)) => self.resolve_type_node(&d.key_type),
-                // 字符串/流式/未知 → 循环变量未知
+                Some(TypeNode::BasicType(BasicType::String)) => {
+                    Some(TypeNode::BasicType(BasicType::String))
+                }
+                // 流式/未知 → 循环变量未知
                 _ => None,
             },
         };
@@ -1154,6 +1263,9 @@ impl UnitChecker {
     }
 
     fn check_return_stmt(&mut self, s: &ReturnStatement) {
+        if let Some(val) = s.value.as_deref() {
+            self.check_match_value_position(val, "返回表达式", s.span);
+        }
         let val_ty = s.value.as_deref().and_then(|v| self.infer_expr(v));
         // 只对字面量来源的返回值做家族比对（句柄惯用法沉默）
         if !s
@@ -1202,7 +1314,12 @@ impl UnitChecker {
 
         self.push_scope();
         if let Some((nm, ty_val)) = receiver {
-            self.bind_var(nm, ty_val);
+            self.bind_var(nm, ty_val.clone());
+            if nm == "自己" && !params.iter().any(|p| p.name == "自身") {
+                self.bind_var("自身", ty_val);
+            } else if nm == "自身" && !params.iter().any(|p| p.name == "自己") {
+                self.bind_var("自己", ty_val);
+            }
         }
         for p in params {
             let t = p
@@ -1220,15 +1337,23 @@ impl UnitChecker {
         self.curr_ret = old_ret;
     }
 
-    fn check_method_body(&mut self, m: &MethodDeclaration) {
-        // 接收者类型已知（本单元结构体/枚举）→ 绑定具体类型，否则未知
-        let recv_ty: Inferred = if self.struct_table.contains_key(&m.receiver_type)
-            || self.enum_table.contains_key(&m.receiver_type)
-        {
-            Some(TypeNode::CustomType(m.receiver_type.clone()))
+    fn check_method_body_with_target(
+        &mut self,
+        m: &MethodDeclaration,
+        target_override: Option<&str>,
+    ) {
+        let target = if m.receiver_type.is_empty() {
+            target_override.unwrap_or("")
         } else {
-            None
+            m.receiver_type.as_str()
         };
+        // 接收者类型已知（本单元结构体/枚举）→ 绑定具体类型，否则未知
+        let recv_ty: Inferred =
+            if self.struct_table.contains_key(target) || self.enum_table.contains_key(target) {
+                Some(TypeNode::CustomType(target.to_string()))
+            } else {
+                None
+            };
         self.check_fn_body(
             &[],
             &m.parameters,

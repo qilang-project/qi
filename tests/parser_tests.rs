@@ -1,7 +1,6 @@
 //! Unit tests for Qi parser module
 //! 测试解析器模块
 
-use qi_compiler::lexer::*;
 use qi_compiler::parser::*;
 
 #[test]

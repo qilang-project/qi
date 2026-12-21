@@ -202,6 +202,9 @@ struct CodegenBackend<'ctx> {
     /// QI_PROF=1 时为 true：在每个用户函数入口/出口注入 qi_prof_enter/exit 计时。
     /// 默认关，关时不声明任何 qi_prof_ 原型、不注入任何调用，IR 逐字节不变。见 剖析.rs。
     profiler: bool,
+    /// QI_MEM_PROF=1 / QI_DEBUG_MEMORY=1 时为 true：结构体/数组/枚举分配走 qi_obj_alloc_typed
+    /// 登记中文类型名与字节数；默认关，生产构建零额外参数与零开销。
+    mem_prof: bool,
     /// 当前正在生成的函数的显示名（immortal 全局常量指针），供各出口 exit 复用。
     prof_name: Option<PointerValue<'ctx>>,
     /// 当前函数 entry 块里存进入时刻（i64 纳秒）的 alloca 槽。
@@ -290,6 +293,10 @@ impl<'ctx> CodegenBackend<'ctx> {
             loop_stack: Vec::new(),
             // 剖析默认关（QI_PROF 未设或为 0/false）：零注入、IR 与无此功能一致。
             profiler: std::env::var("QI_PROF")
+                .map(|v| !(v == "0" || v.eq_ignore_ascii_case("false")))
+                .unwrap_or(false),
+            mem_prof: std::env::var("QI_MEM_PROF")
+                .or_else(|_| std::env::var("QI_DEBUG_MEMORY"))
                 .map(|v| !(v == "0" || v.eq_ignore_ascii_case("false")))
                 .unwrap_or(false),
             prof_name: None,
@@ -445,6 +452,36 @@ impl<'ctx> CodegenBackend<'ctx> {
         Ok(p)
     }
 
+    /// 为分配类运行时 FFI 添加 `noalias`/`nonnull` 返回属性与 `nounwind`/`willreturn`，
+    /// 让 LLVM 能证明不同分配互不别名（解锁循环自动向量化与冗余加载消除）。
+    fn mark_alloc_fn_attrs(&self, func: inkwell::values::FunctionValue<'ctx>) {
+        use inkwell::attributes::{Attribute, AttributeLoc};
+        for name in ["noalias", "nonnull"] {
+            let kind = Attribute::get_named_enum_kind_id(name);
+            if kind != 0 {
+                func.add_attribute(
+                    AttributeLoc::Return,
+                    self.ctx.create_enum_attribute(kind, 0),
+                );
+            }
+        }
+        self.mark_nounwind_willreturn(func);
+    }
+
+    /// 为不会展开异常且保证返回的运行时 FFI 添加 `nounwind`/`willreturn`。
+    fn mark_nounwind_willreturn(&self, func: inkwell::values::FunctionValue<'ctx>) {
+        use inkwell::attributes::{Attribute, AttributeLoc};
+        for name in ["nounwind", "willreturn"] {
+            let kind = Attribute::get_named_enum_kind_id(name);
+            if kind != 0 {
+                func.add_attribute(
+                    AttributeLoc::Function,
+                    self.ctx.create_enum_attribute(kind, 0),
+                );
+            }
+        }
+    }
+
     /// 声明阶段7 用到的运行时函数原型。
     fn declare_runtime_fns(&self) {
         let i32t = self.ctx.i32_type();
@@ -478,27 +515,36 @@ impl<'ctx> CodegenBackend<'ctx> {
 
         // 字符串
         let joined = ptrt.fn_type(&[ptrt.into(), ptrt.into()], false);
-        self.module
+        let f_concat = self
+            .module
             .add_function("qi_runtime_string_concat", joined, None);
+        self.mark_nounwind_willreturn(f_concat);
         // 字符串插值：段数组（[N x {kind, value}]）+ 段数 → 一次分配拼完（format_string.rs）
-        self.module.add_function(
+        let f_fmt = self.module.add_function(
             "qi_string_format_parts",
             ptrt.fn_type(&[ptrt.into(), i64t.into()], false),
             None,
         );
+        self.mark_nounwind_willreturn(f_fmt);
         // 字符串比较（== / != / </ > 等；返回 <0/0/>0）
         let cmp = i32t.fn_type(&[ptrt.into(), ptrt.into()], false);
-        self.module
+        let f_cmp = self
+            .module
             .add_function("qi_runtime_string_compare", cmp, None);
+        self.mark_nounwind_willreturn(f_cmp);
         // 释放临时字符串（拼接链中间结果 / int_to_string 临时值）。
         // 仅对 codegen 结构上确定「新建且不逃逸」的临时值发，绝不对字面量/变量发。
         let free_str = self.ctx.void_type().fn_type(&[ptrt.into()], false);
-        self.module.add_function("qi_string_free", free_str, None);
-        self.module
+        let f_sfree = self.module.add_function("qi_string_free", free_str, None);
+        self.mark_nounwind_willreturn(f_sfree);
+        let f_sfree_u = self
+            .module
             .add_function("qi_string_free_unique", free_str, None);
+        self.mark_nounwind_willreturn(f_sfree_u);
         // 增引用（QI_ARC 插桩用；null/immortal/非 RC 指针皆 no-op）
         let keep_str = self.ctx.void_type().fn_type(&[ptrt.into()], false);
-        self.module.add_function("qi_string_retain", keep_str, None);
+        let f_sret = self.module.add_function("qi_string_retain", keep_str, None);
+        self.mark_nounwind_willreturn(f_sret);
         // C FFI char* 返回：把裸 C 字符串拷贝进 Qi 拥有的堆串（rc=1，带 magic header）。
         // 原 C 内存不碰 —— getenv 静态串安全，C malloc 串所有权仍归 C（用户按 指针 free）。
         self.module.add_function(
@@ -540,25 +586,50 @@ impl<'ctx> CodegenBackend<'ctx> {
         );
 
         // 内存分配（结构体堆分配用）：qi_runtime_alloc(size: usize) -> *mut u8
-        self.module.add_function(
+        let rt_alloc = self.module.add_function(
             "qi_runtime_alloc",
             ptrt.fn_type(&[i64t.into()], false),
             None,
         );
+        self.mark_alloc_fn_attrs(rt_alloc);
 
         // RC 对象分配器（QI_ARC=1 时结构体/数组本体走这里；ptr-24 藏 header，
         // 零初始化，绕开 memory_manager 的全局 RwLock）。ARC 关时无人调用。
-        self.module
-            .add_function("qi_obj_alloc", ptrt.fn_type(&[i64t.into()], false), None);
+        let obj_alloc =
+            self.module
+                .add_function("qi_obj_alloc", ptrt.fn_type(&[i64t.into()], false), None);
+        self.mark_alloc_fn_attrs(obj_alloc);
+        if self.mem_prof {
+            let obj_alloc_typed = self.module.add_function(
+                "qi_obj_alloc_typed",
+                ptrt.fn_type(&[i64t.into(), ptrt.into()], false),
+                None,
+            );
+            self.mark_alloc_fn_attrs(obj_alloc_typed);
+        }
+        if !self.is_wasm_target() {
+            self.module.add_function(
+                "qi_diag_init",
+                self.ctx.void_type().fn_type(&[], false),
+                None,
+            );
+        }
         let recv_ptr_void = self.ctx.void_type().fn_type(&[ptrt.into()], false);
-        self.module
+        let f_oret = self
+            .module
             .add_function("qi_obj_retain", recv_ptr_void, None);
-        self.module
-            .add_function("qi_obj_dec", i64t.fn_type(&[ptrt.into()], false), None);
-        self.module.add_function("qi_obj_free", recv_ptr_void, None);
+        self.mark_nounwind_willreturn(f_oret);
+        let f_odec =
+            self.module
+                .add_function("qi_obj_dec", i64t.fn_type(&[ptrt.into()], false), None);
+        self.mark_nounwind_willreturn(f_odec);
+        let f_ofree = self.module.add_function("qi_obj_free", recv_ptr_void, None);
+        self.mark_nounwind_willreturn(f_ofree);
         // 动态派发释放（数组<指针> 元素等编译期类型未知的保守路径）
-        self.module
+        let f_rany = self
+            .module
             .add_function("qi_rc_release_any", recv_ptr_void, None);
+        self.mark_nounwind_willreturn(f_rany);
 
         // 通道（阶段10 退化并发）
         self.module.add_function(
@@ -656,11 +727,12 @@ impl<'ctx> CodegenBackend<'ctx> {
         );
 
         // 语言级泛型 字典<K, V> 运行时（RC 对象，QI_DICT_MAGIC）
-        self.module.add_function(
+        let dict_new = self.module.add_function(
             "qi_dict_new",
             ptrt.fn_type(&[i64t.into(), i64t.into(), ptrt.into()], false),
             None,
         );
+        self.mark_alloc_fn_attrs(dict_new);
         self.module.add_function(
             "qi_dict_retain",
             self.ctx.void_type().fn_type(&[ptrt.into()], false),
@@ -809,12 +881,22 @@ impl<'ctx> CodegenBackend<'ctx> {
         self.fn_used_try = false;
         self.in_entry = true; // main 返回 i32：bare `返回` 要 ret i32 0
 
+        // 运行时诊断初始化（非 WASM）：仅当环境变量设了 QI_DEBUG_ADDR / QI_DEBUG_STACK /
+        // QI_MEM_PROF / QI_RC_REPORT 时才生效，常态 <2µs 直接返回。
+        if !self.is_wasm_target() {
+            if let Some(diag_init) = self.module.get_function("qi_diag_init") {
+                self.builder
+                    .build_call(diag_init, &[], "")
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+
         // 剖析：main（入口）序言计时。atexit 报告在进程退出、main 返回之后打印。
         self.prof_enter("入口")?;
 
         // 反射：把用户函数 / 结构体 / 枚举 元数据登记进运行时注册表
-        //（早于任何用户代码，含全局初始化）。供 反射.* 自省。
-        self.emit_reflect_registration()?;
+        //（早于任何用户代码，含全局初始化）。仅程序实际用到 `反射` 时才生成。
+        self.emit_reflect_registration(programs)?;
 
         // QI_CORO：有协程函数时，main 序言注册 coro intrinsic 包装（executor 回调用）。
         // 早于任何 启动协程 / 等待 —— resume/done/destroy/promise 就位。关时不触发。
@@ -1167,9 +1249,19 @@ pub fn compile_to_objects(
         backend_val.register_exports(p)?;
     }
 
+    // 按需 IR 生成：可执行模式下，对导入的外部包（programs[1..]）先按 AST 名字可达性
+    // 筛选从入口/全局/导出可达的函数与方法，跳过大包（如 qi-web/qi-harness）里八成不可达
+    // 函数的 IR 构造与 LLVM verify 开销；入口文件（programs[0]）始终全量生成。
+    let reachable_names: Option<std::collections::HashSet<String>> =
+        if !lib_mode && target != CompilationTarget::Wasm && programs.len() > 1 {
+            Some(collect_reachable_ast_names(programs))
+        } else {
+            None
+        };
+
     // 第三趟：生成所有模块的用户函数体（跳过重复的 入口，只 entry 的算数；
     // 泛型函数模板不直接生成 —— 按调用点单态实例化，体在末尾统一合成）
-    for p in programs {
+    for (pi, p) in programs.iter().enumerate() {
         backend_val.set_current_program(p);
         for stmt in &p.statements {
             match stmt {
@@ -1180,6 +1272,14 @@ pub fn compile_to_objects(
                         || backend_val.symbol.generic_fn_templates.contains_key(&f.name)
                     {
                         continue; // 入口只在最后为 entry 生成 main
+                    }
+                    if pi > 0
+                        && !f.name.starts_with("__qi_")
+                        && reachable_names
+                            .as_ref()
+                            .is_some_and(|r| !r.contains(&f.name))
+                    {
+                        continue;
                     }
                     backend_val.emit_fn_body(f)?;
                 }
@@ -1195,9 +1295,14 @@ pub fn compile_to_objects(
     }
 
     // 第四趟：生成所有模块的方法体
-    for p in programs {
+    for (pi, p) in programs.iter().enumerate() {
         backend_val.set_current_program(p);
-        backend_val.emit_all_method_bodies(p)?;
+        let filter = if pi > 0 {
+            reachable_names.as_ref()
+        } else {
+            None
+        };
+        backend_val.emit_all_method_bodies_filtered(p, filter)?;
     }
 
     // 入口 → main（entry=programs[0]；全局初始化用所有 programs）。
@@ -1368,4 +1473,416 @@ pub fn llvm_version() -> (u32, u32, u32) {
         inkwell::llvm_sys::core::LLVMGetVersion(&mut major, &mut minor, &mut patch);
     }
     (major as u32, minor as u32, patch as u32)
+}
+
+/// 按 AST 名字做保守可达性分析（从入口模块 + 全局初始化 + 导出函数 + 编译器内部 `__qi_*` 钩子出发），
+/// 返回所有可能被调用到的函数名 / 方法名集合，用于跳过导入大包中不可达函数体的 IR 生成。
+fn collect_reachable_ast_names(programs: &[Program]) -> std::collections::HashSet<String> {
+    use std::collections::{HashMap, HashSet, VecDeque};
+
+    // 按非限定名建「名字 → 关联 AST 节点列表」索引（保守合并跨包/重载同名项，绝不漏发）。
+    let mut defs: HashMap<String, Vec<&AstNode>> = HashMap::new();
+    let mut trait_defaults: HashMap<String, Vec<&[AstNode]>> = HashMap::new();
+    let mut seeds: Vec<&AstNode> = Vec::new();
+    let mut reachable: HashSet<String> = HashSet::new();
+
+    for (pi, p) in programs.iter().enumerate() {
+        for stmt in &p.statements {
+            if pi == 0 {
+                seeds.push(stmt);
+            }
+            match stmt {
+                AstNode::FnDecl(f) => {
+                    defs.entry(f.name.clone()).or_default().push(stmt);
+                    // 编译器合成脱糖（如 HTML{}）会直接调用 `__qi_*` 钩子，将其作为根种子
+                    if f.name.starts_with("__qi_") {
+                        seeds.push(stmt);
+                    }
+                }
+                AstNode::MethodDecl(m) => {
+                    defs.entry(m.method_name.clone()).or_default().push(stmt);
+                }
+                AstNode::ImplBlock(ib) => {
+                    for m in &ib.methods {
+                        trait_defaults
+                            .entry(m.method_name.clone())
+                            .or_default()
+                            .push(&m.body);
+                    }
+                }
+                AstNode::StructDecl(sd) => {
+                    // 字段默认值表达式在任何构造处都可能求值，保守作种子
+                    for field in &sd.fields {
+                        if let Some(d) = &field.default {
+                            seeds.push(d);
+                        }
+                    }
+                    for m in &sd.methods {
+                        trait_defaults
+                            .entry(m.method_name.clone())
+                            .or_default()
+                            .push(&m.body);
+                    }
+                }
+                AstNode::TraitDecl(td) => {
+                    for m in &td.methods {
+                        if let Some(body) = &m.default_body {
+                            trait_defaults.entry(m.name.clone()).or_default().push(body);
+                        }
+                    }
+                }
+                AstNode::ExportFn(ef) => {
+                    seeds.push(stmt);
+                    if let AstNode::FnDecl(f) = ef.decl.as_ref() {
+                        reachable.insert(f.name.clone());
+                        defs.entry(f.name.clone())
+                            .or_default()
+                            .push(ef.decl.as_ref());
+                    }
+                }
+                // 所有模块的顶层全局变量初始化都会在 main 序言执行，必须作为根种子
+                AstNode::VarDecl(_) => {
+                    seeds.push(stmt);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let mut queue: VecDeque<String> = VecDeque::new();
+    let enqueue = |raw: &str, r: &mut HashSet<String>, q: &mut VecDeque<String>| {
+        if r.insert(raw.to_string()) {
+            q.push_back(raw.to_string());
+        }
+        // 同时入队去掉 `模块::` / `模块.` 前缀的裸名，避免限定调用漏过非限定索引
+        let bare = raw
+            .rsplit("::")
+            .next()
+            .unwrap_or(raw)
+            .rsplit('.')
+            .next()
+            .unwrap_or(raw);
+        if bare != raw && r.insert(bare.to_string()) {
+            q.push_back(bare.to_string());
+        }
+    };
+
+    for root in seeds {
+        collect_ast_refs(root, &mut |nm| enqueue(nm, &mut reachable, &mut queue));
+    }
+
+    while let Some(name) = queue.pop_front() {
+        if let Some(nodes) = defs.get(&name) {
+            for node in nodes {
+                collect_ast_refs(node, &mut |nm| enqueue(nm, &mut reachable, &mut queue));
+            }
+        }
+        if let Some(bodies) = trait_defaults.get(&name) {
+            for body in bodies {
+                for stmt in *body {
+                    collect_ast_refs(stmt, &mut |nm| enqueue(nm, &mut reachable, &mut queue));
+                }
+            }
+        }
+    }
+
+    reachable
+}
+
+fn collect_select_case_refs(case: &crate::parser::ast::SelectCase, visit: &mut impl FnMut(&str)) {
+    use crate::parser::ast::SelectCaseKind;
+    match &case.kind {
+        SelectCaseKind::ChannelRecv { channel, .. } => collect_ast_refs(channel, visit),
+        SelectCaseKind::ChannelSend { channel, value } => {
+            collect_ast_refs(channel, visit);
+            collect_ast_refs(value, visit);
+        }
+        SelectCaseKind::Timeout { ms } => collect_ast_refs(ms, visit),
+        SelectCaseKind::Default => {}
+    }
+    for s in &case.body {
+        collect_ast_refs(s, visit);
+    }
+}
+
+fn collect_ast_refs(node: &AstNode, visit: &mut impl FnMut(&str)) {
+    match node {
+        AstNode::Program(p) => {
+            for s in &p.statements {
+                collect_ast_refs(s, visit);
+            }
+        }
+        AstNode::IdentExpr(id) => visit(&id.name),
+        AstNode::CallExpr(c) => {
+            visit(&c.callee);
+            for a in &c.arguments {
+                collect_ast_refs(a, visit);
+            }
+        }
+        AstNode::MethodCallExpr(mc) => {
+            visit(mc.method_name.trim_start_matches(':'));
+            collect_ast_refs(&mc.object, visit);
+            for a in &mc.arguments {
+                collect_ast_refs(a, visit);
+            }
+        }
+        AstNode::IndirectCallExpr(ic) => {
+            collect_ast_refs(&ic.callee, visit);
+            for a in &ic.arguments {
+                collect_ast_refs(a, visit);
+            }
+        }
+        AstNode::FieldAccessExpr(fa) => {
+            visit(&fa.field);
+            collect_ast_refs(&fa.object, visit);
+        }
+        AstNode::FnDecl(f) => {
+            for p in &f.parameters {
+                if let Some(dv) = &p.default_value {
+                    collect_ast_refs(dv, visit);
+                }
+            }
+            for s in &f.body {
+                collect_ast_refs(s, visit);
+            }
+        }
+        AstNode::MethodDecl(m) => {
+            for p in &m.parameters {
+                if let Some(dv) = &p.default_value {
+                    collect_ast_refs(dv, visit);
+                }
+            }
+            for s in &m.body {
+                collect_ast_refs(s, visit);
+            }
+        }
+        AstNode::ImplBlock(ib) => {
+            for m in &ib.methods {
+                for p in &m.parameters {
+                    if let Some(dv) = &p.default_value {
+                        collect_ast_refs(dv, visit);
+                    }
+                }
+                for s in &m.body {
+                    collect_ast_refs(s, visit);
+                }
+            }
+        }
+        AstNode::StructDecl(sd) => {
+            for field in &sd.fields {
+                if let Some(d) = &field.default {
+                    collect_ast_refs(d, visit);
+                }
+            }
+            for m in &sd.methods {
+                for p in &m.parameters {
+                    if let Some(dv) = &p.default_value {
+                        collect_ast_refs(dv, visit);
+                    }
+                }
+                for s in &m.body {
+                    collect_ast_refs(s, visit);
+                }
+            }
+        }
+        AstNode::TraitDecl(td) => {
+            for m in &td.methods {
+                for p in &m.parameters {
+                    if let Some(dv) = &p.default_value {
+                        collect_ast_refs(dv, visit);
+                    }
+                }
+                if let Some(body) = &m.default_body {
+                    for s in body {
+                        collect_ast_refs(s, visit);
+                    }
+                }
+            }
+        }
+        AstNode::ExportFn(ef) => collect_ast_refs(&ef.decl, visit),
+        AstNode::VarDecl(v) => {
+            if let Some(init) = &v.initializer {
+                collect_ast_refs(init, visit);
+            }
+        }
+        AstNode::TupleDestructureDecl(td) => collect_ast_refs(&td.initializer, visit),
+        AstNode::AssignExpr(a) => {
+            collect_ast_refs(&a.target, visit);
+            collect_ast_refs(&a.value, visit);
+        }
+        AstNode::BinaryExpr(b) => {
+            collect_ast_refs(&b.left, visit);
+            collect_ast_refs(&b.right, visit);
+        }
+        AstNode::UnaryExpr(u) => collect_ast_refs(&u.operand, visit),
+        AstNode::StringConcatExpr(sc) => {
+            collect_ast_refs(&sc.left, visit);
+            collect_ast_refs(&sc.right, visit);
+        }
+        AstNode::CastExpr(c) => collect_ast_refs(&c.expression, visit),
+        AstNode::AddrOfExpr(a) => collect_ast_refs(&a.expression, visit),
+        AstNode::DerefExpr(d) => collect_ast_refs(&d.expression, visit),
+        AstNode::ExprStmt(e) => collect_ast_refs(&e.expression, visit),
+        AstNode::ReturnStmt(r) => {
+            if let Some(v) = &r.value {
+                collect_ast_refs(v, visit);
+            }
+        }
+        AstNode::ThrowStmt(t) => collect_ast_refs(&t.expression, visit),
+        AstNode::BlockStmt(b) => {
+            for s in &b.statements {
+                collect_ast_refs(s, visit);
+            }
+        }
+        AstNode::IfStmt(i) => {
+            collect_ast_refs(&i.condition, visit);
+            for s in &i.then_branch {
+                collect_ast_refs(s, visit);
+            }
+            if let Some(eb) = &i.else_branch {
+                collect_ast_refs(eb, visit);
+            }
+        }
+        AstNode::LoopStmt(l) => {
+            for s in &l.body {
+                collect_ast_refs(s, visit);
+            }
+        }
+        AstNode::WhileStmt(w) => {
+            collect_ast_refs(&w.condition, visit);
+            for s in &w.body {
+                collect_ast_refs(s, visit);
+            }
+        }
+        AstNode::ForStmt(f) => {
+            collect_ast_refs(&f.range, visit);
+            for s in &f.body {
+                collect_ast_refs(s, visit);
+            }
+        }
+        AstNode::TryStmt(t) => {
+            for s in &t.try_body {
+                collect_ast_refs(s, visit);
+            }
+            for c in &t.catch_clauses {
+                for s in &c.body {
+                    collect_ast_refs(s, visit);
+                }
+            }
+            if let Some(fb) = &t.finally_body {
+                for s in fb {
+                    collect_ast_refs(s, visit);
+                }
+            }
+        }
+        AstNode::DeferStmt(d) => {
+            for s in &d.body {
+                collect_ast_refs(s, visit);
+            }
+        }
+        AstNode::MatchExpr(m) => {
+            collect_ast_refs(&m.value, visit);
+            for arm in &m.arms {
+                if let Some(g) = &arm.guard {
+                    collect_ast_refs(g, visit);
+                }
+                for s in &arm.body {
+                    collect_ast_refs(s, visit);
+                }
+            }
+        }
+        AstNode::ClosureExpr(c) => {
+            for s in &c.body {
+                collect_ast_refs(s, visit);
+            }
+        }
+        AstNode::AsyncBlockExpr(ab) => {
+            for s in &ab.body {
+                collect_ast_refs(s, visit);
+            }
+        }
+        AstNode::SelectExpr(sel) => {
+            for c in &sel.cases {
+                collect_select_case_refs(c, visit);
+            }
+            if let Some(c) = &sel.default_case {
+                collect_select_case_refs(c, visit);
+            }
+            if let Some(c) = &sel.timeout_case {
+                collect_select_case_refs(c, visit);
+            }
+        }
+        AstNode::FormatStringExpr(fs) => {
+            for p in &fs.parts {
+                if let crate::parser::ast::FormatStringPart::Expr { expr, .. } = p {
+                    collect_ast_refs(expr, visit);
+                }
+            }
+        }
+        AstNode::ArrayLiteralExpr(a) => {
+            for e in &a.elements {
+                collect_ast_refs(e, visit);
+            }
+        }
+        AstNode::ArrayNewExpr(a) => collect_ast_refs(&a.length, visit),
+        AstNode::TupleLiteralExpr(t) => {
+            for e in &t.elements {
+                collect_ast_refs(e, visit);
+            }
+        }
+        AstNode::RangeExpr(r) => {
+            collect_ast_refs(&r.start, visit);
+            collect_ast_refs(&r.end, visit);
+        }
+        AstNode::StructInitExpr(s) => {
+            if let Some(base) = &s.spread_base {
+                collect_ast_refs(base, visit);
+            }
+            for f in &s.fields {
+                collect_ast_refs(&f.value, visit);
+            }
+        }
+        AstNode::DictNewExpr(d) => {
+            for (k, v) in &d.entries {
+                collect_ast_refs(k, visit);
+                collect_ast_refs(v, visit);
+            }
+        }
+        AstNode::IndexExpr(ix) => {
+            collect_ast_refs(&ix.array, visit);
+            collect_ast_refs(&ix.index, visit);
+        }
+        AstNode::SliceExpr(sl) => {
+            collect_ast_refs(&sl.array, visit);
+            if let Some(s) = &sl.start {
+                collect_ast_refs(s, visit);
+            }
+            if let Some(e) = &sl.end {
+                collect_ast_refs(e, visit);
+            }
+        }
+        AstNode::AwaitExpr(a) => collect_ast_refs(&a.expression, visit),
+        AstNode::SpawnExpr(s) => collect_ast_refs(&s.expression, visit),
+        AstNode::ChannelNewExpr(c) => {
+            if let Some(cap) = &c.capacity {
+                collect_ast_refs(cap, visit);
+            }
+        }
+        AstNode::ChannelSendExpr(s) => {
+            collect_ast_refs(&s.channel, visit);
+            collect_ast_refs(&s.value, visit);
+        }
+        AstNode::ChannelRecvExpr(r) => collect_ast_refs(&r.channel, visit),
+        AstNode::TryPropagateExpr(t) => collect_ast_refs(&t.expression, visit),
+        AstNode::NullCoalesceExpr(n) => {
+            collect_ast_refs(&n.left, visit);
+            collect_ast_refs(&n.right, visit);
+        }
+        AstNode::EnumDecl(_)
+        | AstNode::UnionDecl(_)
+        | AstNode::ExternDecl(_)
+        | AstNode::BreakStmt(_)
+        | AstNode::ContinueStmt(_)
+        | AstNode::LiteralExpr(_) => {}
+    }
 }

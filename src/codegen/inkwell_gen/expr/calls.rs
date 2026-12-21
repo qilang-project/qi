@@ -105,7 +105,7 @@ impl<'ctx> CodegenBackend<'ctx> {
     }
 
     /// 用户函数调用 / 内建函数调用 / 打印调用。
-    pub(super) fn emit_fn_call(
+    pub(in crate::codegen::inkwell_gen) fn emit_fn_call(
         &mut self,
         call: &crate::parser::ast::FunctionCallExpression,
     ) -> Result<Option<(BasicValueEnum<'ctx>, QiType)>, String> {

@@ -1181,6 +1181,125 @@ impl SymbolTable {
         }
     }
 
+    /// 尝试把中文属格标识符（如 `自身的姓名`、`客人的年龄`、`订单的客人的姓名`、
+    /// `列表的长度`、`姓名的字数`、`颜色的红`）按类型引导拆分为成员访问链。
+    /// 仅在精确变量/函数查不到时由调用方触发，避免误伤 `目的`/`标的`/`我的名字` 等普通词。
+    pub fn resolve_possessive_chain(
+        &self,
+        name: &str,
+        span: crate::lexer::tokens::Span,
+    ) -> Option<(AstNode, QiType)> {
+        if !name.contains('的') {
+            return None;
+        }
+        let de_len = '的'.len_utf8();
+        for (pos, ch) in name.char_indices() {
+            if ch != '的' || pos == 0 {
+                continue;
+            }
+            let head = &name[..pos];
+            let rest = &name[pos + de_len..];
+            if rest.is_empty() {
+                continue;
+            }
+            // 1) 变量属格链：`客人的年龄` / `订单的客人的姓名` / `列表的长度` / `姓名的字数`
+            if let Some(root_ty) = self.lookup_var(head) {
+                let root_expr = AstNode::IdentExpr(crate::parser::ast::IdentifierExpression {
+                    name: head.to_string(),
+                    span,
+                });
+                if let Some(res) = self.resolve_possessive_tail(root_expr, root_ty, rest, span) {
+                    return Some(res);
+                }
+            }
+            // 2) 枚举变体属格：`颜色的红` → `颜色.红`
+            if self.lookup_var(head).is_none() && self.is_enum_name(head) {
+                if let Some(eidx) = self.enum_index(head) {
+                    if self
+                        .enum_info(eidx)
+                        .and_then(|e| e.lookup_variant(rest))
+                        .is_some()
+                    {
+                        let expr =
+                            AstNode::FieldAccessExpr(crate::parser::ast::FieldAccessExpression {
+                                object: Box::new(AstNode::IdentExpr(
+                                    crate::parser::ast::IdentifierExpression {
+                                        name: head.to_string(),
+                                        span,
+                                    },
+                                )),
+                                field: rest.to_string(),
+                                span,
+                            });
+                        let ety = self.enum_qi_type(head).unwrap_or(QiType::Unknown);
+                        return Some((expr, ety));
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn lookup_possessive_member(&self, base_ty: QiType, member: &str) -> Option<QiType> {
+        if let Some(idx) = base_ty.struct_index() {
+            if let Some((_, ft)) = self.struct_info(idx).and_then(|s| s.lookup_field(member)) {
+                return Some(ft);
+            }
+        }
+        if member == "长度" && (base_ty.array_elem().is_some() || base_ty.dict_key_val().is_some())
+        {
+            return Some(QiType::Int);
+        }
+        if base_ty == QiType::String {
+            match member {
+                "长度" | "字节数" | "字数" => return Some(QiType::Int),
+                "为空" => return Some(QiType::Bool),
+                _ => {}
+            }
+        }
+        None
+    }
+
+    fn resolve_possessive_tail(
+        &self,
+        base_expr: AstNode,
+        base_ty: QiType,
+        rest: &str,
+        span: crate::lexer::tokens::Span,
+    ) -> Option<(AstNode, QiType)> {
+        if let Some(ft) = self.lookup_possessive_member(base_ty, rest) {
+            let expr = AstNode::FieldAccessExpr(crate::parser::ast::FieldAccessExpression {
+                object: Box::new(base_expr),
+                field: rest.to_string(),
+                span,
+            });
+            return Some((expr, ft));
+        }
+        let de_len = '的'.len_utf8();
+        for (pos, ch) in rest.char_indices() {
+            if ch != '的' || pos == 0 {
+                continue;
+            }
+            let seg = &rest[..pos];
+            let tail = &rest[pos + de_len..];
+            if tail.is_empty() {
+                continue;
+            }
+            if let Some(next_ty) = self.lookup_possessive_member(base_ty, seg) {
+                let next_expr =
+                    AstNode::FieldAccessExpr(crate::parser::ast::FieldAccessExpression {
+                        object: Box::new(base_expr.clone()),
+                        field: seg.to_string(),
+                        span,
+                    });
+                if let Some(res) = self.resolve_possessive_tail(next_expr, next_ty, tail, span) {
+                    return Some(res);
+                }
+            }
+        }
+        None
+    }
+
     /// 从内建/用户函数名推断返回类型（当前包优先）。
     /// 用户函数没有时回退标准库注册表（无限定名，如 `MD5哈希(x)`）——
     /// 否则 `变量 h = MD5哈希(x)` 推断成 未知→整数，字符串返回值被按整数打印（指针地址）。
@@ -1357,6 +1476,11 @@ pub fn infer_expr_type(node: &AstNode, table: &SymbolTable) -> QiType {
         AstNode::IdentExpr(id) => table
             .lookup_var(&id.name)
             .or_else(|| table.fn_as_value(&id.name)) // 变量没有则看是不是顶层函数名（当值用）
+            .or_else(|| {
+                table
+                    .resolve_possessive_chain(&id.name, id.span)
+                    .map(|(_, t)| t)
+            })
             .unwrap_or(QiType::Unknown),
         AstNode::BinaryExpr(b) => {
             use BinaryOperator::*;
@@ -1462,6 +1586,13 @@ pub fn infer_expr_type(node: &AstNode, table: &SymbolTable) -> QiType {
             {
                 return QiType::Int;
             }
+            if obj == QiType::String {
+                match fa.field.as_str() {
+                    "长度" | "字节数" | "字数" => return QiType::Int,
+                    "为空" => return QiType::Bool,
+                    _ => {}
+                }
+            }
             if let Some(idx) = obj.struct_index() {
                 if let Some(info) = table.struct_info(idx) {
                     if let Some((_, ft)) = info.lookup_field(&fa.field) {
@@ -1504,6 +1635,23 @@ pub fn infer_expr_type(node: &AstNode, table: &SymbolTable) -> QiType {
                     "键" => return QiType::Array(ke),
                     "值" => return QiType::Array(ve),
                     "获取" => return ve.scalar(),
+                    _ => {}
+                }
+            }
+            // 原生字符串的内建 SVO 方法
+            if recv == QiType::String {
+                match mc.method_name.trim_start_matches(':') {
+                    "包含" | "前缀" | "开头是" | "后缀" | "结尾是" | "为空" => {
+                        return QiType::Bool
+                    }
+                    "查找" | "字节查找" | "长度" | "字节数" | "字数" => {
+                        return QiType::Int
+                    }
+                    "替换" | "去空白" | "转大写" | "转小写" | "取字" | "第几字" | "取单字"
+                    | "从字" => return QiType::String,
+                    "切分" | "字符数组" => {
+                        return QiType::Array(super::types::ElemType::Pointer)
+                    }
                     _ => {}
                 }
             }
@@ -1598,22 +1746,44 @@ pub fn infer_expr_type(node: &AstNode, table: &SymbolTable) -> QiType {
         AstNode::MatchExpr(m) => {
             let mut result = QiType::Unknown;
             for arm in &m.arms {
-                if let Some(AstNode::ExprStmt(es)) = arm.body.last() {
-                    let t = infer_expr_type(&es.expression, table);
-                    if t == QiType::Unknown || t == QiType::Void {
-                        continue;
-                    }
-                    if result == QiType::Unknown {
-                        result = t;
-                    } else if (result == QiType::Int && t == QiType::Float)
-                        || (result == QiType::Float && t == QiType::Int)
-                    {
-                        result = QiType::Float;
-                    }
-                }
+                let t = infer_block_tail_type(&arm.body, table);
+                result = merge_inferred_branch_type(result, t);
             }
             result
         }
+        // `如果 条件 { ... } 否则 { ... }` 值表达式 → 从两分支尾表达式推断结果类型
+        AstNode::IfStmt(if_s) => {
+            let then_ty = infer_block_tail_type(&if_s.then_branch, table);
+            let else_ty = match if_s.else_branch.as_deref() {
+                Some(AstNode::BlockStmt(bs)) => infer_block_tail_type(&bs.statements, table),
+                Some(other @ AstNode::IfStmt(_)) => infer_expr_type(other, table),
+                _ => QiType::Unknown,
+            };
+            merge_inferred_branch_type(then_ty, else_ty)
+        }
         _ => QiType::Unknown,
     }
+}
+
+fn infer_block_tail_type(stmts: &[AstNode], table: &SymbolTable) -> QiType {
+    match stmts.last() {
+        Some(AstNode::ExprStmt(es)) => infer_expr_type(&es.expression, table),
+        Some(node @ (AstNode::MatchExpr(_) | AstNode::IfStmt(_))) => infer_expr_type(node, table),
+        _ => QiType::Unknown,
+    }
+}
+
+fn merge_inferred_branch_type(acc: QiType, next: QiType) -> QiType {
+    if next == QiType::Unknown || next == QiType::Void {
+        return acc;
+    }
+    if acc == QiType::Unknown {
+        return next;
+    }
+    if (acc == QiType::Int && next == QiType::Float)
+        || (acc == QiType::Float && next == QiType::Int)
+    {
+        return QiType::Float;
+    }
+    acc
 }
