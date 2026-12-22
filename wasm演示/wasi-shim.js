@@ -28,11 +28,19 @@ const EVENTTYPE_CLOCK = 0;
  * @param {() => WebAssembly.Memory} getMemory  实例化之后才有 memory，所以延迟取
  * @param {(text: string, fd: number) => void} onWrite  stdout/stderr 文本回调
  * @param {(code: number) => void} [onExit]  proc_exit 回调（默认抛异常终止执行）
+ * @param {{ env?: Record<string, string>, args?: string[] }} [options]  环境变量与命令行参数
  */
-export function makeWasi(getMemory, onWrite, onExit) {
+export function makeWasi(getMemory, onWrite, onExit, options = {}) {
   const decoder = new TextDecoder('utf-8');
+  const encoder = new TextEncoder();
   const view = () => new DataView(getMemory().buffer);
   const bytes = () => new Uint8Array(getMemory().buffer);
+
+  const envEntries = Object.entries(options.env || {}).map(([k, v]) => encoder.encode(`${k}=${v}\0`));
+  const envBufSize = envEntries.reduce((n, b) => n + b.length, 0);
+  const argEntries = (options.args && options.args.length > 0 ? options.args : ['qi.wasm'])
+    .map((a) => encoder.encode(`${a}\0`));
+  const argBufSize = argEntries.reduce((n, b) => n + b.length, 0);
 
   // 每个 fd 各自攒半行：一次 fd_write 可能只送来半个 UTF-8 字符或半行，
   // 攒到换行再交出去，页面上才不会出现被切开的汉字
@@ -111,18 +119,38 @@ export function makeWasi(getMemory, onWrite, onExit) {
 
     environ_sizes_get(countPtr, bufSizePtr) {
       const dv = view();
-      dv.setUint32(countPtr, 0, true);
-      dv.setUint32(bufSizePtr, 0, true);
+      dv.setUint32(countPtr, envEntries.length, true);
+      dv.setUint32(bufSizePtr, envBufSize, true);
       return ERRNO_SUCCESS;
     },
-    environ_get() { return ERRNO_SUCCESS; },
+    environ_get(environPtr, environBufPtr) {
+      const dv = view();
+      const mem = bytes();
+      let off = environBufPtr;
+      for (let i = 0; i < envEntries.length; i++) {
+        dv.setUint32(environPtr + i * 4, off, true);
+        mem.set(envEntries[i], off);
+        off += envEntries[i].length;
+      }
+      return ERRNO_SUCCESS;
+    },
     args_sizes_get(countPtr, bufSizePtr) {
       const dv = view();
-      dv.setUint32(countPtr, 0, true);
-      dv.setUint32(bufSizePtr, 0, true);
+      dv.setUint32(countPtr, argEntries.length, true);
+      dv.setUint32(bufSizePtr, argBufSize, true);
       return ERRNO_SUCCESS;
     },
-    args_get() { return ERRNO_SUCCESS; },
+    args_get(argvPtr, argvBufPtr) {
+      const dv = view();
+      const mem = bytes();
+      let off = argvBufPtr;
+      for (let i = 0; i < argEntries.length; i++) {
+        dv.setUint32(argvPtr + i * 4, off, true);
+        mem.set(argEntries[i], off);
+        off += argEntries[i].length;
+      }
+      return ERRNO_SUCCESS;
+    },
 
     clock_time_get(id, precision, timePtr) {
       let ns;
@@ -280,11 +308,14 @@ function makeQiHost(getMemory) {
 /**
  * 一步到位：取 wasm 字节、实例化、跑 _start，把输出交给回调。
  * 返回退出码（0 = 正常）。
+ * @param {BufferSource} wasmBytes
+ * @param {(text: string, fd: number) => void} onWrite
+ * @param {{ env?: Record<string, string>, args?: string[] }} [options]
  */
-export async function runQiWasm(wasmBytes, onWrite) {
+export async function runQiWasm(wasmBytes, onWrite, options = {}) {
   let instance;
   let exitCode = 0;
-  const wasi = makeWasi(() => instance.exports.memory, onWrite, (code) => { exitCode = code; });
+  const wasi = makeWasi(() => instance.exports.memory, onWrite, (code) => { exitCode = code; }, options);
   const result = await WebAssembly.instantiate(wasmBytes, wasi.imports);
   instance = result.instance;
   try {
@@ -299,4 +330,41 @@ export async function runQiWasm(wasmBytes, onWrite) {
     }
   }
   return exitCode;
+}
+
+/**
+ * 在浏览器 Web Worker 里跑 Qi WASM（支持 标准库.HTTP / 标准库.大模型 同步请求，不卡主线程）。
+ * @param {string | URL} wasmUrlOrBytes  .wasm 的 URL 或 ArrayBuffer
+ * @param {(text: string, fd: number) => void} onWrite
+ * @param {{ env?: Record<string, string>, args?: string[], workerUrl?: string | URL }} [options]
+ * @returns {Promise<number>}
+ */
+export async function runQiWasmInWorker(wasmUrlOrBytes, onWrite, options = {}) {
+  const wasmBytes = wasmUrlOrBytes instanceof ArrayBuffer
+    ? wasmUrlOrBytes
+    : await (await fetch(wasmUrlOrBytes)).arrayBuffer();
+  const workerUrl = options.workerUrl || new URL('./qi-worker.js', import.meta.url);
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(workerUrl, { type: 'module' });
+    worker.onmessage = (ev) => {
+      const msg = ev.data || {};
+      if (msg.type === 'write') {
+        onWrite(msg.text, msg.fd);
+      } else if (msg.type === 'done') {
+        worker.terminate();
+        resolve(msg.code);
+      } else if (msg.type === 'error') {
+        worker.terminate();
+        reject(new Error(msg.message));
+      }
+    };
+    worker.onerror = (err) => {
+      worker.terminate();
+      reject(new Error(err.message || 'Worker 执行出错'));
+    };
+    worker.postMessage(
+      { wasmBytes, env: options.env || {}, args: options.args || [] },
+      [wasmBytes],
+    );
+  });
 }
