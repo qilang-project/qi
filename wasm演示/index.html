@@ -46,7 +46,8 @@
 }</pre>
 
 <p>
-  <button id="run">运行 试炼.wasm</button>
+  <button id="run">主线程运行 试炼.wasm</button>
+  <button id="runWorker">Worker 运行（支持 HTTP / 大模型）</button>
   <span class="status" id="status"></span>
 </p>
 
@@ -54,32 +55,39 @@
 
 <script type="module">
 // 面向用户的文本用中文；标识符一律英文（见仓库 CLAUDE.md 的「中文只写在 qi 里」）
-import { runQiWasm } from './wasi-shim.js';
+import { runQiWasm, runQiWasmInWorker } from './wasi-shim.js';
 
 const out = document.getElementById('out');
 const status = document.getElementById('status');
 const runBtn = document.getElementById('run');
+const runWorkerBtn = document.getElementById('runWorker');
 
-async function run() {
+async function run(useWorker) {
   runBtn.disabled = true;
+  runWorkerBtn.disabled = true;
   out.textContent = '';
-  status.textContent = '加载中…';
+  status.textContent = useWorker ? 'Worker 加载中…' : '加载中…';
   try {
     const response = await fetch('试炼.wasm');
     if (!response.ok) throw new Error(`取不到 试炼.wasm（HTTP ${response.status}）`);
-    status.textContent = '运行中…';
-    const code = await runQiWasm(await response.arrayBuffer(), (text) => { out.textContent += text; });
+    status.textContent = useWorker ? 'Worker 运行中…' : '运行中…';
+    const buf = await response.arrayBuffer();
+    const code = useWorker
+      ? await runQiWasmInWorker(buf, (text) => { out.textContent += text; })
+      : await runQiWasm(buf, (text) => { out.textContent += text; });
     status.textContent = code === 0 ? '完成' : `退出码 ${code}`;
   } catch (err) {
     out.textContent += `\n[错误] ${err.message}\n`;
     status.textContent = '出错';
   } finally {
     runBtn.disabled = false;
+    runWorkerBtn.disabled = false;
   }
 }
 
-runBtn.addEventListener('click', run);
-run();
+runBtn.addEventListener('click', () => run(false));
+runWorkerBtn.addEventListener('click', () => run(true));
+run(false);
 </script>
 
 </body>
