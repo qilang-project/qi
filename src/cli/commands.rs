@@ -1389,7 +1389,10 @@ impl Cli {
                 && p.file_stem()
                     .map(|s| {
                         let stem = s.to_string_lossy();
-                        stem.ends_with("_测试") || stem.ends_with("_测") || stem.ends_with("_test")
+                        stem.ends_with("_测试")
+                            || stem.ends_with("_测")
+                            || stem.ends_with("_集成测")
+                            || stem.ends_with("_test")
                     })
                     .unwrap_or(false)
             {
@@ -1460,8 +1463,66 @@ impl Cli {
         Ok(())
     }
 
+    /// 检查测试文件头部是否声明了可选依赖跳过指令（`// @可选依赖` / `// @optional-deps`）。
+    fn file_declares_optional_deps(path: &std::path::Path) -> bool {
+        let Ok(content) = std::fs::read_to_string(path) else {
+            return false;
+        };
+        content.lines().take(20).any(|line| {
+            let t = line.trim();
+            t.starts_with("//") && (t.contains("@可选依赖") || t.contains("@optional-deps"))
+        })
+    }
+
+    fn is_missing_optional_dep_error(err_text: &str) -> bool {
+        err_text.contains("无法找到导入模块")
+            || err_text.contains("注册中心依赖")
+            || err_text.contains("尚未安装")
+    }
+
+    /// 运行测试可执行文件并检测退出码与遗留 `FAIL ` 断言输出（兼顾未调用 `退出程序(1)` 的旧用例）。
+    async fn run_test_executable(
+        &self,
+        executable_path: &std::path::Path,
+        config: crate::config::CompilerConfig,
+    ) -> Result<(), CliError> {
+        use std::process::Command;
+
+        if config.verbose {
+            println!("正在运行测试可执行文件...");
+        }
+
+        let output = Command::new(executable_path)
+            .output()
+            .map_err(CliError::Io)?;
+
+        let stdout_str = String::from_utf8_lossy(&output.stdout);
+        if !stdout_str.is_empty() {
+            print!("{}", stdout_str);
+        }
+
+        if !output.stderr.is_empty() {
+            eprint!("{}", String::from_utf8_lossy(&output.stderr));
+        }
+
+        if !output.status.success() {
+            return Err(program_failure(output.status));
+        }
+
+        // 兼容早期只打印 `FAIL ...` 而未退出码非零的手写测试文件
+        if stdout_str.lines().any(|line| line.starts_with("FAIL ")) {
+            return Err(CliError::Compilation(crate::CompilerError::Codegen(
+                "test reported FAIL assertion".to_string(),
+            )));
+        }
+
+        Ok(())
+    }
+
     /// `qi test` —— 发现并运行测试文件（*_测试.qi，兼容 *_测.qi / *_test.qi），逐个编译+运行，聚合结果，有失败则非零退出。
-    /// 每个测试文件自带 入口() + 测试::摘要并退出()，失败时以退出码 1 结束；本命令据此判套件成败。
+    /// 支持：
+    /// - 每个测试文件自带 入口() + 测试::摘要并退出()，失败时退出码非零（兼容遗留 `FAIL ` 行检测）
+    /// - 头部含 `// @可选依赖` 的测试文件在缺少可选依赖包时自动跳过而非标红
     async fn test_files(
         &self,
         path: PathBuf,
@@ -1489,6 +1550,7 @@ impl Cli {
 
         let mut sum_val: usize = 0;
         let mut fail_count: usize = 0;
+        let mut skip_count: usize = 0;
         for f in &file {
             sum_val += 1;
             let nm = f
@@ -1501,14 +1563,22 @@ impl Cli {
             let compiled = match compiler.compile(f.clone()) {
                 Ok(r) => r,
                 Err(e) => {
-                    println!("  ✗ 编译失败: {}", e);
+                    let msg = e.to_string();
+                    if Self::file_declares_optional_deps(f)
+                        && Self::is_missing_optional_dep_error(&msg)
+                    {
+                        println!("  ↷ 套件跳过（缺少可选依赖）\n");
+                        skip_count += 1;
+                        continue;
+                    }
+                    println!("  ✗ 编译失败: {}", msg);
                     fail_count += 1;
                     continue;
                 }
             };
 
             let run_fn = self
-                .run_executable(&compiled.executable_path, &[], config.clone())
+                .run_test_executable(&compiled.executable_path, config.clone())
                 .await;
 
             // 清理中间产物
@@ -1530,7 +1600,17 @@ impl Cli {
         }
 
         println!("════════════════════════════");
-        println!("测试套件: {}/{} 通过", sum_val - fail_count, sum_val);
+        let ran = sum_val - skip_count;
+        if skip_count > 0 {
+            println!(
+                "测试套件: {}/{} 通过（跳过 {}）",
+                ran - fail_count,
+                ran,
+                skip_count
+            );
+        } else {
+            println!("测试套件: {}/{} 通过", sum_val - fail_count, sum_val);
+        }
         if fail_count > 0 {
             std::process::exit(1);
         }
