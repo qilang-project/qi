@@ -1270,7 +1270,7 @@ impl QiCompiler {
     }
 
     /// Resolve import path with support for third-party packages
-    fn resolve_import_path(
+    pub fn resolve_import_path(
         &self,
         current_file: &PathBuf,
         module_path: &[String],
