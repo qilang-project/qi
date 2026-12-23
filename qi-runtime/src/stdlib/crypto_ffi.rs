@@ -136,6 +136,46 @@ pub extern "C" fn qi_crypto_hmac_sha256(message: *const c_char, key: *const c_ch
     }
 }
 
+/// HMAC-SHA384
+#[no_mangle]
+pub extern "C" fn qi_crypto_hmac_sha384(message: *const c_char, key: *const c_char) -> *mut c_char {
+    if message.is_null() || key.is_null() {
+        return std::ptr::null_mut();
+    }
+
+    unsafe {
+        let msg = CStr::from_ptr(message).to_string_lossy().to_string();
+        let secret_key = CStr::from_ptr(key).to_string_lossy().to_string();
+        let params = vec![StdlibValue::String(msg), StdlibValue::String(secret_key)];
+
+        let module = get_crypto_module();
+        match module.execute_op(CryptoOp::HMAC_SHA384, &params) {
+            Ok(StdlibValue::String(result)) => crate::stdlib::qi_str::rc_cstr_from_string(result),
+            _ => std::ptr::null_mut(),
+        }
+    }
+}
+
+/// HMAC-SHA512
+#[no_mangle]
+pub extern "C" fn qi_crypto_hmac_sha512(message: *const c_char, key: *const c_char) -> *mut c_char {
+    if message.is_null() || key.is_null() {
+        return std::ptr::null_mut();
+    }
+
+    unsafe {
+        let msg = CStr::from_ptr(message).to_string_lossy().to_string();
+        let secret_key = CStr::from_ptr(key).to_string_lossy().to_string();
+        let params = vec![StdlibValue::String(msg), StdlibValue::String(secret_key)];
+
+        let module = get_crypto_module();
+        match module.execute_op(CryptoOp::HMAC_SHA512, &params) {
+            Ok(StdlibValue::String(result)) => crate::stdlib::qi_str::rc_cstr_from_string(result),
+            _ => std::ptr::null_mut(),
+        }
+    }
+}
+
 /// 释放字符串内存（委托 rc_cstr_release：非 RC 指针一次性警告后静默泄漏，不崩溃）
 #[no_mangle]
 pub extern "C" fn qi_crypto_free_string(s: *mut c_char) {

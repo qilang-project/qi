@@ -18,22 +18,27 @@ use std::process::Command;
 
 fn qi_binary() -> PathBuf {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    ["release", "debug"]
-        .iter()
-        .map(|c| manifest.join("../target").join(c).join("qi"))
-        .find(|p| p.exists())
-        .expect("找不到 qi 二进制（先 cargo build --release）")
+    [
+        manifest.join("target/release/qi"),
+        manifest.join("target/debug/qi"),
+        manifest.join("../target/release/qi"),
+        manifest.join("../target/debug/qi"),
+    ]
+    .into_iter()
+    .find(|p| p.exists())
+    .expect("找不到 qi 二进制（先 cargo build --release）")
 }
 
 fn runtime_ready() -> bool {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    ["release", "debug"].iter().any(|c| {
-        manifest
-            .join("../qi-runtime/target")
-            .join(c)
-            .join("libqi_runtime.a")
-            .exists()
-    })
+    [
+        manifest.join("qi-runtime/target/release/libqi_runtime.a"),
+        manifest.join("qi-runtime/target/debug/libqi_runtime.a"),
+        manifest.join("../qi-runtime/target/release/libqi_runtime.a"),
+        manifest.join("../qi-runtime/target/debug/libqi_runtime.a"),
+    ]
+    .into_iter()
+    .any(|p| p.exists())
 }
 
 /// 每次调用给源码一份独占的临时拷贝。
@@ -123,6 +128,46 @@ fn compare(module: &str) {
 #[test]
 fn time_qi_matches_ffi_byte_for_byte() {
     compare("时间");
+}
+
+#[test]
+fn test_module_qi_matches_ffi_byte_for_byte() {
+    compare("测试");
+}
+
+#[test]
+fn path_qi_matches_ffi_byte_for_byte() {
+    compare("路径");
+}
+
+#[test]
+fn csv_qi_matches_ffi_byte_for_byte() {
+    compare("CSV");
+}
+
+#[test]
+fn jwt_qi_matches_ffi_byte_for_byte() {
+    compare("JWT");
+}
+
+#[test]
+fn cron_qi_matches_ffi_byte_for_byte() {
+    compare("定时");
+}
+
+#[test]
+fn multipart_qi_matches_ffi_byte_for_byte() {
+    compare("多段表单");
+}
+
+#[test]
+fn config_ini_qi_matches_ffi_byte_for_byte() {
+    compare("配置");
+}
+
+#[test]
+fn logger_qi_matches_ffi_byte_for_byte() {
+    compare("日志");
 }
 
 /// 加月 / 加年 是**故意**跟 Rust 版不一样的：那边是 `+ 月数*30天` 和

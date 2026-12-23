@@ -935,7 +935,7 @@ impl ModuleRegistry {
         self.modules
             .insert("标准库.信号".to_string(), signal_module);
 
-        let mut mp_module = Module::new("多部分");
+        let mut mp_module = Module::new("多段表单");
         mp_module.add_function(ModuleFunction::new(
             "解析",
             "qi_multipart_parse",
@@ -979,13 +979,15 @@ impl ModuleRegistry {
             "整数",
         ));
         mp_module.add_function(ModuleFunction::new(
-            "释放部分",
+            "释放",
             "qi_multipart_free",
             vec!["整数".to_string()],
             "整数",
         ));
-        self.modules.insert("多部分".to_string(), mp_module.clone());
-        self.modules.insert("标准库.多部分".to_string(), mp_module);
+        self.modules
+            .insert("多段表单".to_string(), mp_module.clone());
+        self.modules
+            .insert("标准库.多段表单".to_string(), mp_module);
     }
 
     /// 标准库.张量 —— 签名全在 stdlib_abi::TENSOR_ABI（ABI 一致性测试读同一张表）
@@ -1248,10 +1250,22 @@ impl ModuleRegistry {
             "字符串",
         ));
 
-        // HMAC_SHA256
+        // HMAC_SHA256 / HMAC_SHA384 / HMAC_SHA512
         crypto_module.add_function(ModuleFunction::new(
             "HMAC_SHA256",
             "qi_crypto_hmac_sha256",
+            vec!["字符串".to_string(), "字符串".to_string()],
+            "字符串",
+        ));
+        crypto_module.add_function(ModuleFunction::new(
+            "HMAC_SHA384",
+            "qi_crypto_hmac_sha384",
+            vec!["字符串".to_string(), "字符串".to_string()],
+            "字符串",
+        ));
+        crypto_module.add_function(ModuleFunction::new(
+            "HMAC_SHA512",
+            "qi_crypto_hmac_sha512",
             vec!["字符串".to_string(), "字符串".to_string()],
             "字符串",
         ));

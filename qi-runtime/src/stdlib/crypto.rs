@@ -4,7 +4,7 @@
 
 use super::{StdlibError, StdlibResult, StdlibValue};
 use md5::Md5;
-use sha2::{Digest, Sha256, Sha512};
+use sha2::{Digest, Sha256, Sha384, Sha512};
 
 /// 摘要转小写十六进制。digest 0.11 的输出数组（hybrid_array::Array）不再实现
 /// LowerHex，`format!("{:x}", 结果)` 编不过，逐字节拼。
@@ -33,6 +33,8 @@ pub enum CryptoOp {
     Base64Decode,
     /// HMAC-SHA256 消息认证码
     HMAC_SHA256,
+    /// HMAC-SHA384 消息认证码
+    HMAC_SHA384,
     /// HMAC-SHA512 消息认证码
     HMAC_SHA512,
 }
@@ -85,6 +87,7 @@ impl CryptoModule {
             CryptoOp::Base64Encode => self.base64_encode(params),
             CryptoOp::Base64Decode => self.base64_decode(params),
             CryptoOp::HMAC_SHA256 => self.hmac_sha256(params),
+            CryptoOp::HMAC_SHA384 => self.hmac_sha384(params),
             CryptoOp::HMAC_SHA512 => self.hmac_sha512(params),
         }
     }
@@ -281,6 +284,58 @@ impl CryptoModule {
         let mut mac =
             HmacSha256::new_from_slice(secret_key).map_err(|e| StdlibError::CryptoError {
                 operation: "hmac_sha256".to_string(),
+                message: format!("HMAC初始化失败: {}", e),
+            })?;
+
+        mac.update(msg);
+        let result = mac.finalize();
+        let auth_bytes = result.into_bytes();
+
+        let hash_val = match self.encoding_format {
+            EncodingFormat::Hex => to_hex(&auth_bytes),
+            EncodingFormat::Base64 => {
+                base64::Engine::encode(&base64::engine::general_purpose::STANDARD, auth_bytes)
+            }
+        };
+
+        Ok(StdlibValue::String(hash_val))
+    }
+
+    /// 计算 HMAC-SHA384 消息认证码
+    fn hmac_sha384(&self, params: &[StdlibValue]) -> StdlibResult<StdlibValue> {
+        if params.len() < 2 {
+            return Err(StdlibError::CryptoError {
+                operation: "hmac_sha384".to_string(),
+                message: "需要消息和密钥两个参数".to_string(),
+            });
+        }
+
+        let msg = match &params[0] {
+            StdlibValue::String(s) => s.as_bytes(),
+            _ => {
+                return Err(StdlibError::CryptoError {
+                    operation: "hmac_sha384".to_string(),
+                    message: "第一个参数（消息）必须是字符串".to_string(),
+                });
+            }
+        };
+
+        let secret_key = match &params[1] {
+            StdlibValue::String(s) => s.as_bytes(),
+            _ => {
+                return Err(StdlibError::CryptoError {
+                    operation: "hmac_sha384".to_string(),
+                    message: "第二个参数（密钥）必须是字符串".to_string(),
+                });
+            }
+        };
+
+        use hmac::{Hmac, KeyInit, Mac};
+        type HmacSha384 = Hmac<Sha384>;
+
+        let mut mac =
+            HmacSha384::new_from_slice(secret_key).map_err(|e| StdlibError::CryptoError {
+                operation: "hmac_sha384".to_string(),
                 message: format!("HMAC初始化失败: {}", e),
             })?;
 
