@@ -32,6 +32,7 @@ class Qi < Formula
     # release 包布局：bin/qi + lib/qi/（libqi_runtime.a + 捆绑动态库）
     # 装到 Homebrew prefix 后 bin 与 lib 同级，qi 按 <prefix>/lib/qi 自动找运行时库
     bin.install "bin/qi"
+    bin.install_symlink "qi" => "奇"
     (lib/"qi").install Dir["lib/qi/*"]
   end
 
@@ -50,5 +51,6 @@ class Qi < Formula
       函数 入口() { IO.打印行("brew ok"); }
     QI
     assert_match "brew ok", shell_output("#{bin}/qi run #{testpath}/你好.qi")
+    assert_match "brew ok", shell_output("#{bin}/奇 运行 #{testpath}/你好.qi")
   end
 end

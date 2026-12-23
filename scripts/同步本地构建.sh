@@ -19,7 +19,7 @@
 # 注意 macOS 自带 bash 3.2：shell 变量名/函数名一律 ASCII（中文只出现在注释和输出里）。
 set -uo pipefail
 
-ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
 if [ -t 1 ]; then
     B=$'\e[1m'; R=$'\e[31m'; G=$'\e[32m'; Y=$'\e[33m'; N=$'\e[0m'
@@ -52,6 +52,7 @@ else
 fi
 
 DST_BIN="$PREFIX/bin/qi"
+DST_CN_BIN="$PREFIX/bin/奇"
 DST_LIBDIR="$PREFIX/lib/qi"
 DST_LIB="$DST_LIBDIR/libqi_runtime.a"
 DST_SHAREDIR="$PREFIX/share/qi"
@@ -119,16 +120,24 @@ if [ -f "$SRC_BIN" ]; then
     fi
 fi
 
+ALIAS_STALE=0
+if [ ! -L "$DST_CN_BIN" ] || [ "$(readlink "$DST_CN_BIN" 2>/dev/null || true)" != "qi" ]; then
+    warn "中文命令别名缺失或未指向 qi：$DST_CN_BIN"
+    ALIAS_STALE=1
+else
+    ok "中文命令别名已就绪（$DST_CN_BIN -> qi）"
+fi
+
 if [ "$CHECK_ONLY" = 1 ]; then
-    if [ "$LIB_STALE" = 1 ] || [ "$BIN_STALE" = 1 ] || [ "$GUI_STALE" = 1 ]; then
+    if [ "$LIB_STALE" = 1 ] || [ "$BIN_STALE" = 1 ] || [ "$GUI_STALE" = 1 ] || [ "$ALIAS_STALE" = 1 ]; then
         echo ""
-        echo "跑 ${B}qi/scripts/同步本地构建.sh${N} 同步。"
+        echo "跑 ${B}scripts/同步本地构建.sh${N} 同步。"
         exit 1
     fi
     exit 0
 fi
 
-if [ "$LIB_STALE" = 0 ] && [ "$BIN_STALE" = 0 ] && [ "$GUI_STALE" = 0 ]; then
+if [ "$LIB_STALE" = 0 ] && [ "$BIN_STALE" = 0 ] && [ "$GUI_STALE" = 0 ] && [ "$ALIAS_STALE" = 0 ]; then
     echo ""
     ok "无需同步"
     exit 0
@@ -184,6 +193,19 @@ if [ "$BIN_STALE" = 1 ]; then
     fi
 fi
 
+if [ "$ALIAS_STALE" = 1 ] || [ "$BIN_STALE" = 1 ]; then
+    step "安装中文命令别名 → $DST_CN_BIN"
+    if [ -w "$(dirname "$DST_CN_BIN")" ]; then
+        ln -sf qi "$DST_CN_BIN" && ok "中文命令别名已就绪（奇 -> qi）"
+    elif sudo -n true 2>/dev/null; then
+        sudo ln -sf qi "$DST_CN_BIN" && ok "中文命令别名已就绪（奇 -> qi）"
+    else
+        MANUAL="$MANUAL  sudo ln -sf qi $DST_CN_BIN
+"
+        warn "$(dirname "$DST_CN_BIN") 需要 sudo，跳过（末尾会给出命令）"
+    fi
+fi
+
 if [ -f "$SRC_LLDB" ]; then
     if [ ! -f "$DST_LLDB" ] || [ "$SRC_LLDB" -nt "$DST_LLDB" ]; then
         mkdir -p "$DST_SHAREDIR" 2>/dev/null || true
@@ -213,7 +235,7 @@ cat > "$TMP/smoke.qi" <<'EOF'
     打印("同步校验通过");
 }
 EOF
-if ! "$DST_BIN" run "$TMP/smoke.qi" 2>"$TMP/err" | grep -q "同步校验通过"; then
+if ! "$DST_CN_BIN" 运行 "$TMP/smoke.qi" 2>"$TMP/err" | grep -q "同步校验通过"; then
     die "校验失败：$(head -3 "$TMP/err")"
 fi
-ok "全部就绪"
+ok "全部就绪（qi / 奇 均可使用）"

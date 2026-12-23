@@ -151,7 +151,8 @@ main() {
 
     $SUDO_BIN install -m 0755 "$src_bin" "$install_dir/qi" \
         || err "写不进 ${install_dir}。换个目录：curl … | INSTALL_DIR=\$HOME/.local/bin bash"
-    ok "已安装 → $install_dir/qi"
+    $SUDO_BIN ln -sf qi "$install_dir/奇"
+    ok "已安装 → $install_dir/qi（及中文命令 $install_dir/奇）"
 
     if [ -d "$tmp/lib/qi" ]; then
         if ! ($SUDO_LIB mkdir -p "$lib_dst" && $SUDO_LIB cp -R "$tmp/lib/qi/." "$lib_dst/"); then
@@ -169,12 +170,12 @@ main() {
     info "验证（真编译一个程序）..."
     local probe="$tmp/hi.qi"
     printf '包 主程序;\n导入 标准库.输入输出 作为 IO;\n函数 入口() { IO.打印行("你好 qi"); }\n' > "$probe"
-    if [ "$("$install_dir/qi" run "$probe" 2>/dev/null | tail -1)" = "你好 qi" ]; then
+    if [ "$("$install_dir/奇" 运行 "$probe" 2>/dev/null | tail -1)" = "你好 qi" ]; then
         ok "qi $version 安装成功，编译运行都正常"
         echo
         echo "  跑个 hello world：" >&2
         echo "    echo '包 主程序; 导入 标准库.输入输出 作为 IO; 函数 入口() { IO.打印行(\"你好 qi\"); }' > hi.qi" >&2
-        echo "    qi run hi.qi" >&2
+        echo "    qi run hi.qi    # 或：奇 运行 hi.qi" >&2
     elif "$install_dir/qi" --version >/dev/null 2>&1; then
         warn "qi 装好了，但编译测试程序失败。多半是运行时没到位："
         warn "  期望在 $lib_dst/libqi_runtime.a"

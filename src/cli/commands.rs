@@ -32,7 +32,7 @@ use std::path::PathBuf;
 ")]
 #[command(after_help = "示例 | Examples:
   qi run 程序.qi                    编译并运行 | Compile and run
-  qi 运行 程序.qi                   中文命令等价 | Chinese commands work too
+  奇 运行 程序.qi                   全中文命令等价 | Full Chinese CLI works too
   qi compile 程序.qi -o 程序        编译出可执行文件 | Build an executable
   qi check 程序.qi                  只查语法 | Syntax check only
   qi test                           跑测试(*_测试.qi) | Run tests

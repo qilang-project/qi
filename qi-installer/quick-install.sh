@@ -37,6 +37,7 @@ sudo mkdir -p /usr/local/lib/qi
 
 sudo cp "$SCRIPT_DIR/bin/qi" /usr/local/bin/qi
 sudo chmod +x /usr/local/bin/qi
+sudo ln -sf qi /usr/local/bin/奇
 
 sudo cp "$SCRIPT_DIR/lib/libqi_runtime.a" /usr/local/lib/qi/libqi_runtime.a
 sudo chmod 644 /usr/local/lib/qi/libqi_runtime.a
@@ -53,5 +54,5 @@ print_info "文件信息:"
 ls -lh /usr/local/bin/qi | awk '{print "  "$6, $7, $8, $9}'
 
 echo ""
-print_success "安装完成！可以使用 'qi run 文件.qi' 命令了"
+print_success "安装完成！可以使用 'qi run 文件.qi' 或 '奇 运行 文件.qi' 命令了"
 print_info "=================================================="
