@@ -208,11 +208,12 @@ cargo build --workspace --release
 
 ## 文档
 
+- [文档总览](docs/README.md)
 - [奇语之旅（12 课渐进式入门）](docs/奇语之旅.md)
 - [Qi 语言完整指南](docs/Qi语言完整指南.md)
 - [基础语法规范](docs/基础语法规范.md)
+- [包管理指南](docs/包管理指南.md)
 - [调试与性能诊断指南](docs/调试与性能诊断指南.md)
-- [包管理设计](docs/包管理设计.md)
 - [CI/CD 与容器部署指南](docs/CICD与容器部署指南.md)
 
 ## 品牌资产

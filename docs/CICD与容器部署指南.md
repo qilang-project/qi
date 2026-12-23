@@ -39,11 +39,11 @@ jobs:
 
 ## 2. 极简多阶段 Docker 镜像
 
-模板位置：[`qi/docker/Dockerfile.template`](../docker/Dockerfile.template)。
+模板位置：[`docker/Dockerfile.template`](../docker/Dockerfile.template)。
 
 ```bash
 # 构建极简运行镜像（非 root 运行，含 CA 证书与时区）
-docker build -f qi/docker/Dockerfile.template --build-arg ENTRY=主程序.qi -t my-qi-app .
+docker build -f docker/Dockerfile.template --build-arg ENTRY=主程序.qi -t my-qi-app .
 
 # 启动并零侵入挂载 /debug/qi 诊断端口（仅监听容器本地回环）
 docker run -d --name my-qi-app -p 43910:43910 \
