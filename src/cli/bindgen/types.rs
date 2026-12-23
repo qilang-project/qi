@@ -264,7 +264,7 @@ pub(super) fn map_c_type(
     }
     if s.starts_with("struct ") || s.starts_with("union ") {
         return Err(format!(
-            "是按值传的 {} —— 生成器 v1 不产出结构体声明，请手写（见 示例/基础/外部函数v2）",
+            "是按值传的 {} —— 生成器 v1 不产出结构体声明，请手写（见 examples/advanced/FFI与导出库/指针与结构体返回.qi）",
             s
         ));
     }
