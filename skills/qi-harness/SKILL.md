@@ -189,7 +189,7 @@ qi-harness **内置 MCP 客户端**（stdio + Streamable HTTP），把外部 MCP
 
 **资源 / 资源模板 / 提示也进代理**：`装备MCP全部(代理值, 描述符)` = `装备MCP` + `装备MCP资源`（工具 `mcp_list_resources` / `mcp_list_resource_templates` / `mcp_read_resource {uri}`）+ `装备MCP提示`（每个 prompt 一个工具 `prompt_<name>`，参数 = 它声明的 arguments，调用时 prompts/get 的 messages 拼成文本）。多台 server 工具名带 `_2` 后缀。
 
-出站：`MCP列出工具`/`MCP调用工具`/`MCP列出资源`/`MCP列出资源模板`/`MCP读取资源`/`MCP列出提示`/`MCP获取提示`/`MCP补全`（全部列表接口均自动跟进 `nextCursor` 翻页）。入站（双向，仅 stdio；握手已完整声明 `sampling`、`elicitation`、`roots`）：`设置采样处理`/`设置询问处理`/`设置根目录`/`取通知`。**agent 循环优先用 stdio**（HTTP 会话绑 TCP 连接，LLM 间隙可能超时断开；HTTP host 须 `localhost`）。完整 API + 一致性矩阵见 [MCP.md](MCP.md)。
+出站：`MCP列出工具`/`MCP调用工具`/`MCP列出资源`/`MCP列出资源模板`/`MCP读取资源`/`MCP列出提示`/`MCP获取提示`/`MCP补全`（全部列表接口均自动跟进 `nextCursor` 翻页）。入站（双向，仅 stdio；握手已完整声明 `sampling`、`elicitation`、`roots`）：`设置采样处理`/`设置询问处理`/`设置根目录`/`取通知`。**agent 循环优先用 stdio**（HTTP 会话绑 TCP 连接，LLM 间隙可能超时断开；HTTP host 须 `localhost`）。完整 API + 一致性矩阵见 [MCP.md](https://github.com/qilang-project/qi-harness/blob/main/MCP.md)。
 
 奇语标准库另有 `标准库.MCP服务器`（qi 反向作为 **MCP server**：注册工具/资源/提示、SSE 推送）——见 `qi/示例/标准库/MCP服务器/`。
 

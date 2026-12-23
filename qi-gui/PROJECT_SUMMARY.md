@@ -358,7 +358,7 @@ Event loop exited. Program ending.
 ## 🔗 相关资源
 
 - **项目仓库**: [qi-gui]
-- **主项目**: [Qi Language](../qi/)
+- **主项目**: [Qi Language](../)
 - **依赖库**:
   - [Tao](https://github.com/tauri-apps/tao)
   - [softbuffer](https://github.com/rust-windowing/softbuffer)
