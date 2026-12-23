@@ -3,14 +3,14 @@ name: qi-lang
 description: Write, understand, and debug Qi (奇语) programming language code — a compiled language with 100% Chinese keywords (only 31 hard reserved words + 17 contextual keywords like 类型/超时/为/延迟/新建), LLVM 23 native + WebAssembly (wasm32-wasip1) backend, ARC memory management with weak struct fields (`弱`), optional semicolons (ASI), Chinese possessive `的` member access (`自身的姓名`, `客人的年龄 = 20`), Chinese-ordered trait impl (`为 类型 实现 特性`), struct field shorthand (`新建 客人 { 姓名, 年龄 }`), pipeline operator `|>` (`｜》`), single-expression `=>` functions/methods/closures (with closure return inference), `如果 ... 否则` value expressions, native string SVO methods/properties (`.切分` -> `数组<字符串>`, `.包含`, `.替换`, `.去空白`, `.字数`, `.为空`) & `对于 字 在 文本`, defer cleanup (`延迟`), `?` error/option propagation & `??` null-coalescing, lightweight tuples `(A, B)` & destructuring `对于 (k, v)`, arbitrary callable expressions `expr(args)`, match OR/range patterns & array slicing `arr[起..止]`, generic `字典<K,V>` & typed function containers (`数组<函数(A): B>`), compile-time `JSON编码`/`JSON解码` & LLM primitives (`询问`, `尝试询问`, `异步询问`, `流式`, `嵌入`/`相似度`, expected-type inference omitting `::<T>`, `@工具/@描述/@可选/@只读/@需审批/@禁止` annotations, split `system_dynamic` + Anthropic dual-breakpoint prompt caching, tape record/replay), hierarchical cancellation tokens (`标准库.取消`), and built-in profiling/debugging (`qi doctor --火焰图 --内存详情`, `qi debug --lldb`, `/debug/qi` live dashboard & heap diff, `qi top`, Chinese demangled crash backtraces, and `qi mcp` with 8 tools including `qi_doctor`). Use when writing/debugging .qi files, stdlib calls, coroutines, WASM builds, qi.toml packages, or qi-harness/qi-web/qi-cli/qi-kv projects.
 metadata:
   author: qilang
-  version: "2.7"
+  version: "2.8"
 ---
 
 # Qi 语言 (奇语)
 
 Qi（奇语）是一门 100% 中文关键字的编译型语言，经 LLVM（inkwell 后端，LLVM 23）编译为原生可执行文件或独立 WebAssembly 模块（`wasm32-wasip1`，空程序 ~123 KB）。内存管理为 ARC（自动引用计数，默认开启）。
 
-当前对齐版本 **2026.12.14-1+**。四平台产物：macOS arm64 / Linux x64 / Linux arm64 / Windows x64 + WebAssembly。
+当前对齐版本 **2026.12.23-1+**（协议 **MITNC-1.0**）。四平台产物：macOS arm64 / Linux x64 / Linux arm64 / Windows x64 + WebAssembly。
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/qilang-project/qi/main/scripts/install.sh | bash
@@ -18,7 +18,8 @@ brew install qilang-project/qi/qi            # macOS
 winget install qilang-project.qi             # Windows
 ```
 
-装完是 `/usr/local/bin/qi` + `/usr/local/lib/qi/`（运行时归档 + WASM 运行时 + 头文件），解压即用。
+装完同时提供 `qi` 与中文命令软链 **`奇`**（`/usr/local/bin/{qi,奇}` + `/usr/local/lib/qi/`），支持全中文命令：`奇 运行 程序.qi`、`奇 编译`、`奇 测试`、`奇 包 安装`。
+标准库内置 54 个模块，其中 11 个纯逻辑与高层模块已用纯奇语自举写在 `stdlib/*.qi`（`大模型`、`时间`、`事件流`、`路径`、`CSV`、`JWT`、`日志`、`定时`、`多段表单`、`配置`、`测试`），编译期直接嵌入编译器二进制；开发期可用 `QI_STDLIB_QI` 热覆盖或 `QI_STDLIB_FFI=<模块>` 回落 FFI 对拍。
 不想装：**https://play.qilang.org** 在浏览器里跑 WASM 实时沙箱。
 第三方包在 **https://pkg.qilang.org**（`qi 包 安装` / `qi get` 拉取）。
 AI 编码助手可直接挂载内置 MCP 服务器 **`qi mcp`**（stdio JSON-RPC 2.0），实时调用 `qi_check` / `qi_run` / `qi_fmt` / `qi_stdlib_search` / `qi_keywords` / `qi_examples`，零漂移查真签名并验证代码。
@@ -116,7 +117,7 @@ LLM 调用是**语言级原语**，不是库。会话先建（无隐式默认，
   - **`如果 ... 否则` 值表达式**：`变量 称呼 = 如果 客人的年龄 >= 18 { "成年人" } 否则 { "少年" }`（支持 `否则如果` 链与 ARC 自动管理）。
   - **省略 `::<T>` 期望类型反推**：变量带类型注解或函数返回位已知类型时，可直接写 `变量 还原: 客人 = JSON解码(文本)`、`变量 天: 天气 = 询问(会话, "东京天气")`（覆盖 `询问`/`尝试询问`/`异步询问`/`JSON解码`/`解码为`）。
   - **原生字符串主谓宾方法与按字遍历**：属性 `.长度`/`.字节数`/`.字数`/`.为空`，方法 `.包含`/`.前缀`/`.开头是`/`.后缀`/`.结尾是`/`.查找`/`.字节查找`/`.替换`/`.去空白`/`.转大写`/`.转小写`/`.取字`/`.第几字`/`.取单字`/`.从字`/`.切分(分隔符) -> 数组<字符串>`（直接返回原生数组，无需列表句柄），以及 `对于 字 在 文本` / `对于 (位, 字) 在 文本` 按 Unicode 字符遍历。
-- **默认英文标点（推荐）+ 可选全角中文辅助**：规范代码默认使用英文半角标点 `{ } ( ) ; , : =`；为方便中文输入法不切键盘，编译器也兼容全角标点 `（）【】；，。：＝＋－＊／！＜＞＆｜＠？｜》` 及 `【 ... 】` 代码块作为懒人辅助增强。
+- **默认英文标点（推荐）+ 可选全角中文辅助**：规范代码默认使用英文半角标点 `{ } ( ) ; , : =`；为方便中文输入法不切键盘，编译器也兼容全角标点 `（）【】；，。：＋－＊／！＜＞＆｜＠？｜》` 及 `【 ... 】` 代码块作为懒人辅助增强。
 - **泛型字典与强类型函数值容器**：
   - `变量 表 = 新建 字典<字符串, 整数>();` 支持 `表["键"] = 1`、`表.获取("键", 0)`、`表.包含("键")`、`表.删除("键")`、`表.键()`、`表.值()`、`表.长度`。
   - `数组<函数(A): B>` 与 `字典<K, 函数(A): B>` 完整保留调用签名与 ARC 闭包回收，支持**任意表达式直接调用**：`列表[0](5)`、`路由["双"](7)`、`工厂()(x)`、`(闭包(x: 整数): 整数 { 返回 x * 2; })(5)`、`对象.回调(x)`。
@@ -127,7 +128,7 @@ LLM 调用是**语言级原语**，不是库。会话先建（无隐式默认，
 - **轻量元组 `(A, B)` 与解构遍历**：
   - 支持多返回值 `函数 除余(a: 整数, b: 整数): (整数, 整数) { 返回 (a / b, a % b); }`、解构 `变量 (商, 余) = 除余(17, 5);`（支持 `_` 忽略位）及 `.0`/`.1`/`.0.1` 下标访问。
   - 支持 `对于 (k, v) 在 字典 { ... }`、`对于 k 在 字典 { ... }` 与 `对于 (i, x) 在 数组 { ... }`。
-- **结构体 `弱` 引用字段**：`类型 节点 { 名称: 字符串, 子节点: 数组<节点>, 弱 父节点: 节点 }`，不增减强引用计数且跳过静态环检测（`QI_LINT=strict` 零警告），用于打破树/图父子 ARC 引用环。
+- **结构体 `弱` 引用字段**：`结构体 节点 { 名称: 字符串, 子节点: 数组<节点>, 弱 父节点: 节点 }`，不增减强引用计数且跳过静态环检测（`QI_LINT=strict` 零警告），用于打破树/图父子 ARC 引用环。
 - **`匹配` 区间/或模式与数组切片**：
   - 匹配支持整数区间 `1..5` / `5 到 10` / `11 直到 15` / 负区间 `-10..-1`、组合或模式 `1..3 | 10 到 12`，以及枚举无载荷变体或模式 `红 | 黄 =>`。
   - 数组切片 `arr[1..4]`、`arr[..2]`、`arr[3..]`、`arr[..]`、`arr[1 到 3]`、`arr[1 直到 3]` 返回新 ARC 数组（越界自动夹紧，RC 元素自动 retain）。
@@ -163,7 +164,7 @@ arm64 从 2026.08.12-1 起有。
 
 **qi-widgets** —— 组件库（三主题 / 基础控件 / 表单 / 游戏框架，278 个测试），GUI 程序别从零搭。
 
-## 高频坑清单（全部实证，2026.12.14-1+）
+## 高频坑清单（全部实证，2026.12.23-1+）
 
 1. **结构体字面量唯一写法 `新建 类型{…}`**——旧括号包裹 `(点{x:1})` **已删，解析错误**（返回值位置同理 `返回 新建 点{…};`）。
 2. **else-if 是干净的 `} 否则如果 条件 {`**——旧双写 `否则如果 如果` 现在是解析错误；链尾 否则 可选。
@@ -234,13 +235,13 @@ arm64 从 2026.08.12-1 起有。
 ## CLI 速查
 
 ```bash
-qi run 程序.qi                     # 编译并运行（别名 qi 运行）
-qi check 程序.qi                   # 语法 + 类型检查（别名 检查）
-qi compile 程序.qi -o 出           # 原生编译（别名 编译）；-O maximum 最高优化
+qi run 程序.qi                     # 编译并运行（等价 奇 运行 程序.qi）
+qi check 程序.qi                   # 语法 + 类型检查（等价 奇 检查 程序.qi）
+qi compile 程序.qi -o 出           # 原生编译（等价 奇 编译）；-O maximum 最高优化
 qi --target wasm compile x.qi -o x.wasm  # 编译为独立 WebAssembly（wasm32-wasip1）
-qi format -i 程序.qi               # 格式化代码（别名 格式化）
-qi test .                         # 发现并运行 *_测试.qi（别名 测试，兼容 *_测.qi / *_test.qi）
-qi 包 安装 / 添加 / 搜索 / 发布     # 包管理器（别名 qi pkg）
+qi format -i 程序.qi               # 格式化代码（等价 奇 格式化）
+qi test .                         # 发现并运行 *_测试.qi（等价 奇 测试，兼容 *_测.qi / *_test.qi）
+qi 包 安装 / 添加 / 搜索 / 发布     # 包管理器（等价 奇 包 / qi pkg）
 qi new 我的项目 --模板 web                     # 一键脚手架（基础/cli/web/liveview/agent/库；别名 新建/init）
 qi watch 主程序.qi                             # 热重载监听自动重编重启（别名 监听）
 qi doc . -o API.md                            # 生成中文 Markdown API 文档（别名 文档）

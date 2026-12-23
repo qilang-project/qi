@@ -3,7 +3,7 @@ name: qi-harness
 description: Build production LLM agents in the Qi (奇语) programming language using qi-harness v0.6+ — observable, retryable, cancellable, panic-isolated, and evaluable agent framework. Supports OpenAI/Anthropic/Gemini native protocols, Anthropic dual-breakpoint prompt caching with split static/dynamic system prompts (`配置动态系统提示`/`配置时间感知`), hierarchical cancellation tokens (`设置取消令牌`/`标准库.取消`), tool crash isolation (`tool_panic`), production guardrails (`启用生产护栏`: micro-compaction, output spill-to-disk, stuck detection, graceful max-step summary), L1-L3 autonomy & approval audit, concurrent subagent fan-out, streaming cancel & in-flight steer, acceptance sensors, multi-model failover routing, graph checkpoints/HITL, vector/graph RAG, MCP client/server, and OTLP tracing. Requires the qi-lang skill for base syntax.
 metadata:
   author: qilang
-  version: "0.7"
+  version: "0.6"
 ---
 
 # qi-harness — Qi 语言 LLM Agent 框架
@@ -23,21 +23,21 @@ metadata:
 一行 builder 配置任何 OpenAI 兼容端点（DeepSeek、OpenAI、本地 …）：
 
 ```qi
-导入 Harness::{ 模型配置, 大模型, 配置系统提示, 配置动态系统提示, 配置时间感知, 配置超时, 开启会话, 关闭会话Harness }
+导入 Harness::{ 模型配置, 大模型, 配置系统提示, 配置超时, 开启会话, 关闭会话Harness };
 
+变量 配置: 模型配置 = 大模型("https://api.deepseek.com", 密钥, "deepseek-chat");
 // 原生协议快捷构建：Anthropic模型(端点, 密钥, 模型) 默认开启双断点提示缓存；Gemini模型(...) 走原生 generateContent
-变量 配置 = 大模型("https://api.deepseek.com", 密钥, "deepseek-chat")
-    |> 配置系统提示("你是简洁的中文助手。")
-    |> 配置动态系统提示("当前任务上下文...")   // 与静态前缀分离，不破坏 Prompt Caching
-    |> 配置时间感知("UTC+8")                  // 自动写入动态系统提示块
-    |> 配置超时(60)
-// 可选：配置温度("0.7")、配置最大令牌(8192)、配置提示缓存(1)、关闭推理
-变量 会话 = 开启会话(配置)   // >0 成功
-延迟 关闭会话Harness(会话)   // 注意是 关闭会话Harness，不是 关闭会话
-// 也支持流式链式 Builder（Harness.链式，与自由函数 / |> 管道完全等价）：
-//   变量 会话 = 大模型(端点, 密钥, 模型).系统提示("...").时间感知("UTC+8").超时(60).开启会话()
-//   变量 回复 = 创建代理("助手", 会话).最大步数设(15).启用生产护栏().启用只读缓存().添加工具(工具项).运行("...")
+配置 = 配置系统提示(配置, "你是简洁的中文助手。");
+配置 = 配置动态系统提示(配置, "当前任务上下文...");   // 与静态前缀分离，不破坏 Prompt Caching
+配置 = 配置时间感知(配置, "UTC+8");                  // 自动写入动态系统提示块
+配置 = 配置超时(配置, 60);
+// 可选：配置温度(配置, "0.7")、配置最大令牌(配置, 8192)、配置提示缓存(配置, 1)、关闭推理(配置)
+变量 会话: 整数 = 开启会话(配置);   // >0 成功
+// 也支持流式链式 Builder（Harness.链式，与自由函数完全等价）：
+//   变量 会话 = 大模型(端点, 密钥, 模型).系统提示("...").时间感知("UTC+8").超时(60).开启会话();
+//   变量 回复 = 创建代理("助手", 会话).最大步数设(15).启用生产护栏().启用只读缓存().添加工具(工具项).运行("...");
 // 运行期也可动态更新：设置会话动态系统提示(会话, 新动态)、设置会话取消令牌(会话, 令牌)
+// 用完：关闭会话Harness(会话)  —— 注意是 关闭会话Harness，不是 关闭会话
 ```
 
 > ⚠️ API 密钥从环境变量读，**不要硬编码**：`变量 密钥 = 系统.获取环境变量("QI_LLM_KEY");`
@@ -310,26 +310,6 @@ g = 添加边(g, "处理", 终点());
 
 `有检查点(库, 运行ID)` 查是否有未完成运行；完成后检查点自动清除。崩溃续跑用 `运行图持久化`/`恢复运行`（见 `examples/图_崩溃续跑.qi`、`examples/图_检查点HITL.qi`，均无需 LLM）。
 
-## 图工作流持久化（`Harness.图工作流`：qi-graph 拓扑 + 动态执行）
-
-将工作流拓扑（节点、处理器名、配置 JSON、条件流转边与优先级、DAG 依赖边）持久化到 `qi-graph`（`.kv`），运行时按图动态执行（依赖 `Graph` + `KV`，与 `Harness.图记忆` 一样需显式导入，可与 `图记忆` 共用同一 `.kv` 文件）：
-
-```qi
-导入 Harness.图::{终点, 是完成};
-导入 Harness.图工作流::{
-    打开工作流图, 关闭工作流图, 保存工作流, 添加工作流节点, 更新工作流节点配置,
-    添加流转边, 添加条件流转边, 删除流转边, 添加依赖边,
-    检测工作流环, 工作流拓扑序JSON, 工作流拓扑JSON,
-    创建工作流注册表, 释放工作流注册表, 注册节点处理器, 注册条件判断,
-    构建执行图, 运行图工作流, 运行图工作流带检查点, 恢复图工作流,
-    按依赖运行工作流, 查询运行状态JSON, 重置运行状态
-};
-```
-
-- **状态机动态执行**：`运行图工作流` / `运行图工作流带检查点` / `恢复图工作流` —— 自动注入 `__当前工作流__` / `__当前节点__` / `__节点配置__`，支持条件边按优先级匹配、回环、HITL 中断与热改拓扑
-- **DAG 依赖拓扑执行**：`添加依赖边` + `按依赖运行工作流(库, 工作流名, 注册表, 运行ID, 初始状态)` —— Kahn 拓扑序 + 环检测 + 节点完成态持久化在 `qi-graph` 内（同一 `运行ID` 续跑自动跳过已完成节点）
-- **互通**：`构建执行图(库, 工作流名, 注册表)` 返回标准 `Harness.图`（见 `examples/图工作流示例.qi` 与 `tests/graph_workflow/图工作流_测试.qi`）
-
 ## 普通 Agent 的 SQLite 持久会话
 
 持久会话与图检查点是独立模型。普通对话使用 append-only entry 树和当前 leaf：
@@ -568,17 +548,11 @@ HTTP 持久会话、文件沙箱/报告/检索隔离和 M1 reliability。GitHub 
 - 块回调 / 工具处理函数签名固定，别改返回类型
 - 跨包导入用 destructure：`导入 Harness::{大模型, 开启会话, 创建代理, ...}`
 
-## 运行与长跑诊断
+## 运行
 
 ```bash
 QI_LLM_KEY=sk-... qi run examples/deepseek测试.qi
 QI_LLM_KEY=sk-... qi run examples/deepseek工具.qi    # 工具调用
 QI_LLM_KEY=sk-... qi run examples/deepseek流式.qi    # 流式
 QI_CHAT_URL=... QI_CHAT_KEY=... QI_VL_MODEL=... qi run examples/带图问答.qi  # 带图问答
-
-# 长跑 Agent 慢泄漏 / 卡住协程 / 热点诊断：
-QI_DEBUG_ADDR=127.0.0.1:46060 QI_MEM_PROF=1 qi run 我的代理.qi
-qi top --地址 http://127.0.0.1:46060          # 实时看 CPU%/RSS/按类型堆/协程转储
-# 浏览器打开 http://127.0.0.1:46060/debug/qi 点「拍下堆基线」→ 跑几轮对话 →「查看堆增量」定位慢泄漏
-qi doctor 我的代理.qi --超时 15 --火焰图 agent.svg --内存详情
 ```

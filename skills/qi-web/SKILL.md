@@ -3,7 +3,7 @@ name: qi-web
 description: Build HTTP servers, web applications and real-time UIs in the Qi (奇语) programming language using the qi-web framework — an Express/Fiber-style router with middleware, route groups, path params ({名} syntax), request/response helpers, redirects, binary-safe file sending and static directories (sendfile), chunked streaming, SSE, sessions/signed cookies, Bearer auth, and a Rust-accelerated hot path (~122k RPS). Also covers LiveView-style server-rendered real-time pages (实时块路由带请求, DOM morph patching, structured slot diff, data-click/data-submit/data-change/data-patch bindings, data-hook + data-ignore for third-party JS, 实时异步/实时定时 server-push via per-connection mailboxes, live components, streams, uploads, forms). Use when the user writes Qi web servers, REST APIs, or real-time pages, or asks about 路由, 中间件, handlers, 请求解析, 响应, 发送文件, 静态目录, 会话, 认证, 重定向, LiveView, or 实时页面 in Qi. Requires the qi-lang skill for base language syntax.
 metadata:
   author: qilang
-  version: "0.4"
+  version: "0.3"
 ---
 
 # qi-web — Qi 语言 Web 框架
@@ -21,17 +21,19 @@ metadata:
 ## 最小服务器
 
 ```qi
-包 主程序
+包 主程序;
 
-导入 Web::{上下文, 响应, 创建应用, 文本}
+导入 Web::{上下文, 响应, 创建应用, 文本};
 
-函数 处理(上下文值: 上下文): 响应 => 文本("ok")
+函数 处理(上下文值: 上下文) : 响应 {
+    返回 文本("ok");
+}
 
 函数 入口() {
     创建应用()
         .配置("127.0.0.1", 6790)   // 主机, 端口（用随机高位端口！）
         .获取("/", 处理)
-        .运行()
+        .运行();
 }
 ```
 
@@ -555,13 +557,10 @@ scrape_configs:
 
 ⚠️ **示例和实际部署都用随机高位端口**（`3076` / `6759` / `43510`），不要用 8080 / 3000 / 8000。把主机/端口提取成变量，不要在多行重复硬编码。
 
-## 运行与线上诊断
+## 运行
 
 ```bash
 qi run 服务器.qi          # 编译并启动
-# 零改代码挂载内置 /debug/qi 实时诊断面板 + 终端监控（CPU%/RSS/堆快照Diff/活跃协程/火焰图）
-QI_DEBUG_ADDR=127.0.0.1:46060 QI_MEM_PROF=1 qi run 服务器.qi
-qi top --地址 http://127.0.0.1:46060
 # 压测
 wrk -t4 -c100 -d10s http://127.0.0.1:6790/
 ```

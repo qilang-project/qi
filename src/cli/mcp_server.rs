@@ -621,18 +621,39 @@ fn canonical_stdlib_modules(registry: &ModuleRegistry) -> BTreeMap<String, Strin
 fn tool_stdlib_list() -> Result<Value, String> {
     let registry = ModuleRegistry::new();
     let canonical = canonical_stdlib_modules(&registry);
-    let mut modules = Vec::with_capacity(canonical.len());
+    let mut modules = Vec::with_capacity(canonical.len() + 2);
+    let mut seen_short = std::collections::HashSet::new();
     for (full, short) in canonical {
         let count = registry
             .get_module(&full)
             .map(|m| m.function_names().len())
             .unwrap_or(0);
+        let pure_qi = crate::qi_stdlib::source(&short).is_some();
+        seen_short.insert(short.clone());
         modules.push(json!({
             "module": full,
             "short_name": short,
-            "function_count": count
+            "function_count": count,
+            "pure_qi_impl": pure_qi
         }));
     }
+    // Include pure-Qi-only stdlib modules (e.g. 标准库.事件流) that have no FFI registry entry.
+    for short in crate::qi_stdlib::modules_with_qi_impl() {
+        if seen_short.insert(short.clone()) {
+            modules.push(json!({
+                "module": format!("标准库.{}", short),
+                "short_name": short,
+                "function_count": 0,
+                "pure_qi_impl": true
+            }));
+        }
+    }
+    modules.sort_by(|a, b| {
+        a["module"]
+            .as_str()
+            .unwrap_or("")
+            .cmp(b["module"].as_str().unwrap_or(""))
+    });
     Ok(json!({
         "ok": true,
         "module_count": modules.len(),
@@ -723,7 +744,9 @@ fn tool_keywords() -> Result<Value, String> {
         "contextual_count": CONTEXTUAL_WORDS.len(),
         "contextual_words": CONTEXTUAL_WORDS,
         "syntax_highlights": {
-            "punctuation": "Default canonical style uses ASCII punctuation (`{ } ( ) ; , : =`). Semicolons at line ends are optional (ASI); full-width Chinese punctuation (`【】（）；，。：＝＋－＊／！＜＞＆｜＠？｜》`) is supported as an optional IME convenience.",
+            "punctuation": "Default canonical style uses ASCII punctuation (`{ } ( ) ; , : =`). Semicolons at line ends are optional (ASI); full-width Chinese punctuation (`【】（）；，。：＋－＊／！＜＞＆｜＠？｜》`) is supported as an optional IME convenience.",
+            "chinese_cli": "Both `qi` and `奇` commands are provided (`奇 -> qi`), supporting full Chinese CLI aliases: `奇 运行`, `奇 编译`, `奇 检查`, `奇 测试`, `奇 格式化`, `奇 包 安装`, `奇 诊断`, `奇 监控`.",
+            "pure_qi_stdlib": "11 built-in stdlib modules are self-hosted in pure Qi (`stdlib/*.qi`): 大模型, 时间, 事件流, 路径, CSV, JWT, 日志, 定时, 多段表单, 配置, 测试. Use `QI_STDLIB_QI=<dir>` to live-override or `QI_STDLIB_FFI=<mod>` to compare against FFI.",
             "chinese_elegance": "Natural Chinese syntax: `为 类型 实现 特性` (contextual `为`), possessive `的` member access (`自身的姓名`, `客人的年龄 = 20`, `列表的长度`, `颜色的红`; exact vars like `目的` win), struct shorthand `新建 客人 { 姓名, 年龄 }`, pipeline `x |> f |> g(a)` (`｜》`), single-expression `=>` for functions/methods/closures (with closure return-type inference), `如果 条件 { 甲 } 否则 { 乙 }` value expressions, expected-type inference omitting `::<T>` for `询问`/`尝试询问`/`异步询问`/`JSON解码`/`解码为`, native string SVO methods/properties (`.长度`/`.字数`/`.为空`/`.包含`/`.前缀`/`.后缀`/`.查找`/`.替换`/`.去空白`/`.转大写`/`.转小写`/`.取字`/`.第几字`/`.从字`/`.切分` -> `数组<字符串>`), and `对于 字 在 文本` Unicode character iteration.",
             "struct_literal": "Always use `新建 类型名 { 字段: 值 }`. Weak reference fields use `弱 字段: 类型` to break ARC cycles.",
             "collections": "`数组<T>()` / `[a, b]` (with slicing `a[1..4]`, `a[..2]`, `a[3..]`, `a[1 到 3]`), `新建 字典<K, V>()`, and typed function containers (`数组<函数(A): B>`, `字典<K, 函数(A): B>`) with direct calls `列表[0](x)` / `路由[\"k\"](x)` / `工厂()(x)`.",
@@ -1175,7 +1198,7 @@ fn tool_examples(args: &Value) -> Result<Value, String> {
         ),
         (
             "business",
-            "Built-in business stdlib modules: CSV, YAML, JWT (HS256), structured Logger, and 5-field Cron",
+            "Built-in business stdlib modules: CSV, YAML, JWT (HS256/HS384/HS512), structured Logger, 5-field Cron, and multipart/form-data (多段表单)",
             r#"包 主程序
 
 导入 标准库.CSV
@@ -1199,6 +1222,27 @@ fn tool_examples(args: &Value) -> Result<Value, String> {
     变量 下次 = 定时.下次触发文本("*/15 * * * *")
     打印行("JWT: ${验签}")
     打印行("Cron 下次: ${下次}")
+}
+"#,
+        ),
+        (
+            "multipart",
+            "Binary-safe multipart/form-data upload parsing with 标准库.多段表单 & 标准库.字节切片",
+            r#"包 主程序
+
+导入 标准库.多段表单
+导入 标准库.字节切片
+
+函数 入口() {
+    变量 边界 = 多段表单::提取边界("multipart/form-data; boundary=QI_BND")
+    变量 主体切片 = 字节切片::创建()
+    字节切片::追加字符串(主体切片, "--${边界}\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\n奇语上传\r\n--${边界}--\r\n")
+    变量 表单句柄 = 多段表单::解析(主体切片, 边界)
+    字节切片::释放切片(主体切片)
+    变量 正文句柄 = 多段表单::主体(表单句柄, 0)
+    打印行("字段=${多段表单::字段名(表单句柄, 0)}，内容=${字节切片::转字符串(正文句柄)}")
+    字节切片::释放切片(正文句柄)
+    多段表单::释放(表单句柄)
 }
 "#,
         ),
@@ -1347,6 +1391,36 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(ex["result"]["isError"], false);
+
+        let mp = handle_request(&json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/call",
+            "params": { "name": "qi_stdlib_search", "arguments": { "module": "标准库.多段表单" } }
+        }))
+        .unwrap();
+        assert_eq!(mp["result"]["isError"], false);
+        let mp_payload: Value =
+            serde_json::from_str(mp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(mp_payload["total_matches"], 8);
+
+        let list_res = handle_request(&json!({
+            "jsonrpc": "2.0",
+            "id": 8,
+            "method": "tools/call",
+            "params": { "name": "qi_stdlib_list", "arguments": {} }
+        }))
+        .unwrap();
+        let list_payload: Value =
+            serde_json::from_str(list_res["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap();
+        let mods = list_payload["modules"].as_array().unwrap();
+        assert!(mods
+            .iter()
+            .any(|m| m["module"] == "标准库.事件流" && m["pure_qi_impl"] == true));
+        assert!(mods
+            .iter()
+            .any(|m| m["module"] == "标准库.多段表单" && m["pure_qi_impl"] == true));
     }
 
     #[test]
