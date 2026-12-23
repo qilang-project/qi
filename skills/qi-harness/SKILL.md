@@ -76,7 +76,8 @@ metadata:
 - **动态热切换工具 & 注解工具一键注册**：`清空代理工具(代理值)` / `.清空工具()` 同步清空注册表与底层会话工具；`添加注解工具(代理, 名, 工具描述(fn), 工具模式(fn), 工具风险(fn), 处理)`（及快捷 `.添加只读工具` / `.添加写工具`）自动联动 `@工具/@描述/@只读/@需审批` 元数据与串行门控。
 - **预算硬熔断全路径联动 & 多候选采样 / pass@k**：`附加预算` 同步底层 `大模型.设置预算`，现同时覆盖非流式与 `流式问`/`流式运行`；新增 `多候选问` / `自洽投票问`（Majority Vote）及 `评估.评估多候选` / `评估.运行套件PassAtK`。
 - **链式 Builder API**：`模型配置` 与 `代理` 全面支持方法链式调用，自由函数 API 零改动。
-- **流式生命周期事件对齐**：`流式运行` / `流式问` 现与非流式 `运行` 一致，发出 `llm_start` / `llm_end`（含用量与缓存命中率）/`tool_start` / `tool_end` / `retry` 事件。
+- **流式生命周期事件对齐 & 结构化流事件回调**：`流式运行` / `流式问` 发出 `llm_start` / `llm_end`（含用量与缓存命中率）/`tool_start` / `tool_end` / `retry` 事件；新增 `流式运行带事件(代理值, 提示, 事件回调)` 与 `流式运行转JSON帧(代理值, 提示, 帧推送)`，实时吐出带耗时与摘要的 `delta` / `tool_start` / `tool_end` JSON 帧，一行直连 `qi-web` 的 `代理SSE流` / `代理WS路由带上下文`。
+- **多厂商统一内置联网搜索**：`Harness::内置联网搜索(端点, 密钥, 模型名, 查询)` 自动适配 Gemini `google_search`、通义百炼 `enable_search` 与 OpenAI Responses `web_search`（提取正文与引用链接）。
 - **工具崩溃隔离**：`派发` 已用 `尝试/捕获` 包裹前钩子、处理器与后钩子；工具内发生下标越界、除零或 `抛出` 时不会崩溃宿主代理，自动返回 `{"error":"tool_panic",...}` 回喂模型自愈。
 - **结构化取消令牌**（`运行取消是否支持() == 1`）：`导入 Harness.运行配置::{创建运行取消令牌, 创建超时运行取消令牌, 创建子运行取消令牌, 触发运行取消, 运行是否已取消, 运行取消原因, 释放运行取消令牌, 配置运行取消令牌};` 配合 `设置取消令牌(代理值, 令牌)` 在 LLM 请求前、流式读取中、工具轮间隙实时中止运行并传播到子令牌。
 - **三态权限门与分级自治**：`设置自治等级(代理值, 1|2|3)`（L1 只读 / L2 需审批 / L3 全自动）、`标注工具风险(代理值, 名, 0|1|2)`（可直接配合语言注解 `工具风险(函数)`）、`设置审批回调`、`审批审计JSON()`。
@@ -189,7 +190,7 @@ qi-harness **内置 MCP 客户端**（stdio + Streamable HTTP），把外部 MCP
 
 **资源 / 资源模板 / 提示也进代理**：`装备MCP全部(代理值, 描述符)` = `装备MCP` + `装备MCP资源`（工具 `mcp_list_resources` / `mcp_list_resource_templates` / `mcp_read_resource {uri}`）+ `装备MCP提示`（每个 prompt 一个工具 `prompt_<name>`，参数 = 它声明的 arguments，调用时 prompts/get 的 messages 拼成文本）。多台 server 工具名带 `_2` 后缀。
 
-出站：`MCP列出工具`/`MCP调用工具`/`MCP列出资源`/`MCP列出资源模板`/`MCP读取资源`/`MCP列出提示`/`MCP获取提示`/`MCP补全`（全部列表接口均自动跟进 `nextCursor` 翻页）。入站（双向，仅 stdio；握手已完整声明 `sampling`、`elicitation`、`roots`）：`设置采样处理`/`设置询问处理`/`设置根目录`/`取通知`。**agent 循环优先用 stdio**（HTTP 会话绑 TCP 连接，LLM 间隙可能超时断开；HTTP host 须 `localhost`）。完整 API + 一致性矩阵见 [MCP.md](https://github.com/qilang-project/qi-harness/blob/main/MCP.md)。
+出站：`MCP列出工具`/`MCP调用工具`/`MCP列出资源`/`MCP列出资源模板`/`MCP读取资源`/`MCP列出提示`/`MCP获取提示`/`MCP补全`（全部列表接口均自动跟进 `nextCursor` 翻页）。入站（双向，仅 stdio；握手已完整声明 `sampling`、`elicitation`、`roots`）：`设置采样处理`/`设置询问处理`/`设置根目录`/`取通知`。**agent 循环优先用 stdio**（HTTP 会话绑 TCP 连接，LLM 间隙可能超时断开；HTTP host 须 `localhost`）。完整 API + 一致性矩阵见 [MCP.md](MCP.md)。
 
 奇语标准库另有 `标准库.MCP服务器`（qi 反向作为 **MCP server**：注册工具/资源/提示、SSE 推送）——见 `qi/示例/标准库/MCP服务器/`。
 
@@ -457,7 +458,7 @@ qi run cmd/qi-harness.qi -- --db /tmp/sessions.db session import session.json
 qi run cmd/qi-harness.qi -- --db /tmp/sessions.db session branch session-123 entry-456
 ```
 
-它只做 provider 环境诊断、显示 `./run-offline-tests.sh` 命令，以及 SQLite 会话查看、版本 1 导入导出和
+它只做 provider 环境诊断、显示 `qi test tests` 命令，以及 SQLite 会话查看、版本 1 导入导出和
 移动 current leaf 创建后续分支，不是 Agent runner，也不会恢复后继续调用模型。
 
 `Harness.代理服务` 当前提供 `GET /health`、`POST /chat`、`POST /json`。`/chat` 有服务工具时走
@@ -470,10 +471,7 @@ qi run cmd/qi-harness.qi -- --db /tmp/sessions.db session branch session-123 ent
 
 ## 质量门禁与限制
 
-仓库根运行 `./run-offline-tests.sh`。它保留 suite 的非零退出状态，并覆盖当前接入的 diff whitespace、
-语法、离线示例、事件/适配器、工具管道/调度、run context、会话持久化/导入导出/Agent 集成、CLI、
-HTTP 持久会话、文件沙箱/报告/检索隔离和 M1 reliability。GitHub Actions 在 Ubuntu 22.04 与 macOS 14
-运行同一门禁；真实 provider smoke test 不在离线门禁内。
+仓库根运行 `qi test tests`，保留 suite 的非零退出状态，覆盖全部纯奇语离线套件。GitHub Actions 在 Linux 与 macOS 运行同一门禁；真实 provider smoke test 不在离线门禁内。
 
 - 自动 retry/usage/budget/lifecycle/session recording 主要覆盖非流式路径。
 - 工具管道无完整 JSON Schema、取消、进度、超时和 panic isolation。

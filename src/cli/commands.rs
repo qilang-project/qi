@@ -127,7 +127,7 @@ pub struct Cli {
 #[derive(Subcommand)]
 pub enum Commands {
     /// 编译 Qi 源文件为可执行文件 | Compile Qi source files
-    #[command(visible_aliases = &["编译"])]
+    #[command(visible_aliases = &["编译", "build", "构建"])]
     #[command(help_template = "\
 {name} - {about}
 

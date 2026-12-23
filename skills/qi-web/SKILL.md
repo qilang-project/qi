@@ -565,6 +565,40 @@ qi run 服务器.qi          # 编译并启动
 wrk -t4 -c100 -d10s http://127.0.0.1:6790/
 ```
 
+## QiUI 双模前端框架（零 Node · 单二进制内嵌）
+
+需要富交互 SPA / 控制台但不想引入 Node/Vite/React 工具链时，直接使用 `qi-web` 内置的 **QiUI**（`/_qi/qiui-app.js`，~13 KB gzipped，已编译进 `前端资产.qi`）：
+
+```qi
+应用值 = 创建应用()
+    .配置("127.0.0.1", 43931)
+    .启用前端框架()                      // 内存直发 /_qi/qiui-app.js、/_qi/qiui.css 等，单二进制零磁盘依赖
+    .首页(处理器_首页);
+```
+
+快速单文件页面可用 `前端应用页(标题, 头部扩展, 主体HTML, 启动脚本)`；外链模式在 HTML 里引入 `<script src="/_qi/qiui-app.js"></script>` 即可。全局暴露 `window.Qi`（别名 `window.qi`），双模共享同一个 Signals 响应式内核：
+
+- **响应式内核**：`Qi.signal` / `Qi.computed` / `Qi.effect` / `Qi.batch` / `Qi.store`（深度 Proxy + `$patch`）
+- **模式 A（HTML 声明式指令）**：`q-scope`、`q-text`、`q-html`、`q-show`、`q-if`、`q-for` + `q-key`、`q-model`、`:class`/`:style`/`:attr`、`@event.prevent.stop.enter.debounce.300`、`q-ref`、`q-link`、`q-component`、`q-cloak`；注册作用域用 `Qi.scope('name', ({ onMount }) => ({ ... }))`（支持 `init()` 与 `onMount(state)` 自动绑定响应式代理）
+- **模式 B（无构建模板组件 + 标准 Web Components）**：
+  - `Qi.component('name', (props) => Qi.html\`...\`)`、`Qi.svg\`...\``、`Qi.each(list, keyFn, renderItem)`、`Qi.unsafeHtml(...)`、`Qi.render(view, el)`
+  - `Qi.define('my-tag', (props, { slots, emit, onCleanup }) => Qi.html\`...\`)`：注册 Light DOM 自定义元素（原生继承页面 Tailwind CSS 原子类，支持响应式 `:prop`、默认/具名 `<slot name="...">`、`@event` 与 `disconnectedCallback` 自动销毁）
+  - 内置基础组件：`<qi-card>`、`<qi-badge>`、`<qi-modal>`、`<qi-tabs>`、`<qi-theme-toggle>`、`<qi-agent-message>`（可折叠 AI 思考与工具调用过程 + 渐进 Markdown / GFM 表格正文）
+- **AI 代理结构化流协议（SSE + WebSocket）**：
+  - 服务端（`Web.代理流`）：`Web::代理SSE流(上下文值, 模型名, 生成器)`、`Web::代理WS路由(应用值, 路径, 处理函数)` 与带 HTTP 握手鉴权的 `Web::代理WS路由带上下文(应用值, 路径, 鉴权函数, 处理函数)`（底层基于 `WS路由带上下文`），统一封装 `meta` / `thought` / `tool_start` / `tool_end` / `delta` / `error` / `done` JSON 帧，可直接接 `Harness::流式运行转JSON帧`
+  - **一行托管单页前端 & JSON 快捷收发**：
+    - `应用.托管单页应用("./static", "/api,/metrics")`（或 `应用.托管前端目录("./static")`）：一行自动完成 `启用前端框架()` + `/static` 静态目录（相对路径自动转绝对路径 + 弱 ETag / 304）+ `/` 首页与 History 路由回退（`<目录>/index.html`，`Cache-Control: no-cache`），业务层不再手写 `处理器_首页`
+    - 请求读取：`上下文.JSON体()`、`上下文.JSON字符串("key")`、`上下文.JSON整数("key")`、`上下文.JSON浮点("key")`、`上下文.JSON布尔("key")`（单字段自动释放 JSON 句柄）；响应返回：`JSON对象响应(根句柄)` / `上下文.返回JSON对象(根句柄)` 自动序列化并释放句柄
+  - 前端：`Qi.ai.chatStream({ url, transport: 'auto'|'sse'|'eventsource'|'ws', method, body, toolLabels, onUpdate, onDone, onError })` 统一消费 POST SSE / GET EventSource / WebSocket，返回响应式 `steps` / `tools` / `answer` / `streaming` / `activeTool` / `send()` / `abort()`；搭配 `<qi-agent-message :steps="..." :answer="..." :streaming="..." :tool-labels="...">` 直接呈现可折叠工具药丸与 Markdown 表格正文
+- **默认 Light / Dark 双主题**：`qiui.css` 内置 `[data-theme="dark"]` 与系统偏好响应，`Qi.theme`（`mode` / `resolved` / `set('light'|'dark'|'system')` / `toggle()`）自动同步 `<html data-theme>`、`<html class="dark">`（兼容 Tailwind `dark:*`）与 `localStorage`
+- **开发期热重载（Live Reload）**：`应用.启用热重载("./static")` 启动纯奇语文件监听并暴露 `/_qi/live-reload`（同时禁用 `/static/*` 与 `/_qi/*` 浏览器旧缓存）；QiUI 前端本地自动接入——CSS 变动无刷新热替换，HTML/JS 变动或二进制重启自动刷新浏览器
+- **Tailwind CSS v4 集成**：`qiui.css` 已分层放入 `@layer base` / `@layer components`（任何 Tailwind utility 类可无冲突覆写）；使用 `Tailwind标签()`、`Tailwind主题标签(自定义主题)` 或 `前端应用页带Tailwind(标题, 主题扩展, 主体, 脚本)` 即可零 Node 启用 Tailwind v4 并自动把 `--qi-*` 令牌桥接到 `@theme`（`bg-accent`、`bg-surface`、`text-ink`、`rounded-qi` 等）
+- **协议原生层**：
+  - `Qi.api` / `Qi.createApi({ onUnauthorized, onError })`：自动带签名 Cookie、解析 `qi-graph` SHACL `400 constraint_violation`、提供响应式 `api.resource()` / `api.action()`
+  - `Qi.live('/ws/...')` / `Qi.liveSSE('/sse/...')`：将 `qi-web` 实时 JSON 轨（RFC 6902 JSON Patch）直接封装成响应式 Signal Store
+  - `Qi.ai.stream({ url, target })`（渐进 Markdown + Tool Call 进度）与 `Qi.ai.workflow({ runUrl, resumeUrl })`（`qi-harness` HITL 中断/审批恢复状态机）
+- **路由与 UI**：`Qi.createRouter({ mode, routes, beforeEach })`、`Qi.toast(msg, kind)`、`Qi.confirm(msg)`、`Qi.createModal()`
+
 ## 已知边界
 
 - handler 必须返回 `响应`，不能返回裸字符串
