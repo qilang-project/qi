@@ -199,7 +199,7 @@ wasm: build $(RUNTIME_LIB)
 	QI_RUNTIME_LIB=$(RUNTIME_LIB) QI_WASM_RUNTIME_LIB=$(WASM_RUNTIME_LIB) bash tests/wasm/http断言.sh $(QI)
 	QI_RUNTIME_LIB=$(RUNTIME_LIB) QI_WASM_RUNTIME_LIB=$(WASM_RUNTIME_LIB) bash tests/wasm/llm断言.sh $(QI)
 
-GRPC_DIR ?= $(CURDIR)/../qi-grpc
+GRPC_DIR ?= $(firstword $(wildcard $(CURDIR)/../qi-grpc $(CURDIR)/../../packages/qi-grpc) $(CURDIR)/../qi-grpc)
 grpc: build $(RUNTIME_LIB)
 	@if [ -x "$(GRPC_DIR)/跑验收.sh" ]; then \
 	  QI_BIN=$(QI) QI_RUNTIME_LIB=$(RUNTIME_LIB) bash "$(GRPC_DIR)/跑验收.sh"; \

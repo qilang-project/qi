@@ -195,16 +195,15 @@ impl QiCompiler {
                 return Ok(p);
             }
         }
-        // 开发布局：qilang/target/debug/qi → 上溯到 qilang
+        // 开发布局：qilang/target/debug/qi → 上溯到 qilang（兼容 toolchain/qi-runtime 与旧平铺布局）
         if let Some(ws) = workspace_root(&exe) {
-            for profile in ["debug", "release"] {
-                let p = ws
-                    .join("qi-runtime/target")
-                    .join(profile)
-                    .join(archive_name);
-                if p.exists() {
-                    Self::warn_stale_archive(&p);
-                    return Ok(p);
+            for rel in ["toolchain/qi-runtime/target", "qi-runtime/target"] {
+                for profile in ["debug", "release"] {
+                    let p = ws.join(rel).join(profile).join(archive_name);
+                    if p.exists() {
+                        Self::warn_stale_archive(&p);
+                        return Ok(p);
+                    }
                 }
             }
         }
@@ -232,10 +231,16 @@ impl QiCompiler {
             }
         }
         let ws = workspace_root(&exe)?;
-        let p = ws
-            .join("qi-runtime/target/gui/release")
-            .join(archive_name(false));
-        p.exists().then_some(p)
+        for rel in [
+            "toolchain/qi-runtime/target/gui/release",
+            "qi-runtime/target/gui/release",
+        ] {
+            let p = ws.join(rel).join(archive_name(false));
+            if p.exists() {
+                return Some(p);
+            }
+        }
+        None
     }
 }
 

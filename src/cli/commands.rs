@@ -2673,12 +2673,13 @@ fn find_wasm_runtime() -> Result<std::path::PathBuf, CliError> {
             roots.push(sib.to_path_buf());
         }
         for root in roots {
-            for profile in ["release", "debug"] {
-                candidates.push(
-                    root.join("qi-runtime/wasm/target/wasm32-wasip1")
-                        .join(profile)
-                        .join("libqi_runtime_wasm.a"),
-                );
+            for rel in [
+                "toolchain/qi-runtime/wasm/target/wasm32-wasip1",
+                "qi-runtime/wasm/target/wasm32-wasip1",
+            ] {
+                for profile in ["release", "debug"] {
+                    candidates.push(root.join(rel).join(profile).join("libqi_runtime_wasm.a"));
+                }
             }
         }
     }
