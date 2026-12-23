@@ -1,0 +1,64 @@
+{
+  "comments": {
+    "lineComment": "//",
+    "blockComment": ["/*", "*/"]
+  },
+  "brackets": [
+    ["{", "}"],
+    ["【", "】"],
+    ["｛", "｝"],
+    ["[", "]"],
+    ["［", "］"],
+    ["「", "」"],
+    ["(", ")"],
+    ["（", "）"],
+    ["《", "》"]
+  ],
+  "autoClosingPairs": [
+    { "open": "{", "close": "}" },
+    { "open": "【", "close": "】" },
+    { "open": "｛", "close": "｝" },
+    { "open": "[", "close": "]" },
+    { "open": "［", "close": "］" },
+    { "open": "「", "close": "」" },
+    { "open": "(", "close": ")" },
+    { "open": "（", "close": "）" },
+    { "open": "《", "close": "》", "notIn": ["string", "comment"] },
+    { "open": "\"", "close": "\"", "notIn": ["string"] },
+    { "open": "“", "close": "”", "notIn": ["string"] },
+    { "open": "`", "close": "`", "notIn": ["string", "comment"] },
+    { "open": "'", "close": "'", "notIn": ["string", "comment"] },
+    { "open": "‘", "close": "’", "notIn": ["string", "comment"] },
+    { "open": "/*", "close": "*/", "notIn": ["string"] }
+  ],
+  "surroundingPairs": [
+    ["{", "}"],
+    ["【", "】"],
+    ["｛", "｝"],
+    ["[", "]"],
+    ["［", "］"],
+    ["「", "」"],
+    ["(", ")"],
+    ["（", "）"],
+    ["《", "》"],
+    ["\"", "\""],
+    ["“", "”"],
+    ["`", "`"],
+    ["'", "'"],
+    ["‘", "’"],
+    ["/*", "*/"]
+  ],
+  "folding": {
+    "markers": {
+      "start": "^\\s*//\\s*#?region\\b",
+      "end": "^\\s*//\\s*#?endregion\\b"
+    }
+  },
+  "wordPattern": "([\\w\\u4e00-\\u9fff]+)",
+  "indentationRules": {
+    "increaseIndentPattern": "^\\s*((公开\\s+)?(异步\\s+)?(函数|如果|否则|当|对于|结构体|类型|枚举|特性|实现|外部|匹配|选择|尝试|捕获|最终).*|[\\{【｛\\(（\\[［「][^\\}】｝\\)）\\]］」]*)$",
+    "decreaseIndentPattern": "^\\s*([\\}】｝\\)）\\]］」]|(否则|捕获|最终))",
+    "indentNextLinePattern": "^\\s*(公开\\s+)?(异步\\s+)?(函数|如果|否则|当|对于|结构体|类型|枚举|特性|实现|外部|匹配|选择|尝试|捕获|最终).*\\s*[\\{【｛]?\\s*$",
+    "unIndentedLinePattern": "^\\s*[\\}】｝\\)）\\]］」]"
+  }
+}

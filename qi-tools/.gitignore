@@ -1,0 +1,48 @@
+# Rust build artifacts
+target/
+Cargo.lock
+
+# Test outputs
+test_output/
+test_results/
+*.qi.formatted
+
+# Backup files
+*.bak
+*~
+.DS_Store
+
+# IDE and editor files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Logs
+*.log
+logs/
+
+# Temporary files
+tmp/
+temp/
+*.tmp
+
+# macOS specific
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# Windows specific
+Thumbs.db
+Desktop.ini
+
+# Binary executables (qi-fmt/ 是 Qi 写的格式化器源码目录,只忽略编译产物)
+qi-fmt/qifmt
+qi-fmt/qifmt.exe
+qi-fmt/*.o
+
+# Documentation build
+docs/generated/
+qi-init/qi-init
+qi-init/*.o

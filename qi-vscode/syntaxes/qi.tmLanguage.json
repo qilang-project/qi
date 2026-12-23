@@ -1,0 +1,538 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Qi",
+  "scopeName": "source.qi",
+  "patterns": [
+    {
+      "include": "#comments"
+    },
+    {
+      "include": "#annotations"
+    },
+    {
+      "include": "#html-block"
+    },
+    {
+      "include": "#strings"
+    },
+    {
+      "include": "#keywords"
+    },
+    {
+      "include": "#types"
+    },
+    {
+      "include": "#functions"
+    },
+    {
+      "include": "#operators"
+    },
+    {
+      "include": "#numbers"
+    },
+    {
+      "include": "#punctuation"
+    },
+    {
+      "include": "#variables"
+    }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.line.double-slash.qi",
+          "begin": "//",
+          "end": "$",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.comment.qi"
+            }
+          }
+        },
+        {
+          "include": "#block-comment"
+        }
+      ]
+    },
+    "block-comment": {
+      "name": "comment.block.qi",
+      "begin": "/\\*",
+      "end": "\\*/",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.definition.comment.qi"
+        }
+      },
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.definition.comment.qi"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#block-comment"
+        }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.other.raw.qi",
+          "begin": "`",
+          "end": "`",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.begin.qi"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.qi"
+            }
+          }
+        },
+        {
+          "name": "string.interpolated.qi",
+          "begin": "(f|模板|模版)\"",
+          "end": "\"",
+          "beginCaptures": {
+            "1": {
+              "name": "storage.type.string.qi"
+            },
+            "0": {
+              "name": "punctuation.definition.string.begin.qi"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.qi"
+            }
+          },
+          "patterns": [
+            {
+              "name": "constant.character.escape.qi",
+              "match": "\\\\."
+            },
+            {
+              "name": "meta.embedded.expression.qi",
+              "begin": "[\\{｛]",
+              "end": "[\\}｝]",
+              "beginCaptures": {
+                "0": {
+                  "name": "punctuation.section.embedded.begin.qi"
+                }
+              },
+              "endCaptures": {
+                "0": {
+                  "name": "punctuation.section.embedded.end.qi"
+                }
+              },
+              "patterns": [
+                {
+                  "include": "$self"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "string.interpolated.chinese.qi",
+          "begin": "(f|模板|模版)“",
+          "end": "”",
+          "beginCaptures": {
+            "1": {
+              "name": "storage.type.string.qi"
+            },
+            "0": {
+              "name": "punctuation.definition.string.begin.qi"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.qi"
+            }
+          },
+          "patterns": [
+            {
+              "name": "constant.character.escape.qi",
+              "match": "\\\\."
+            },
+            {
+              "name": "meta.embedded.expression.qi",
+              "begin": "[\\{｛]",
+              "end": "[\\}｝]",
+              "beginCaptures": {
+                "0": {
+                  "name": "punctuation.section.embedded.begin.qi"
+                }
+              },
+              "endCaptures": {
+                "0": {
+                  "name": "punctuation.section.embedded.end.qi"
+                }
+              },
+              "patterns": [
+                {
+                  "include": "$self"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.double.chinese.qi",
+          "begin": "“",
+          "end": "”",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.begin.qi"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.qi"
+            }
+          },
+          "patterns": [
+            {
+              "name": "constant.character.escape.qi",
+              "match": "\\\\."
+            },
+            {
+              "name": "meta.embedded.expression.qi",
+              "begin": "\\$[\\{｛]",
+              "end": "[\\}｝]",
+              "beginCaptures": {
+                "0": {
+                  "name": "punctuation.section.embedded.begin.qi"
+                }
+              },
+              "endCaptures": {
+                "0": {
+                  "name": "punctuation.section.embedded.end.qi"
+                }
+              },
+              "patterns": [
+                {
+                  "include": "$self"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.double.qi",
+          "begin": "\"",
+          "end": "\"",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.begin.qi"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.qi"
+            }
+          },
+          "patterns": [
+            {
+              "name": "constant.character.escape.qi",
+              "match": "\\\\."
+            },
+            {
+              "name": "meta.embedded.expression.qi",
+              "begin": "\\$\\{",
+              "end": "\\}",
+              "beginCaptures": {
+                "0": {
+                  "name": "punctuation.section.embedded.begin.qi"
+                }
+              },
+              "endCaptures": {
+                "0": {
+                  "name": "punctuation.section.embedded.end.qi"
+                }
+              },
+              "patterns": [
+                {
+                  "include": "$self"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.single.qi",
+          "begin": "'",
+          "end": "'",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.begin.qi"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.qi"
+            }
+          },
+          "patterns": [
+            {
+              "name": "constant.character.escape.qi",
+              "match": "\\\\."
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.single.chinese.qi",
+          "begin": "‘",
+          "end": "’",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.begin.qi"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.qi"
+            }
+          },
+          "patterns": [
+            {
+              "name": "constant.character.escape.qi",
+              "match": "\\\\."
+            }
+          ]
+        }
+      ]
+    },
+    "annotations": {
+      "patterns": [
+        {
+          "name": "storage.type.annotation.qi",
+          "match": "[@＠][\\u4e00-\\u9fffA-Za-z_][\\u4e00-\\u9fff\\w]*"
+        }
+      ]
+    },
+    "html-block": {
+      "patterns": [
+        {
+          "name": "meta.embedded.block.html.qi",
+          "begin": "(?<![\\u4e00-\\u9fff\\w])(HTML)\\s*\\{",
+          "end": "\\}",
+          "beginCaptures": {
+            "1": { "name": "keyword.other.html.qi" }
+          },
+          "patterns": [
+            {
+              "name": "meta.embedded.expression.qi",
+              "begin": "\\{",
+              "end": "\\}",
+              "patterns": [{ "include": "$self" }]
+            },
+            {
+              "name": "entity.name.tag.html.qi",
+              "match": "</?[A-Za-z][A-Za-z0-9-]*"
+            },
+            {
+              "name": "entity.other.attribute-name.qi",
+              "match": "(?<![\\u4e00-\\u9fff\\w])(如果|对于|键|data-[a-z-]+|class|id|href|src|type|name|value|placeholder|disabled)(?==)"
+            },
+            {
+              "name": "string.quoted.double.html.qi",
+              "begin": "\"",
+              "end": "\""
+            }
+          ]
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.qi",
+          "match": "(?<![\\u4e00-\\u9fff\\w])(如果|否则如果|否则|当|对于|在|直到|到|跳出|继续|返回|匹配|尝试|捕获|抛出|最终|延迟|选择|情况|默认|等待)(?![\\u4e00-\\u9fff\\w])"
+        },
+        {
+          "name": "keyword.declaration.qi",
+          "match": "(?<![\\u4e00-\\u9fff\\w])(包|导入|导出|公开|作为|外部|为|实现|特性)(?![\\u4e00-\\u9fff\\w])"
+        },
+        {
+          "name": "keyword.concurrency.qi",
+          "match": "(?<![\\u4e00-\\u9fff\\w])(异步|启动|超时)(?![\\u4e00-\\u9fff\\w])"
+        },
+        {
+          "name": "storage.type.qi",
+          "match": "(?<![\\u4e00-\\u9fff\\w])(函数|变量|常量|结构体|类型|枚举|闭包|新建|弱)(?![\\u4e00-\\u9fff\\w])"
+        },
+        {
+          "name": "constant.language.boolean.qi",
+          "match": "(?<![\\u4e00-\\u9fff\\w])(真|假|无)(?![\\u4e00-\\u9fff\\w])"
+        },
+        {
+          "name": "support.function.builtin.qi",
+          "match": "(?<![\\u4e00-\\u9fff\\w])(打印行|打印|长度|整数转字符串|字符串转整数|浮点数转字符串|字符串转浮点数|整数转浮点数|浮点数转整数|JSON编码|JSON解码|解码为|询问|尝试询问|异步询问|流式|嵌入|相似度|有|成|败)(?![\\u4e00-\\u9fff\\w])"
+        }
+      ]
+    },
+    "types": {
+      "patterns": [
+        {
+          "name": "storage.type.primitive.qi",
+          "match": "(?<![\\u4e00-\\u9fff\\w])(整数|长整数|短整数|字节|浮点数|布尔|字符|字符串|空)(?![\\u4e00-\\u9fff\\w])"
+        },
+        {
+          "name": "storage.type.collection.qi",
+          "match": "(?<![\\u4e00-\\u9fff\\w])(数组|字典|列表|通道|指针|选项|结果|未来)(?![\\u4e00-\\u9fff\\w])"
+        }
+      ]
+    },
+    "functions": {
+      "patterns": [
+        {
+          "name": "meta.function.declaration.qi",
+          "match": "(?<![\\u4e00-\\u9fff\\w])函数\\s+([\\u4e00-\\u9fffA-Za-z_][\\u4e00-\\u9fff\\w]*)",
+          "captures": {
+            "1": {
+              "name": "entity.name.function.qi"
+            }
+          }
+        },
+        {
+          "name": "meta.function-call.qi",
+          "match": "([\\u4e00-\\u9fffA-Za-z_][\\u4e00-\\u9fff\\w]*)\\s*(?=[:：]{2}\\s*[<《]|[\\(（])",
+          "captures": {
+            "1": {
+              "name": "entity.name.function.qi"
+            }
+          }
+        }
+      ]
+    },
+    "operators": {
+      "patterns": [
+        {
+          "name": "keyword.operator.chinese.qi",
+          "match": "(?<![\\u4e00-\\u9fff\\w])(且|或|非)(?![\\u4e00-\\u9fff\\w])"
+        },
+        {
+          "name": "keyword.operator.logical.qi",
+          "match": "(&&|\\|\\||[!！])"
+        },
+        {
+          "name": "keyword.operator.comparison.qi",
+          "match": "(==|[!！]=|[<《]=|[>》]=)"
+        },
+        {
+          "name": "keyword.operator.pipeline.qi",
+          "match": "(\\|>|｜》|=>|=[>》]|\\?\\?|\\?)"
+        },
+        {
+          "name": "keyword.operator.assignment.qi",
+          "match": "([:：]=|\\+=|\\-=|\\*=|/=|%=|[<《]-|=)"
+        },
+        {
+          "name": "keyword.operator.range.qi",
+          "match": "(\\.\\.\\.|。。。|\\.\\.|。。)"
+        },
+        {
+          "name": "keyword.operator.bitwise.qi",
+          "match": "([<《]{2}|[>》]{2}|&|\\||\\^)"
+        },
+        {
+          "name": "keyword.operator.comparison.angle.qi",
+          "match": "([<《>》])"
+        },
+        {
+          "name": "keyword.operator.arithmetic.qi",
+          "match": "(\\+|\\-|\\*|/|%)"
+        },
+        {
+          "name": "keyword.operator.other.qi",
+          "match": "([:：]{2}|-[>》]|[\\.。])"
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.hex.qi",
+          "match": "\\b0[xX][0-9a-fA-F]+(_[0-9a-fA-F]+)*\\b"
+        },
+        {
+          "name": "constant.numeric.binary.qi",
+          "match": "\\b0[bB][01]+(_[01]+)*\\b"
+        },
+        {
+          "name": "constant.numeric.float.qi",
+          "match": "\\b[0-9]+(_[0-9]+)*(\\.[0-9]+(_[0-9]+)*)?[eE][+-]?[0-9]+(_[0-9]+)*\\b"
+        },
+        {
+          "name": "constant.numeric.float.qi",
+          "match": "\\b[0-9]+(_[0-9]+)*\\.[0-9]+(_[0-9]+)*\\b"
+        },
+        {
+          "name": "constant.numeric.integer.qi",
+          "match": "\\b[0-9]+(_[0-9]+)*\\b"
+        }
+      ]
+    },
+    "punctuation": {
+      "patterns": [
+        {
+          "name": "punctuation.separator.qi",
+          "match": "[,，:：]"
+        },
+        {
+          "name": "punctuation.terminator.chinese.qi",
+          "match": "；"
+        },
+        {
+          "name": "punctuation.terminator.english.qi",
+          "match": ";"
+        },
+        {
+          "name": "punctuation.bracket.curly.chinese.qi",
+          "match": "[【】｛｝]"
+        },
+        {
+          "name": "punctuation.bracket.curly.english.qi",
+          "match": "[{}]"
+        },
+        {
+          "name": "punctuation.bracket.square.chinese.qi",
+          "match": "[［］「」]"
+        },
+        {
+          "name": "punctuation.bracket.square.english.qi",
+          "match": "[\\[\\]]"
+        },
+        {
+          "name": "punctuation.bracket.round.chinese.qi",
+          "match": "[（）]"
+        },
+        {
+          "name": "punctuation.bracket.round.english.qi",
+          "match": "[()]"
+        }
+      ]
+    },
+    "variables": {
+      "patterns": [
+        {
+          "name": "variable.parameter.qi",
+          "match": "([\\u4e00-\\u9fffA-Za-z_][\\u4e00-\\u9fff\\w]*)\\s*(?=[:：])",
+          "captures": {
+            "1": {
+              "name": "variable.parameter.qi"
+            }
+          }
+        },
+        {
+          "name": "variable.other.qi",
+          "match": "([\\u4e00-\\u9fff][\\u4e00-\\u9fff\\w]*)"
+        }
+      ]
+    }
+  }
+}

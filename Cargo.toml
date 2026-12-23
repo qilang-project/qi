@@ -1,3 +1,26 @@
+[workspace]
+members = [
+    ".",
+    "qi-gui",
+    "qi-lsp",
+    "qi-tools",
+]
+exclude = [
+    "qi-runtime",
+    "qi-runtime/wasm",
+]
+resolver = "2"
+
+[profile.release]
+opt-level = 3
+lto = false
+codegen-units = 4
+panic = "abort"
+
+[profile.bench]
+opt-level = 3
+debug = true
+
 [package]
 name = "qi-compiler"
 version = "2026.12.22-2"

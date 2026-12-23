@@ -122,26 +122,9 @@ jobs:
           $bad = $deps | Where-Object { $_ -match '(?i)zstd|xml2|iconv|zlib|LLVM|clang|lzma' }
           if ($bad) { Write-Error "qi.exe 依赖了 conda 环境里的 DLL：$($bad -join ', ')"; exit 1 }
 
-      # 编译产物要链接的运行时归档(无 LLVM,独立仓)——没有它用户装了编译器也编不了程序
+      # 编译产物要链接的运行时归档（仓内 ./qi-runtime，与编译器同提交）
       - name: Build qi-runtime
-        run: |
-          # qi-runtime 的 gui feature 声明了 optional path 依赖 ../qi-gui——
-          # cargo 即使不启用 feature 也要读 manifest,故必须同级 clone qi-gui
-          git clone --depth 1 --branch 2026.12.21-1 https://github.com/qilang-project/qi-gui.git ../qi-gui
-          # ⚠ 这个 tag 决定发布包里 **两份** 归档：原生 libqi_runtime.a 和下一步的
-          # wasm libqi_runtime_wasm.a。改了 qi-runtime 就必须抬它，否则用户装上
-          # 新编译器、链的却是旧运行时 —— 症状是「符号不存在」这种看不懂的错。
-          # 2026.09.12-2 带 HTTP：钉 -1 的话 wasm 归档里一个 qi_http_* 都没有
-          # （实测 nm 数出来是 0），导入 标准库.HTTP 再 --target wasm 直接链不出来。
-          # 2026.09.12-3 修了 查找从位置/子串从位置 起点落在字符中间时的
-          # non-unwinding panic —— 钉旧 tag 的话用户程序是 abort（exit 134），不是报错。
-          # 2026.09.25-1 加了 qi_json_equal（JSON.相等）—— 编译器已注册这个函数，
-          # 钉旧 tag 的话用 qi-test 断言JSON相等 的程序直接链接失败（符号不存在）。
-          # 2026.09.26-1 加了 qi_string_format_parts —— 编译器把字符串插值降成它，
-          # 钉旧 tag 的话任何用了 ${} 的程序都链接失败。
-          git clone --depth 1 --branch 2026.12.22-1 https://github.com/qilang-project/qi-runtime.git ../qi-runtime
-          # 走 Makefile：归档路径只在 RUNTIME_DIR 一处定义，和本地/CI 一致
-          make runtime
+        run: make runtime
 
       # GUI 版运行时归档（--features gui，编在 ../qi-runtime/target/gui，不覆盖普通版）。
       # 发布包里叫 libqi_runtime_gui.a，编译器只在程序导入 标准库.图形化 时链它；
@@ -159,8 +142,8 @@ jobs:
         shell: bash
         run: |
           rustup target add wasm32-wasip1
-          (cd ../qi-runtime/wasm && cargo build --release --target wasm32-wasip1)
-          test -s ../qi-runtime/wasm/target/wasm32-wasip1/release/libqi_runtime_wasm.a
+          (cd qi-runtime/wasm && cargo build --release --target wasm32-wasip1)
+          test -s qi-runtime/wasm/target/wasm32-wasip1/release/libqi_runtime_wasm.a
 
       # qipkg —— 包管理客户端的 qi 实现（qi-pkg 仓）。**鸡生蛋**：新用户装完只有一个 qi
       # 二进制，要用 qi 写的包管理器就得先有那个包，而它自己是个包。所以随发布包一起带。
@@ -178,7 +161,7 @@ jobs:
           # 覆盖把 CLI 指到隔壁源码 —— 跟在自己机器上开发同一个机制。
           # 2.0 之前靠编译器的祖先目录扫描白捡，那套已经删了。
           printf '[覆盖]\nCLI = "./qi-cli"\n' > ../qi工作区.toml
-          QI_RUNTIME_LIB=$(pwd)/../qi-runtime/target/release/libqi_runtime.a \
+          QI_RUNTIME_LIB=$(pwd)/qi-runtime/target/release/libqi_runtime.a \
             ./target/${{ matrix.target }}/release/${{ matrix.artifact }} \
             compile ../qi-pkg/命令行/主程序.qi -o qipkg-build
           test -s qipkg-build
@@ -190,9 +173,9 @@ jobs:
         run: |
           mkdir -p pkg/bin pkg/lib/qi
           cp target/${{ matrix.target }}/release/${{ matrix.artifact }} pkg/bin/qi
-          cp ../qi-runtime/target/release/libqi_runtime.a pkg/lib/qi/
-          cp ../qi-runtime/target/gui/release/libqi_runtime.a pkg/lib/qi/libqi_runtime_gui.a
-          cp ../qi-runtime/wasm/target/wasm32-wasip1/release/libqi_runtime_wasm.a pkg/lib/qi/
+          cp qi-runtime/target/release/libqi_runtime.a pkg/lib/qi/
+          cp qi-runtime/target/gui/release/libqi_runtime.a pkg/lib/qi/libqi_runtime_gui.a
+          cp qi-runtime/wasm/target/wasm32-wasip1/release/libqi_runtime_wasm.a pkg/lib/qi/
           cp qipkg-build pkg/bin/qipkg
           chmod +x pkg/bin/qipkg
           if [ "$RUNNER_OS" = "macOS" ]; then
@@ -221,9 +204,9 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path pkg\bin, pkg\lib\qi | Out-Null
           Copy-Item target\${{ matrix.target }}\release\${{ matrix.artifact }} pkg\bin\qi.exe
-          Copy-Item ..\qi-runtime\target\release\qi_runtime.lib pkg\lib\qi\
-          Copy-Item ..\qi-runtime\target\gui\release\qi_runtime.lib pkg\lib\qi\qi_runtime_gui.lib
-          Copy-Item ..\qi-runtime\wasm\target\wasm32-wasip1\release\libqi_runtime_wasm.a pkg\lib\qi\
+          Copy-Item qi-runtime\target\release\qi_runtime.lib pkg\lib\qi\
+          Copy-Item qi-runtime\target\gui\release\qi_runtime.lib pkg\lib\qi\qi_runtime_gui.lib
+          Copy-Item qi-runtime\wasm\target\wasm32-wasip1\release\libqi_runtime_wasm.a pkg\lib\qi\
           Compress-Archive -Path pkg\bin, pkg\lib -DestinationPath ${{ matrix.archive }}
           Remove-Item -Recurse -Force pkg
 
@@ -276,17 +259,6 @@ jobs:
             - **清理无效语法**：移除无实际效果的 `导出 名字;` / `导出 模块::名字;`（保留 FFI `导出 ["c名"] 函数 ...`）以及未接入语义的竖线闭包 `|x| { ... }`
             - **放开幽灵保留字**：`自己` 不再误占全局保留字，非法赋值目标改为标准语法错误而非解析器 panic
           files: artifacts/*
-
-      - name: Trigger installer build
-        # 可选自动化:通知 qi-installer 仓重打安装包。RELEASE_TOKEN 未配置时
-        # 不应拖垮整个发布(产物在上一步已发出)。
-        continue-on-error: true
-        uses: peter-evans/repository-dispatch@v3
-        with:
-          token: ${{ secrets.RELEASE_TOKEN }}
-          repository: qilang-project/qi-installer
-          event-type: qi-released
-          client-payload: '{"version": "${{ github.ref_name }}"}'
 
   # 往 microsoft/winget-pkgs 提这一版的更新 PR。
   #

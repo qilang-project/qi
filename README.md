@@ -120,20 +120,38 @@ CPU 密集协程从 1 个工作线程的 104 ms 降到 8 个的 31 ms（3.4 倍�
 >
 > **怎么看这些数字**：这是微基准，不代表大型应用的表现。字符串与哈希表的差距部分来自库实现（C 用 `snprintf`，Rust 默认哈希抗碰撞攻击但较慢）；哈希表一项的测量波动约 20%；HTTP 压测工具 `hey` 与服务同机运行，会争抢 CPU，不是吞吐上限，P99 单次波动也大（同步模式 3.1–11.6 ms，Go 3.3–5.1 ms）。异步模式只适合不阻塞的处理函数。
 
+## 仓库结构（统一工具链）
+
+本仓库包含奇语的完整工具链，单仓同提交维护，无需跨仓对齐版本：
+
+| 目录 | 说明 |
+| --- | --- |
+| `src/` | 编译器核心（LLVM 23 后端、协程、自动引用计数、Wasm 目标、内置 `qi mcp`） |
+| `qi-runtime/` | 独立运行时归档与 39 个标准库模块（支持原生、GUI 与 `wasm32-wasip1`） |
+| `qi-gui/` | 跨平台桌面界面库（winit + softbuffer + egui，支持窗口、控件、2D 画布与音视频） |
+| `qi-lsp/` | 语言服务器（补全、定义跳转、诊断、重命名、格式化） |
+| `qi-tools/` | 开发工具集（`qifmt`、`qicheck`、`qidoc`、`qi-bindgen`、`qiprof`） |
+| `qi-vscode/` | VS Code 插件（语法高亮、代码片段、LSP 集成、LLDB 调试） |
+| `qi-installer/` | macOS / Linux / Windows 安装脚本与打包配置 |
+| `qi-tree-sitter/` | Tree-sitter 语法定义 |
+| `skills/` | AI 编程助手技能（`.claude-plugin` / `.codex-plugin`） |
+
 ## 生态项目
+
+以下上层框架与库全部用奇语编写，各自独立发布：
 
 | 项目 | 做什么 |
 | --- | --- |
-| [qi-runtime](https://github.com/qilang-project/qi-runtime) | 运行时与 39 个标准库模块的原生实现 |
-| [qi-web](https://github.com/qilang-project/qi-web) | Web 框架，支持路由、中间件与 LiveView 实时页面 |
-| [qi-gui](https://github.com/qilang-project/qi-gui) | 跨平台桌面界面库（窗口、控件、2D 画布、音视频） |
-| [qi-cli](https://github.com/qilang-project/qi-cli) | 命令行应用框架 |
-| [qi-harness](https://github.com/qilang-project/qi-harness) | LLM Agent 开发框架 |
-| [qi-lsp](https://github.com/qilang-project/qi-lsp) · [qi-vscode](https://github.com/qilang-project/qi-vscode) | 语言服务器与 VS Code 插件 |
-| [qi-tools](https://github.com/qilang-project/qi-tools) | 代码格式化（`qifmt`）等开发工具 |
-| [qi-lang](https://github.com/qilang-project/qi-lang) | 给 Claude Code / Codex 等 AI 助手用的奇语编程技能 |
+| [qi-web](https://github.com/qilang-project/qi-web) | Web 框架，支持路由、中间件、WebSocket 与 LiveView 实时页面 |
+| [qi-cli](https://github.com/qilang-project/qi-cli) | 命令行应用框架（命令树、持久参数、自动帮助） |
+| [qi-harness](https://github.com/qilang-project/qi-harness) | LLM Agent 开发框架（工具调用、图工作流、评估、MCP） |
+| [qi-grpc](https://github.com/qilang-project/qi-grpc) | gRPC 服务端与客户端（HTTP/2 + Protobuf） |
+| [qi-kv](https://github.com/qilang-project/qi-kv) | 单文件嵌入式键值存储引擎（Bitcask 模型） |
+| [qi-graph](https://github.com/qilang-project/qi-graph) | 嵌入式属性图、图查询与 RDFS 本体推理库 |
+| [qi-test](https://github.com/qilang-project/qi-test) | 单元测试框架与进程内 HTTP/LLM Mock 服务 |
+| [qi-pkg](https://github.com/qilang-project/qi-pkg) | 奇语包管理客户端（`qipkg`） |
 
-更多示例见 [示例/](示例/) 目录，更多子项目见 [qilang-project 主页](https://github.com/qilang-project)。
+更多示例见 [示例/](示例/) 目录，更多项目见 [qilang-project 主页](https://github.com/qilang-project)。
 
 ## 品牌与吉祥物
 
@@ -147,16 +165,26 @@ CPU 密集协程从 1 个工作线程的 104 ms 降到 8 个的 31 ms（3.4 倍�
 
 ## 从源码构建
 
-需要 **Rust 1.95+**、**LLVM 23** 和 **Clang**，以及同级目录的 `qi-runtime`：
+需要 **Rust 1.95+**、**LLVM 23** 和 **Clang**（运行时 `qi-runtime` 与 `qi-gui` 已内置在本仓库中）：
 
 ```bash
 git clone https://github.com/qilang-project/qi.git
-git clone https://github.com/qilang-project/qi-runtime.git
-
 cd qi
-make runtime     # 先编译运行时归档
+
+make runtime     # 编译运行时归档（qi-runtime/target/release/libqi_runtime.a）
 make build       # 编译编译器（产物在 target/release/qi）
 make test        # 运行单元测试
+```
+
+安装 AI 助手技能：
+
+```bash
+# Claude Code
+/plugin marketplace add qilang-project/qi
+/plugin install qilang@qilang
+
+# Codex 或其他本地工具
+./skills/install.sh
 ```
 
 - **macOS**：`brew install llvm@23`（`Makefile` 会自动定位本机 LLVM 23 目录）

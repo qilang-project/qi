@@ -1,0 +1,448 @@
+{
+  "Qi Package Declaration": {
+    "prefix": "包",
+    "body": [
+      "包 ${1:主程序}"
+    ],
+    "description": "包声明（可选分号）"
+  },
+  "Qi Package Declaration (Chinese Semicolon)": {
+    "prefix": "包中文",
+    "body": [
+      "包 ${1:主程序}；"
+    ],
+    "description": "包声明（中文分号）"
+  },
+  "Qi Function Declaration": {
+    "prefix": "函数",
+    "body": [
+      "函数 ${1:名称}(${2:参数}: ${3:整数})${4:: ${5:整数}} {",
+      "    ${6:返回 ${7:结果};}",
+      "}"
+    ],
+    "description": "函数声明"
+  },
+  "Qi Async Function Declaration": {
+    "prefix": ["异步函数", "异步"],
+    "body": [
+      "异步 函数 ${1:名称}(${2:参数}: ${3:整数})${4:: ${5:整数}} {",
+      "    ${6:// 异步函数体}",
+      "    ${7:返回 ${8:结果};}",
+      "}"
+    ],
+    "description": "异步函数声明（自动返回 未来<T>）"
+  },
+  "Qi Method Declaration": {
+    "prefix": "方法",
+    "body": [
+      "函数 (${1:自身} ${2:类型名}) ${3:名称}(${4:参数}: ${5:整数})${6:: ${7:整数}} {",
+      "    ${8:// 方法体}",
+      "}"
+    ],
+    "description": "方法声明（接收者语法）"
+  },
+  "Qi Impl Block": {
+    "prefix": ["为实现", "实现"],
+    "body": [
+      "为 ${1:类型名} 实现 ${2:特性名} {",
+      "    函数 ${3:方法名}(${4:参数}: ${5:整数}): ${6:字符串} => ${7:\"结果\"}",
+      "}"
+    ],
+    "description": "中文语序特性实现块（为 类型 实现 特性）"
+  },
+  "Qi Arrow Function": {
+    "prefix": ["箭头函数", "函数=>"],
+    "body": [
+      "函数 ${1:名称}(${2:参数}: ${3:整数}): ${4:整数} => ${5:${2:参数} * 2}"
+    ],
+    "description": "单表达式箭头函数"
+  },
+  "Qi Defer Cleanup": {
+    "prefix": "延迟",
+    "body": [
+      "延迟 ${1:关闭(资源)}"
+    ],
+    "description": "延迟清理语句（函数退出时逆序执行）"
+  },
+  "Qi Pipeline": {
+    "prefix": ["管道", "|>"],
+    "body": [
+      "变量 ${1:结果} = ${2:初值}",
+      "    |> ${3:步骤一}",
+      "    |> ${4:步骤二}(${5:参数})"
+    ],
+    "description": "管道运算符链式处理"
+  },
+  "Qi If Value Expression": {
+    "prefix": "如果值",
+    "body": [
+      "变量 ${1:结果} = 如果 ${2:条件} { ${3:\"真\"} } 否则 { ${4:\"假\"} }"
+    ],
+    "description": "如果 ... 否则 值表达式"
+  },
+  "Qi Trait Declaration": {
+    "prefix": "特性",
+    "body": [
+      "特性 ${1:特性名} {",
+      "    函数 ${2:方法名}(${3:参数}: ${4:整数}): ${5:整数};",
+      "}"
+    ],
+    "description": "特性声明"
+  },
+  "Qi Variable Declaration": {
+    "prefix": "变量",
+    "body": [
+      "变量 ${1:名称}: ${2:整数} = ${3:值};"
+    ],
+    "description": "变量声明"
+  },
+  "Qi Constant Declaration": {
+    "prefix": "常量",
+    "body": [
+      "常量 ${1:名称}: ${2:整数} = ${3:值};"
+    ],
+    "description": "常量声明"
+  },
+  "Qi If Statement": {
+    "prefix": "如果",
+    "body": [
+      "如果 ${1:条件} {",
+      "    ${2:// 条件为真时执行}",
+      "} 否则 {",
+      "    ${3:// 条件为假时执行}",
+      "}"
+    ],
+    "description": "如果/否则语句"
+  },
+  "Qi While Loop": {
+    "prefix": "当",
+    "body": [
+      "当 ${1:条件} {",
+      "    ${2:// 循环体}",
+      "}"
+    ],
+    "description": "当循环"
+  },
+  "Qi For Loop": {
+    "prefix": "对于",
+    "body": [
+      "对于 ${1:项} 在 ${2:0 直到 10} {",
+      "    ${3:// 循环体}",
+      "}"
+    ],
+    "description": "对于循环"
+  },
+  "Qi Return Statement": {
+    "prefix": "返回",
+    "body": [
+      "返回 ${1:值};"
+    ],
+    "description": "返回语句"
+  },
+  "Qi Struct Declaration": {
+    "prefix": ["结构体", "类型"],
+    "body": [
+      "结构体 ${1:名称} {",
+      "    ${2:字段}: ${3:整数},",
+      "}"
+    ],
+    "description": "结构体声明"
+  },
+  "Qi Enum Declaration": {
+    "prefix": "枚举",
+    "body": [
+      "枚举 ${1:名称} {",
+      "    ${2:变体1},",
+      "    ${3:变体2},",
+      "}"
+    ],
+    "description": "枚举声明"
+  },
+  "Qi Import Statement": {
+    "prefix": "导入",
+    "body": [
+      "导入 标准库.${1:模块名};"
+    ],
+    "description": "导入语句"
+  },
+  "Qi Import Specific Items": {
+    "prefix": "导入特定",
+    "body": [
+      "导入 ${1:模块}::{ ${2:项1}, ${3:项2} };"
+    ],
+    "description": "选择性导入"
+  },
+  "Qi Import with Alias": {
+    "prefix": "导入别名",
+    "body": [
+      "导入 ${1:模块} 作为 ${2:别名};"
+    ],
+    "description": "导入并起别名"
+  },
+  "Qi Print Line Statement": {
+    "prefix": "打印行",
+    "body": [
+      "打印行(\"${1:内容}\");"
+    ],
+    "description": "打印一行"
+  },
+  "Qi Print Statement": {
+    "prefix": "打印",
+    "body": [
+      "打印(\"${1:内容}\");"
+    ],
+    "description": "打印（不换行）"
+  },
+  "Qi Await Expression": {
+    "prefix": "等待",
+    "body": [
+      "等待 ${1:异步调用};"
+    ],
+    "description": "等待异步结果"
+  },
+  "Qi Break Statement": {
+    "prefix": "跳出",
+    "body": [
+      "跳出;"
+    ],
+    "description": "跳出循环"
+  },
+  "Qi Continue Statement": {
+    "prefix": "继续",
+    "body": [
+      "继续;"
+    ],
+    "description": "继续下一轮循环"
+  },
+  "Qi Match Expression": {
+    "prefix": ["匹配", "match"],
+    "body": [
+      "匹配 ${1:值} {",
+      "    ${2:模式} => ${3:结果},",
+      "    _ => ${4:默认},",
+      "}"
+    ],
+    "description": "匹配语句/表达式"
+  },
+  "Qi Select Statement": {
+    "prefix": ["选择", "select"],
+    "body": [
+      "选择 {",
+      "    情况 ${1:值} := <-${2:通道名}:",
+      "        ${3:// 处理接收}",
+      "    情况 超时(${4:1000}):",
+      "        ${5:// 超时处理}",
+      "}"
+    ],
+    "description": "通道多路选择"
+  },
+  "Qi Closure": {
+    "prefix": ["闭包", "closure"],
+    "body": [
+      "闭包(${1:参数}: ${2:整数}): ${3:整数} {",
+      "    ${4:返回 ${1:参数};}",
+      "}"
+    ],
+    "description": "闭包表达式"
+  },
+  "Qi New Struct Instance": {
+    "prefix": "新建",
+    "body": [
+      "新建 ${1:类型名} { ${2:字段}: ${3:值} }"
+    ],
+    "description": "新建结构体实例"
+  },
+  "Qi New Dict": {
+    "prefix": ["字典", "新建字典"],
+    "body": [
+      "变量 ${1:表}: 字典<${2:字符串}, ${3:整数}> = 新建 字典<${2:字符串}, ${3:整数}> {",
+      "    ${4:\"键\"} => ${5:1},",
+      "};"
+    ],
+    "description": "新建泛型字典"
+  },
+  "Qi New Array": {
+    "prefix": ["数组", "新建数组"],
+    "body": [
+      "变量 ${1:表}: 数组<${2:整数}> = 新建 数组<${2:整数}>(${3:});"
+    ],
+    "description": "新建泛型数组"
+  },
+  "Qi New Channel": {
+    "prefix": ["通道", "新建通道"],
+    "body": [
+      "变量 ${1:通}: 通道<${2:整数}> = 新建 通道<${2:整数}>(${3:16});"
+    ],
+    "description": "新建通道"
+  },
+  "Qi Spawn": {
+    "prefix": "启动",
+    "body": [
+      "启动 ${1:函数名}(${2:参数});"
+    ],
+    "description": "启动协程"
+  },
+  "Qi Extern Block": {
+    "prefix": "外部",
+    "body": [
+      "外部 \"${1:c}\" {",
+      "    函数 ${2:名称}(${3:参数}: ${4:整数}): ${5:整数};",
+      "}"
+    ],
+    "description": "外部 C FFI 函数声明块"
+  },
+  "Qi Try Catch": {
+    "prefix": ["尝试", "try"],
+    "body": [
+      "尝试 {",
+      "    ${1:}",
+      "} 捕获 ${2:错误} {",
+      "    ${3:}",
+      "} 最终 {",
+      "    ${4:}",
+      "}"
+    ],
+    "description": "尝试/捕获/最终 错误处理"
+  },
+  "Qi Throw": {
+    "prefix": ["抛出", "throw"],
+    "body": [
+      "抛出 ${1:\"错误信息\"};"
+    ],
+    "description": "抛出错误"
+  },
+  "Qi Hello World": {
+    "prefix": ["你好世界", "程序", "program"],
+    "body": [
+      "包 主程序;",
+      "",
+      "函数 入口() {",
+      "    打印行(\"${1:你好，世界！}\");",
+      "}"
+    ],
+    "description": "奇语入口程序模板"
+  },
+  "Qi Hello World (Chinese IME Braces)": {
+    "prefix": "你好世界中文",
+    "body": [
+      "包 主程序；",
+      "",
+      "函数 入口（）【",
+      "    打印行(\"${1:你好，世界！}\")；",
+      "】"
+    ],
+    "description": "奇语入口程序模板（中文输入法免切换键盘）"
+  },
+  "Qi Function (Chinese IME Braces)": {
+    "prefix": "函数中文",
+    "body": [
+      "函数 ${1:名称}（${2:参数}：${3:整数}）${4:：${5:整数}} 【",
+      "    ${6:返回 ${7:结果}；}",
+      "】"
+    ],
+    "description": "函数声明（中文输入法免切换键盘）"
+  },
+  "Qi If Statement (Chinese IME Braces)": {
+    "prefix": "如果中文",
+    "body": [
+      "如果 ${1:条件} 【",
+      "    ${2:// 条件为真时执行}",
+      "】 否则 【",
+      "    ${3:// 条件为假时执行}",
+      "】"
+    ],
+    "description": "如果语句（中文输入法免切换键盘）"
+  },
+  "Qi While Loop (Chinese IME Braces)": {
+    "prefix": "当中文",
+    "body": [
+      "当 ${1:条件} 【",
+      "    ${2:// 循环体}",
+      "】"
+    ],
+    "description": "当循环（中文输入法免切换键盘）"
+  },
+  "Qi Struct (Chinese IME Braces)": {
+    "prefix": "结构体中文",
+    "body": [
+      "结构体 ${1:名称} 【",
+      "    ${2:字段}：${3:整数}，",
+      "】"
+    ],
+    "description": "结构体声明（中文输入法免切换键盘）"
+  },
+  "Qi Pointer Example": {
+    "prefix": "指针示例",
+    "body": [
+      "变量 ${1:数值}: 整数 = ${2:42};",
+      "变量 ${3:指针变量} = &${1:数值};",
+      "变量 ${4:结果} = *${3:指针变量};"
+    ],
+    "description": "指针取地址与解引用示例"
+  },
+  "Qi Import HTTP": {
+    "prefix": "导入HTTP",
+    "body": ["导入 标准库.HTTP;"],
+    "description": "导入 HTTP 标准库"
+  },
+  "Qi Import JSON": {
+    "prefix": "导入JSON",
+    "body": ["导入 标准库.JSON;"],
+    "description": "导入 JSON 标准库"
+  },
+  "Qi Import Crypto": {
+    "prefix": "导入加密",
+    "body": ["导入 标准库.加密;"],
+    "description": "导入加密标准库"
+  },
+  "Qi Import DB": {
+    "prefix": "导入数据库",
+    "body": ["导入 标准库.数据库;"],
+    "description": "导入数据库标准库"
+  },
+  "Qi Import Regex": {
+    "prefix": "导入正则",
+    "body": ["导入 标准库.正则;"],
+    "description": "导入正则表达式标准库"
+  },
+  "Qi Import Random": {
+    "prefix": "导入随机",
+    "body": ["导入 标准库.随机;"],
+    "description": "导入随机数标准库"
+  },
+  "Qi Import CLI": {
+    "prefix": "导入命令行",
+    "body": ["导入 标准库.命令行;"],
+    "description": "导入命令行标准库"
+  },
+  "Qi Import LLM": {
+    "prefix": "导入大模型",
+    "body": ["导入 标准库.大模型;"],
+    "description": "导入大模型标准库"
+  },
+  "Qi Import OS": {
+    "prefix": "导入操作系统",
+    "body": ["导入 标准库.操作系统;"],
+    "description": "导入操作系统标准库"
+  },
+  "Qi Import Compress": {
+    "prefix": "导入压缩",
+    "body": ["导入 标准库.压缩;"],
+    "description": "导入压缩标准库"
+  },
+  "Qi Import Config": {
+    "prefix": "导入配置",
+    "body": ["导入 标准库.配置;"],
+    "description": "导入配置标准库"
+  },
+  "Qi Import GUI": {
+    "prefix": "导入图形化",
+    "body": ["导入 标准库.图形化;"],
+    "description": "导入图形界面标准库"
+  },
+  "Qi Import MCP": {
+    "prefix": "导入MCP",
+    "body": ["导入 标准库.MCP服务器;"],
+    "description": "导入 MCP 服务器标准库"
+  }
+}

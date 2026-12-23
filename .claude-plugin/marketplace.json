@@ -1,0 +1,20 @@
+{
+  "name": "qilang",
+  "owner": {
+    "name": "qilang-project",
+    "url": "https://github.com/qilang-project"
+  },
+  "metadata": {
+    "description": "Skills for Qi (奇语) — the 100% Chinese-keyword compiled language, qi mcp, and web / CLI / LLM-agent / KV frameworks",
+    "version": "2.3.0"
+  },
+  "plugins": [
+    {
+      "name": "qilang",
+      "source": "./",
+      "description": "Write, understand and debug Qi (奇语) code: language core (LLVM 23 native + WASM, LLM primitives, JSON sugar, tool annotations, cancel tokens, built-in qi mcp), plus qi-web, qi-cli, qi-harness v0.6, and qi-kv.",
+      "category": "languages",
+      "tags": ["qi", "qilang", "奇语", "chinese", "llvm", "wasm", "mcp", "web", "cli", "llm", "agent", "kv"]
+    }
+  ]
+}

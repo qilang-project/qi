@@ -100,3 +100,11 @@ wasm演示/*.o
 # 验收脚本的现场工作目录（造静态库/编产物，跑完即删；异常退出会留下）
 tests/ffi链接/临时/
 tests/绑定生成/构建/
+
+# 合并后的子工具链构建产物
+/qi-runtime/target/
+/qi-runtime/wasm/target/
+/qi-vscode/node_modules/
+/qi-vscode/out/
+/qi-vscode/*.vsix
+/qi-tree-sitter/node_modules/

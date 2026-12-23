@@ -63,10 +63,9 @@ jobs:
       # **runtime 用 main 不钉 tag**：这是 CI 不是发布，要的就是「最新的
       # 编译器配最新的运行时」能不能一起跑。钉 tag 的话，运行时刚加的符号
       # 在 CI 里根本测不到 —— 发布那条路才需要可复现（见 release.yml）。
-      - name: Clone 被测依赖
+      # qi-runtime 与 qi-gui 已在仓内，仅克隆独立的 qi-grpc 生态仓供 gRPC 互通验收。
+      - name: Clone qi-grpc
         run: |
-          git clone --depth 1 https://github.com/qilang-project/qi-gui.git ../qi-gui
-          git clone --depth 1 https://github.com/qilang-project/qi-runtime.git ../qi-runtime
           git clone --depth 1 https://github.com/qilang-project/qi-grpc.git ../qi-grpc
 
       # gRPC 互通验收要 Go（对照客户端/服务端走 protoc 生成的静态桩，
@@ -85,7 +84,7 @@ jobs:
           rustup target add wasm32-wasip1
           curl -sSf https://wasmtime.dev/install.sh | bash
           echo "$HOME/.wasmtime/bin" >> "$GITHUB_PATH"
-          (cd ../qi-runtime/wasm && cargo build --release --target wasm32-wasip1)
+          (cd qi-runtime/wasm && cargo build --release --target wasm32-wasip1)
 
       # 构建 + 单测 + codegen 回归 + 示例冒烟，全部走 Makefile ——
       # 和本地 make ci 是同一条路径，避免两边各写一份逐渐漂移
@@ -170,16 +169,13 @@ jobs:
       # 「最新编译器 + 最新运行时」，钉 tag 是发布那条路的事）。
       # qi-gui 必须同级 clone：runtime 的 gui feature 声明了 optional path 依赖，
       # cargo 即使不启用该 feature 也要读它的 manifest。
-      - name: Clone + build qi-runtime
+      - name: Build qi-runtime
         shell: bash
         run: |
-          # qi-gui 跟 main：下面要把它真编进 GUI 版运行时
-          git clone --depth 1 https://github.com/qilang-project/qi-gui.git ../qi-gui
-          git clone --depth 1 https://github.com/qilang-project/qi-runtime.git ../qi-runtime
-          cargo build --release --manifest-path ../qi-runtime/Cargo.toml
+          cargo build --release --manifest-path qi-runtime/Cargo.toml
           # 归档路径要给 qi.exe（原生程序）读，必须是 Windows 形式的路径：
           # MSYS 只转换命令行参数，**不转环境变量**，传 /d/a/... 过去它认不出。
-          echo "QI_RUNTIME_LIB=$(cygpath -w "$PWD/../qi-runtime/target/release/qi_runtime.lib")" >> "$GITHUB_ENV"
+          echo "QI_RUNTIME_LIB=$(cygpath -w "$PWD/qi-runtime/target/release/qi_runtime.lib")" >> "$GITHUB_ENV"
 
       # 侦察：工具链有什么、qi 在 Windows 上到底产出什么。**永不失败**，
       # 它的产物是给人读的日志，不是断言。
@@ -214,8 +210,8 @@ jobs:
       - name: GUI 冒烟
         shell: bash
         run: |
-          cargo build --release --features gui --manifest-path ../qi-runtime/Cargo.toml --target-dir ../qi-runtime/target/gui
-          export QI_RUNTIME_GUI_LIB="$(cygpath -w "$PWD/../qi-runtime/target/gui/release/qi_runtime.lib")"
+          cargo build --release --features gui --manifest-path qi-runtime/Cargo.toml --target-dir qi-runtime/target/gui
+          export QI_RUNTIME_GUI_LIB="$(cygpath -w "$PWD/qi-runtime/target/gui/release/qi_runtime.lib")"
           QI_GUI_REQUIRE=1 QI_GUI_SHOT_DIR="$PWD/gui-shots" bash tests/gui自动化/断言.sh target/release/qi.exe
 
       - name: 上传截图
@@ -282,13 +278,6 @@ jobs:
         run: |
           brew install llvm@23
           echo "LLVM_SYS_231_PREFIX=$(brew --prefix llvm@23)" >> $GITHUB_ENV
-
-      # GUI 版运行时要 qi-gui 的源码真编进去，所以 qi-gui 也跟 main（跟 runtime 一样：
-      # CI 要的是最新对最新）。上面 Build + Test 钉的老 tag 只够 cargo 读 manifest。
-      - name: Clone 被测依赖
-        run: |
-          git clone --depth 1 https://github.com/qilang-project/qi-gui.git ../qi-gui
-          git clone --depth 1 https://github.com/qilang-project/qi-runtime.git ../qi-runtime
 
       - name: 构建编译器 + 两份运行时归档
         run: make build runtime runtime-gui

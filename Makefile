@@ -28,10 +28,8 @@
 SHELL := /bin/bash
 .DEFAULT_GOAL := help
 
-# qi-runtime 是**独立 cargo 项目**（有自己的 target/），仓库根的 cargo build
-# 编不到它。本地它是 qilang/qi-runtime，CI 里克隆到 checkout 的兄弟目录 ——
-# 相对 qi/ 都是 ../qi-runtime，所以一个变量两边通用。
-RUNTIME_DIR ?= ../qi-runtime
+# qi-runtime 现已合入本仓 ./qi-runtime（排除出根 Cargo workspace，保留独立 target/ 避免拖入 LLVM）。
+RUNTIME_DIR ?= ./qi-runtime
 RUNTIME_LIB := $(abspath $(RUNTIME_DIR)/target/release/libqi_runtime.a)
 # wasm 版归档也跟着 RUNTIME_DIR 走：CI 里 qi-runtime 克隆在 qi 检出目录**旁边**，
 # 编译器按自己所在仓库根去猜是猜不到的，必须像 QI_RUNTIME_LIB 一样显式传
@@ -199,7 +197,7 @@ wasm: build $(RUNTIME_LIB)
 	QI_RUNTIME_LIB=$(RUNTIME_LIB) QI_WASM_RUNTIME_LIB=$(WASM_RUNTIME_LIB) bash tests/wasm/http断言.sh $(QI)
 	QI_RUNTIME_LIB=$(RUNTIME_LIB) QI_WASM_RUNTIME_LIB=$(WASM_RUNTIME_LIB) bash tests/wasm/llm断言.sh $(QI)
 
-GRPC_DIR ?= $(firstword $(wildcard $(CURDIR)/../qi-grpc $(CURDIR)/../../packages/qi-grpc) $(CURDIR)/../qi-grpc)
+GRPC_DIR ?= $(firstword $(wildcard $(CURDIR)/../packages/qi-grpc $(CURDIR)/../qi-grpc) $(CURDIR)/../qi-grpc)
 grpc: build $(RUNTIME_LIB)
 	@if [ -x "$(GRPC_DIR)/跑验收.sh" ]; then \
 	  QI_BIN=$(QI) QI_RUNTIME_LIB=$(RUNTIME_LIB) bash "$(GRPC_DIR)/跑验收.sh"; \
@@ -289,28 +287,10 @@ version:
 # 一编译就是 `undefined reference to qi_xxx` —— 2026.08.11-1 就是这么出的，
 # 运行时还停在 07-29，后来加的 WebSocket/mailbox/JSON 那批符号一个都不在。
 # 所以发布前对一次：钉的 tag 必须是 qi-runtime 的最新 tag。
+# qi-runtime 与 qi-gui 已合并进本仓同一提交，不再存在跨仓 tag 漂移。
 check-runtime-pin:
-	@pinned=$$(sed -n 's#.*--branch \([0-9.-]*\) https://github.com/qilang-project/qi-runtime.*#\1#p' \
-	    .github/workflows/release.yml); \
-	  latest=$$(git ls-remote --tags --refs https://github.com/qilang-project/qi-runtime.git \
-	    | awk -F/ '{print $$NF}' | sort -V | tail -1); \
-	  if [ "$$pinned" != "$$latest" ]; then \
-	    echo "运行时 tag 落后：release.yml 钉的是 $${pinned}，qi-runtime 最新是 $${latest}"; \
-	    echo "  要么给 qi-runtime 的新提交打 tag，要么把 release.yml 里的 --branch 改成 $${latest}"; \
-	    exit 1; \
-	  fi; \
-	  echo "运行时 tag 对得上：$$pinned"
-	@# qi-gui 也钉了 tag：GUI 版运行时把它真编进去，runtime 转发的 qi_gui_*_impl
-	@# 符号它得都有。runtime 打了新 tag 而 qi-gui 没跟上，release 的 GUI 那步直接编不过。
-	@pinned=$$(sed -n 's#.*--branch \([0-9.-]*\) https://github.com/qilang-project/qi-gui.*#\1#p' \
-	    .github/workflows/release.yml); \
-	  latest=$$(git ls-remote --tags --refs https://github.com/qilang-project/qi-gui.git \
-	    | awk -F/ '{print $$NF}' | sort -V | tail -1); \
-	  if [ "$$pinned" != "$$latest" ]; then \
-	    echo "qi-gui tag 落后：release.yml 钉的是 $${pinned}，qi-gui 最新是 $${latest}"; \
-	    exit 1; \
-	  fi; \
-	  echo "qi-gui tag 对得上：$$pinned"
+	@test -f "$(RUNTIME_DIR)/Cargo.toml" && test -f "qi-gui/Cargo.toml"
+	@echo "仓内 qi-runtime 与 qi-gui 就绪（同仓同提交，无需跨仓钉 tag）"
 
 release:
 ifndef V
