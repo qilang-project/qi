@@ -440,13 +440,28 @@ fn print_text_report(
                 "  {:<22} {:>10} {:>11} {:>11} {:>8}",
                 "函数", "调用次数", "总耗时(ms)", "自身(ms)", "占比%"
             );
-            for h in hotspots.iter().take(8) {
+            // 优先按自身耗时（self_ms）降序展示真实热点叶子函数，避免整张表被顶层包装帧霸占
+            let mut by_self: Vec<&HotspotRow> = hotspots.iter().collect();
+            let has_self_signal = by_self.iter().any(|h| h.self_ms > 0.0);
+            if has_self_signal {
+                by_self.sort_by(|a, b| {
+                    b.self_ms
+                        .partial_cmp(&a.self_ms)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                        .then_with(|| {
+                            b.total_ms
+                                .partial_cmp(&a.total_ms)
+                                .unwrap_or(std::cmp::Ordering::Equal)
+                        })
+                });
+            }
+            for h in by_self.iter().take(10) {
                 println!(
                     "  {:<22} {:>10} {:>11.3} {:>11.3} {:>7.1}%",
                     h.nm, h.call_count, h.total_ms, h.self_ms, h.ratio
                 );
             }
-            println!("  (总耗时含子调用；自身耗时已扣除子调用)");
+            println!("  (按自身耗时降序；总耗时含子调用，自身耗时已扣除子调用)");
         }
         if let Some(p) = flamegraph {
             println!("  🔥 火焰图 SVG: {}", p.display());
@@ -505,13 +520,25 @@ fn print_text_report(
     println!("{}", SEPARATOR);
 }
 
-/// 结论用的「顶级热点」：跳过 入口/main（wall-inclusive 恒 100% 的包装帧），
-/// 取占比最高的真实用户函数；若只有入口帧则退回它本身。
+/// 结论用的「顶级热点」：跳过 入口/main/测试框架包装帧，
+/// 优先按自身耗时（self_ms）选出真正消耗 CPU 的叶子热点函数；
+/// 若未采集到 self_ms（兼容旧格式），退回按总耗时选第一名。
 fn top_hotspot(hotspots: &[HotspotRow]) -> Option<&HotspotRow> {
-    hotspots
-        .iter()
-        .find(|h| h.nm != "入口" && h.nm != "main")
-        .or_else(|| hotspots.first())
+    let is_wrapper =
+        |nm: &str| nm == "入口" || nm == "main" || nm == "运行用例" || nm.starts_with("__closure_");
+    let candidates: Vec<&HotspotRow> = hotspots.iter().filter(|h| !is_wrapper(&h.nm)).collect();
+    if candidates.is_empty() {
+        return hotspots.first();
+    }
+    if candidates.iter().any(|h| h.self_ms > 0.0) {
+        candidates.into_iter().max_by(|a, b| {
+            a.self_ms
+                .partial_cmp(&b.self_ms)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
+    } else {
+        candidates.into_iter().next()
+    }
 }
 
 /// 一句话总评。

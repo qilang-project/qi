@@ -872,6 +872,11 @@ impl Cli {
             // Move or rename output file if custom output is specified
             if let Some(output_path) = &output {
                 if files.len() == 1 {
+                    if let Some(parent) = output_path.parent() {
+                        if !parent.as_os_str().is_empty() {
+                            let _ = std::fs::create_dir_all(parent);
+                        }
+                    }
                     // Single file: rename the output
                     move_artifact(&final_executable, output_path)?;
                     if config.verbose {
@@ -886,6 +891,13 @@ impl Cli {
             } else {
                 if config.verbose {
                     println!("  生成可执行文件: {:?}", final_executable);
+                }
+            }
+
+            // Clean up intermediate .o files unless explicitly requested via QI_KEEP_OBJ=1
+            if std::env::var("QI_KEEP_OBJ").ok().as_deref() != Some("1") {
+                for obj in &result.object_paths {
+                    let _ = std::fs::remove_file(obj);
                 }
             }
         }

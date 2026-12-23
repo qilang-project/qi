@@ -32,7 +32,10 @@
   "icon": "extension/icon.png",
   "activationEvents": [
     "onLanguage:qi",
+    "onLanguage:html",
+    "onLanguage:javascript",
     "workspaceContains:**/*.qi",
+    "workspaceContains:**/qi.toml",
     "onCommand:qi.restartLanguageServer",
     "onCommand:qi.showLanguageServerOutput",
     "onCommand:qi.renameSymbol",
@@ -41,11 +44,17 @@
     "onCommand:qi.showWorkspaceSymbols",
     "onCommand:qi.build",
     "onCommand:qi.debugCurrentFile",
+    "onCommand:qi.setupQiuiTypes",
     "onDebugResolve:qi",
     "onDebugInitialConfigurations"
   ],
   "main": "./out/extension.js",
   "contributes": {
+    "html": {
+      "customData": [
+        "./data/qiui.html-data.json"
+      ]
+    },
     "languages": [
       {
         "id": "qi",
@@ -228,6 +237,11 @@
       {
         "command": "qi.debugCurrentFile",
         "title": "调试当前 Qi 文件 (F5 / LLDB)",
+        "category": "Qi"
+      },
+      {
+        "command": "qi.setupQiuiTypes",
+        "title": "初始化 QiUI 编辑器类型支持 (jsconfig.json)",
         "category": "Qi"
       }
     ],

@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
 import { LanguageClient, LanguageClientOptions, ServerOptions } from 'vscode-languageclient/node';
+import { registerQiuiProviders } from './qiuiProvider';
 
 let client: LanguageClient;
 let outputChannel: vscode.OutputChannel;
@@ -11,6 +12,10 @@ export function activate(context: vscode.ExtensionContext) {
     // 注册语言服务器客户端
     const languageServerDisposable = registerLanguageServer(context);
     context.subscriptions.push(languageServerDisposable);
+
+    // 注册 QiUI 前端 HTML ↔ JS 跳转、Hover 与补全提供器
+    const qiuiDisposable = registerQiuiProviders(context);
+    context.subscriptions.push(qiuiDisposable);
 
     // 注册命令
     const restartCommand = vscode.commands.registerCommand('qi.restartLanguageServer', () => {

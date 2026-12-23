@@ -1,0 +1,303 @@
+{
+  "version": 1.1,
+  "tags": [
+    {
+      "name": "qi-card",
+      "description": {
+        "kind": "markdown",
+        "value": "**QiUI 内置卡片组件**（Light DOM Web Component）\n\n支持 `header`、默认、`footer` 具名插槽，完整继承页面 CSS 与 Tailwind 工具类。"
+      },
+      "attributes": [
+        { "name": "title", "description": "卡片主标题" },
+        { "name": "subtitle", "description": "卡片副标题" },
+        { "name": ":title", "description": "响应式卡片主标题表达式" },
+        { "name": ":subtitle", "description": "响应式卡片副标题表达式" }
+      ]
+    },
+    {
+      "name": "qi-badge",
+      "description": {
+        "kind": "markdown",
+        "value": "**QiUI 语义状态徽章组件**\n\n通过 `variant` 切换语义色系。"
+      },
+      "attributes": [
+        {
+          "name": "variant",
+          "description": "语义配色变体",
+          "values": [
+            { "name": "accent", "description": "主题强调色" },
+            { "name": "ok", "description": "成功 / 正常状态" },
+            { "name": "warn", "description": "警告状态" },
+            { "name": "danger", "description": "危险 / 错误状态" },
+            { "name": "plain", "description": "中性线框样式" },
+            { "name": "solid", "description": "实心强调样式" }
+          ]
+        },
+        { "name": ":variant", "description": "响应式变体表达式" }
+      ]
+    },
+    {
+      "name": "qi-modal",
+      "description": {
+        "kind": "markdown",
+        "value": "**QiUI 模态弹窗组件**\n\n内置遮罩点击与 `Esc` 键关闭，通过 `@close` 事件通知父作用域。"
+      },
+      "attributes": [
+        { "name": ":open", "description": "控制弹窗开关的布尔响应式表达式" },
+        { "name": "open", "description": "静态开启状态" },
+        { "name": "title", "description": "弹窗标题" },
+        { "name": ":title", "description": "响应式弹窗标题表达式" },
+        { "name": "@close", "description": "用户点击关闭按钮、遮罩或按 Esc 时触发" }
+      ]
+    },
+    {
+      "name": "qi-tabs",
+      "description": {
+        "kind": "markdown",
+        "value": "**QiUI 标签页切换栏组件**\n\n传入 `:items=\"[{ id, label }]\"` 与 `:value`，切换时触发 `@change`（`$event.detail` 为选中 `id`）。"
+      },
+      "attributes": [
+        { "name": ":value", "description": "当前激活标签的 id" },
+        { "name": ":items", "description": "标签数组：`Array<{ id: string, label: string }>`" },
+        { "name": "@change", "description": "切换标签时触发，`$event.detail` 为目标 id" }
+      ]
+    },
+    {
+      "name": "qi-theme-toggle",
+      "description": {
+        "kind": "markdown",
+        "value": "**QiUI 亮/暗色主题切换按钮**\n\n自动联动 `Qi.theme`、`<html data-theme>`、Tailwind `dark` 类与 `localStorage('qi-theme')`。"
+      },
+      "attributes": [
+        { "name": "compact", "description": "仅显示图标，隐藏「深色 / 浅色」文字标签", "valueSet": "v" },
+        { "name": ":compact", "description": "响应式紧凑模式布尔表达式" }
+      ]
+    },
+    {
+      "name": "qi-agent-message",
+      "description": {
+        "kind": "markdown",
+        "value": "**QiUI 结构化 AI 代理回复组件**\n\n自动渲染可折叠的思考与工具调用过程（含工具入参检查面板）+ 渐进式 Markdown 富文本正文。"
+      },
+      "attributes": [
+        { "name": ":steps", "description": "结构化执行步骤数组 `AgentStep[]`（推荐搭配 `Qi.ai.createChatSession`）" },
+        { "name": ":answer", "description": "Markdown 正文字符串" },
+        { "name": ":text", "description": "原始混合流文本（未传入 `:steps` 时自动解析 `<think>` 与 `[TOOL ...]`）" },
+        { "name": ":model", "description": "回复顶部展示的模型名称标签" },
+        { "name": ":streaming", "description": "是否正在流式输出（控制旋转加载态与自动展开）" },
+        { "name": ":tool-labels", "description": "工具名到中文标签的映射对象 `ToolLabelMap`" },
+        { "name": "action-url", "description": "卡片按钮动作回传的后端 POST 端点" },
+        { "name": "default-open", "description": "默认展开思考与工具过程折叠栏", "valueSet": "v" },
+        { "name": ":default-open", "description": "响应式默认展开布尔表达式" }
+      ]
+    }
+  ],
+  "globalAttributes": [
+    {
+      "name": "q-scope",
+      "description": {
+        "kind": "markdown",
+        "value": "**QiUI 作用域绑定**\n\n填写通过 `Qi.scope('name', factory)` 注册的名称，或内联对象表达式 `{ count: 0 }`。"
+      }
+    },
+    {
+      "name": "q-text",
+      "description": {
+        "kind": "markdown",
+        "value": "**QiUI 响应式文本绑定**\n\n将表达式求值结果写入元素 `textContent`（自动 HTML 转义）。"
+      }
+    },
+    {
+      "name": "q-html",
+      "description": {
+        "kind": "markdown",
+        "value": "**QiUI 响应式原始 HTML 绑定**\n\n将表达式结果写入元素 `innerHTML`（仅用于受信任内容）。"
+      }
+    },
+    {
+      "name": "q-show",
+      "description": {
+        "kind": "markdown",
+        "value": "**QiUI 响应式显隐控制**\n\n通过切换 `display: none` 控制可见性，保留元素 DOM 状态。"
+      }
+    },
+    {
+      "name": "q-if",
+      "description": {
+        "kind": "markdown",
+        "value": "**QiUI 条件挂载/卸载**\n\n表达式为真时挂载并激活子树指令，为假时销毁并自动清理副作用。推荐配合 `<template q-if=\"...\">` 使用。"
+      }
+    },
+    {
+      "name": "q-for",
+      "description": {
+        "kind": "markdown",
+        "value": "**QiUI Keyed 响应式列表**\n\n语法：`item in list` 或 `(item, index) in list`。推荐写在 `<template q-for=\"...\" q-key=\"item.id\">` 上。"
+      }
+    },
+    {
+      "name": "q-key",
+      "description": {
+        "kind": "markdown",
+        "value": "**QiUI 列表项唯一键**\n\n与 `q-for` 搭配，用于原地复用 DOM 节点与保持输入框焦点。"
+      }
+    },
+    {
+      "name": "q-model",
+      "description": {
+        "kind": "markdown",
+        "value": "**QiUI 表单双向绑定**\n\n支持 `input`（text/number/checkbox/radio）、`textarea` 与 `select`，自动同步作用域属性路径（如 `addForm.code`）。"
+      }
+    },
+    {
+      "name": "q-ref",
+      "description": {
+        "kind": "markdown",
+        "value": "**QiUI DOM 引用注册**\n\n将当前元素注册到作用域 `$refs.<name>` 中。"
+      }
+    },
+    {
+      "name": "q-link",
+      "description": {
+        "kind": "markdown",
+        "value": "**QiUI 声明式路由链接**\n\n点击时自动调用当前 `Qi.createRouter()` 实例的 `router.push(...)` 进行无刷新导航。"
+      }
+    },
+    {
+      "name": "q-component",
+      "description": {
+        "kind": "markdown",
+        "value": "**QiUI 函数组件挂载点**\n\n挂载通过 `Qi.component('name', setup)` 注册的组件，并将同元素上的 `:prop` 作为响应式 props 传入。"
+      }
+    },
+    {
+      "name": "q-cloak",
+      "description": {
+        "kind": "markdown",
+        "value": "**QiUI 防闪屏标记**\n\n挂载完成前隐藏元素，QiUI 挂载完成后自动移除该属性。"
+      },
+      "valueSet": "v"
+    },
+    {
+      "name": ":class",
+      "description": {
+        "kind": "markdown",
+        "value": "**QiUI 响应式类名绑定**（`q-bind:class` 简写）\n\n支持字符串或对象语法，如 `:class=\"{ active: tab === 'overview' }\"`。"
+      }
+    },
+    {
+      "name": ":style",
+      "description": {
+        "kind": "markdown",
+        "value": "**QiUI 响应式样式绑定**（`q-bind:style` 简写）\n\n支持样式对象，如 `:style=\"{ width: pct + '%' }\"`。"
+      }
+    },
+    {
+      "name": ":disabled",
+      "description": "**QiUI 响应式禁用状态绑定**"
+    },
+    {
+      "name": ":value",
+      "description": "**QiUI 响应式值绑定**"
+    },
+    {
+      "name": ":title",
+      "description": "**QiUI 响应式提示文本绑定**"
+    },
+    {
+      "name": "@click",
+      "description": {
+        "kind": "markdown",
+        "value": "**QiUI 点击事件绑定**（`q-on:click` 简写）\n\n支持修饰符：`.prevent` `.stop` `.self` `.once` `.debounce.N`；上下文内置 `$event`、`$el`、`$refs`、`$api`、`$toast`、`$router`。"
+      }
+    },
+    {
+      "name": "@click.prevent",
+      "description": "**QiUI 点击事件绑定**（自动调用 `event.preventDefault()`）"
+    },
+    {
+      "name": "@click.stop",
+      "description": "**QiUI 点击事件绑定**（自动调用 `event.stopPropagation()`）"
+    },
+    {
+      "name": "@click.self",
+      "description": "**QiUI 点击事件绑定**（仅在点击元素自身而非子元素时触发，常用于弹窗遮罩）"
+    },
+    {
+      "name": "@submit.prevent",
+      "description": "**QiUI 表单提交事件绑定**（自动阻止浏览器默认整页提交）"
+    },
+    {
+      "name": "@input",
+      "description": "**QiUI 输入事件绑定**"
+    },
+    {
+      "name": "@change",
+      "description": "**QiUI 值变更事件绑定**"
+    },
+    {
+      "name": "@keydown.enter",
+      "description": "**QiUI 回车按键事件绑定**"
+    },
+    {
+      "name": "@keydown.esc",
+      "description": "**QiUI Esc 按键事件绑定**"
+    },
+    {
+      "name": "data-qi-manual",
+      "description": {
+        "kind": "markdown",
+        "value": "**QiUI 手动挂载开关**（写在 `<html>` 上）\n\n禁用 `DOMContentLoaded` 自动挂载，供 `<script type=\"module\">` 注册完 `Qi.scope(...)` 后显式调用 `Qi.mount(document.body)`。"
+      },
+      "valueSet": "v"
+    },
+    {
+      "name": "data-qi-reload",
+      "description": "**QiUI 显式开启热重载轮询**（写在 `<html>` 上，用于非 localhost 域名）",
+      "valueSet": "v"
+    },
+    {
+      "name": "data-qi-no-reload",
+      "description": "**QiUI 禁用开发期热重载轮询**（写在 `<html>` 上）",
+      "valueSet": "v"
+    },
+    {
+      "name": "data-theme",
+      "description": "**QiUI 主题状态属性**",
+      "values": [
+        { "name": "light", "description": "浅色主题" },
+        { "name": "dark", "description": "深色主题" },
+        { "name": "system", "description": "跟随系统外观" }
+      ]
+    },
+    {
+      "name": "data-click",
+      "description": "**qi-web LiveView 服务端点击事件名**"
+    },
+    {
+      "name": "data-submit",
+      "description": "**qi-web LiveView 服务端表单提交事件名**"
+    },
+    {
+      "name": "data-change",
+      "description": "**qi-web LiveView 服务端值变更事件名**"
+    },
+    {
+      "name": "data-patch",
+      "description": "**qi-web LiveView 无刷新局部路径导航**"
+    },
+    {
+      "name": "data-hook",
+      "description": "**qi-web LiveView 第三方 JS 生命周期钩子名**"
+    },
+    {
+      "name": "data-ignore",
+      "description": "**qi-web LiveView 跳过 DOM morph 补丁的子树标记**",
+      "valueSet": "v"
+    },
+    {
+      "name": "data-confirm",
+      "description": "**qi-web LiveView 触发事件前的确认弹窗文案**"
+    }
+  ]
+}
