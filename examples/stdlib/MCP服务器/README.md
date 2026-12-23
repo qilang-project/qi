@@ -254,4 +254,4 @@ MCP服务器.设置资源JSON内容(
 
 ## 许可证
 
-MIT License
+[MITNC-1.0 (MIT + NO CLAUDE License)](../../../LICENSE)
