@@ -22,12 +22,13 @@
   ],
   "repository": {
     "type": "git",
-    "url": "https://github.com/qi-lang/qi-vscode"
+    "url": "https://github.com/qilang-project/qi",
+    "directory": "qi-vscode"
   },
   "bugs": {
-    "url": "https://github.com/qi-lang/qi-vscode/issues"
+    "url": "https://github.com/qilang-project/qi/issues"
   },
-  "homepage": "https://qi-lang.org",
+  "homepage": "https://qilang.org",
   "icon": "extension/icon.png",
   "activationEvents": [
     "onLanguage:qi",
@@ -55,6 +56,10 @@
         "extensions": [
           ".qi"
         ],
+        "icon": {
+          "light": "./extension/qi-file-light.svg",
+          "dark": "./extension/qi-file-dark.svg"
+        },
         "configuration": "./language-configuration.json"
       }
     ],

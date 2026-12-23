@@ -5,8 +5,8 @@ edition = "2021"
 authors = ["Qi Language Team <team@qi-lang.org>"]
 description = "Language Server Protocol implementation for Qi programming language"
 license-file = "LICENSE"
-repository = "https://github.com/qi-lang/qi-compiler"
-homepage = "https://qi-lang.org"
+repository = "https://github.com/qilang-project/qi"
+homepage = "https://qilang.org"
 rust-version = "1.95"
 
 [[bin]]

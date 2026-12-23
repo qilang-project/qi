@@ -28,8 +28,8 @@ edition = "2021"
 authors = ["Qi Language Team <team@qi-lang.org>"]
 description = "A compiler for the Qi programming language with 100% Chinese keywords"
 license-file = "LICENSE"
-repository = "https://github.com/qi-lang/qi-compiler"
-homepage = "https://qi-lang.org"
+repository = "https://github.com/qilang-project/qi"
+homepage = "https://qilang.org"
 rust-version = "1.95"
 
 [[bin]]
