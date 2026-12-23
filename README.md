@@ -151,7 +151,7 @@ CPU 密集协程从 1 个工作线程的 104 ms 降到 8 个的 31 ms（3.4 倍�
 | [qi-test](https://github.com/qilang-project/qi-test) | 单元测试框架与进程内 HTTP/LLM Mock 服务 |
 | [qi-pkg](https://github.com/qilang-project/qi-pkg) | 奇语包管理客户端（`qipkg`） |
 
-更多示例见 [示例/](示例/) 目录，更多项目见 [qilang-project 主页](https://github.com/qilang-project)。
+更多示例见 [examples/](examples/) 目录，基准测试见 [benchmarks/](benchmarks/)，更多项目见 [qilang-project 主页](https://github.com/qilang-project)。
 
 ## 品牌与吉祥物
 

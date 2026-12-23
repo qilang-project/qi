@@ -31,7 +31,7 @@ fn main() {
     }
 }
 
-/// 把 `标准库/*.qi` 嵌进二进制。
+/// 把 `stdlib/*.qi` 嵌进二进制。
 ///
 /// 生成一张 `&[(模块名, 源码)]` 表，用 include_str! 引源文件 —— 这样每个 .qi
 /// 都进 rerun-if-changed，改了就重编，不会拿着上一次的源码继续跑。
@@ -40,7 +40,7 @@ fn main() {
 fn emit_qi_stdlib_table() {
     use std::fmt::Write as _;
 
-    let root = std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("标准库");
+    let root = std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("stdlib");
     println!("cargo:rerun-if-changed={}", root.display());
     // 覆盖目录只在运行时读，但它一变就该重跑（否则 unset 之后还用着旧的内置表）
     println!("cargo:rerun-if-env-changed=QI_STDLIB_QI");
@@ -64,7 +64,7 @@ fn emit_qi_stdlib_table() {
     }
 
     let mut code = String::from(
-        "// 由 build.rs 生成，勿手改。源在 qi/标准库/*.qi。\npub static BUILTIN_SOURCES: &[(&str, &str)] = &[\n",
+        "// 由 build.rs 生成，勿手改。源在 qi/stdlib/*.qi。\npub static BUILTIN_SOURCES: &[(&str, &str)] = &[\n",
     );
     for (name, p) in &entries {
         writeln!(

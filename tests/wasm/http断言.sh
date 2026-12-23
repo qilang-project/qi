@@ -9,12 +9,12 @@
 set -uo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
-ROOT="$(cd "$HERE/../../.." && pwd)"
-QI="${1:-$ROOT/target/release/qi}"
-export QI_RUNTIME_LIB="${QI_RUNTIME_LIB:-$ROOT/qi-runtime/target/release/libqi_runtime.a}"
-RT="${QI_WASM_RUNTIME_LIB:-$ROOT/qi-runtime/wasm/target/wasm32-wasip1/release/libqi_runtime_wasm.a}"
+QI_DIR="$(cd "$HERE/../.." && pwd)"
+QI="${1:-$QI_DIR/target/release/qi}"
+export QI_RUNTIME_LIB="${QI_RUNTIME_LIB:-$QI_DIR/qi-runtime/target/release/libqi_runtime.a}"
+RT="${QI_WASM_RUNTIME_LIB:-$QI_DIR/qi-runtime/wasm/target/wasm32-wasip1/release/libqi_runtime_wasm.a}"
 export QI_WASM_RUNTIME_LIB="$RT"
-HOST="$ROOT/qi/wasm演示/试_http.mjs"
+HOST="$QI_DIR/examples/wasm/试_http.mjs"
 
 if ! command -v node >/dev/null 2>&1; then echo "wasm HTTP: 跳过（没有 node）"; exit 0; fi
 if ! command -v curl >/dev/null 2>&1; then echo "wasm HTTP: 跳过（没有 curl）"; exit 0; fi

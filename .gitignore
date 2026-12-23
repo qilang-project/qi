@@ -87,15 +87,18 @@ rustfmt.toml
 .playwright-mcp/
 
 # 编译产物：MCP 服务器示例的可执行文件（无后缀）
-示例/标准库/MCP服务器/http服务
-示例/标准库/MCP服务器/stdio服务
-示例/标准库/MCP服务器/通知服务
-示例/标准库/MCP服务器/通知服务HTTP
+examples/标准库/MCP服务器/http服务
+examples/标准库/MCP服务器/stdio服务
+examples/标准库/MCP服务器/通知服务
+examples/标准库/MCP服务器/通知服务HTTP
 
 # wasm spike：worktree 里的独立构建目录 + wasm 演示产物
 target-wt/
-wasm演示/*.wasm
-wasm演示/*.o
+examples/wasm/*.wasm
+examples/wasm/*.o
+
+# 基准测试编译产物
+/benchmarks/产物/
 
 # 验收脚本的现场工作目录（造静态库/编产物，跑完即删；异常退出会留下）
 tests/ffi链接/临时/
