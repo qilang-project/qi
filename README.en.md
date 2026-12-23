@@ -209,12 +209,11 @@ cargo build --workspace --release
 ## Documentation
 
 - [Documentation Index](docs/README.md)
-- [Tour of Qi (12-Lesson Guide)](docs/奇语之旅.md)
-- [Complete Language Guide](docs/Qi语言完整指南.md)
-- [Syntax Specification](docs/基础语法规范.md)
-- [Package Management Guide](docs/包管理指南.md)
-- [Debugging & Performance Profiling Guide](docs/调试与性能诊断指南.md)
-- [CI/CD & Container Deployment](docs/CICD与容器部署指南.md)
+- [Tour of Qi (12 Lessons)](docs/奇语之旅.md)
+- [Language Reference](docs/语法参考.md)
+- [Package Management](docs/包管理指南.md)
+- [Debugging & Profiling](docs/调试与性能诊断.md)
+- [Deployment & CI/CD](docs/部署与CICD.md)
 
 ## Brand Assets
 

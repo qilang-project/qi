@@ -1,18 +1,16 @@
-# 奇语（Qi）用户文档
+# 奇语（Qi）文档
 
-面向使用奇语开发应用的简明文档索引。
+| 分类 | 文档 | 说明 |
+| --- | --- | --- |
+| **快速上手** | [奇语之旅（12 课）](奇语之旅.md) | 12 个可直接运行的渐进式教程，涵盖核心语法、并发、JSON 与性能剖析 |
+| **语言参考** | [语法参考](语法参考.md) | 类型、控制流、函数与闭包、结构体、特性、泛型、错误处理与并发异步 |
+| **标准库** | [标准库总览](../stdlib/README.md) | 54 个内置模块完整导航（纯奇语自举层 + 原生运行时层） |
+| **工程与包** | [包管理指南](包管理指南.md) | `qi 包` / `奇 包`、`qi.toml`、`qi.lock` 与本地多仓 `qi工作区.toml` |
+| **调试诊断** | [调试与性能诊断](调试与性能诊断.md) | `qi doctor`、火焰图、按类型堆剖析、`/debug/qi`、`qi top` 与 LLDB |
+| **构建部署** | [部署与 CI/CD](部署与CICD.md) | GitHub Actions（`setup-qi`）、极简 Docker 镜像与零 Docker 交叉编译 |
 
-| 文档 | 内容 |
-| --- | --- |
-| [奇语之旅（12 课入门）](奇语之旅.md) | 12 个可直接运行的渐进式教程（对标 *A Tour of Go*） |
-| [基础语法规范](基础语法规范.md) | 推荐写法、命名风格、标点与核心语法约定 |
-| [Qi 语言完整指南](Qi语言完整指南.md) | 类型系统、并发协程、错误处理、泛型与语言完整参考 |
-| [包管理指南](包管理指南.md) | `qi.toml`、依赖安装与锁定（`qi.lock`）、本地工作区与发包 |
-| [调试与性能诊断指南](调试与性能诊断指南.md) | `qi doctor`、火焰图、内存泄漏剖析与实时监控 |
-| [CI/CD 与容器部署指南](CICD与容器部署指南.md) | GitHub Actions（`setup-qi`）、Docker 多阶段镜像与交叉编译 |
+## 常用入口
 
-## 相关入口
-
-- **标准库总览（54 个内置模块）**：[`stdlib/README.md`](../stdlib/README.md)
-- **示例代码目录**：[`examples/README.md`](../examples/README.md)
-- **在线文档与演练场**：[qilang.org/docs](https://qilang.org/docs/) · [play.qilang.org](https://play.qilang.org/)
+- **命令行（中英等价）**：`qi run 程序.qi` / `奇 运行 程序.qi` · `qi compile` / `奇 编译` · `qi test` / `奇 测试`
+- **示例代码**：[`examples/README.md`](../examples/README.md)
+- **在线体验**：[qilang.org/docs](https://qilang.org/docs/) · [play.qilang.org](https://play.qilang.org/)
