@@ -1120,6 +1120,9 @@ impl Cli {
             println!();
         }
 
+        // Look for the runner first: no point compiling what cannot be run.
+        let wasm_runner = find_wasm_runner(&config)?;
+
         // Step 1: Compile the file
         let compiler = crate::QiCompiler::with_config(config.clone());
 
@@ -1170,10 +1173,13 @@ impl Cli {
                     .await
             }
             crate::config::CompilationTarget::Wasm => {
-                // For WebAssembly, we need a different approach
-                return Err(CliError::Compilation(crate::CompilerError::Codegen(
-                    "WebAssembly 运行暂未实现".to_string(),
-                )));
+                // Links to a temporary module; the object file is removed there.
+                return match &wasm_runner {
+                    Some(runner) => {
+                        runner.link_and_run(&compile_result.executable_path, &args, verbose_after)
+                    }
+                    None => unreachable!("wasm runner is resolved before compiling"),
+                };
             }
         };
 
@@ -2182,6 +2188,7 @@ impl Cli {
             println!("🛠️  正在编译...");
         }
 
+        let wasm_runner = find_wasm_runner(&config)?;
         let compiler = crate::QiCompiler::with_config(config.clone());
         let compile_result = compiler.compile(file.clone())?;
 
@@ -2213,11 +2220,12 @@ impl Cli {
                 self.run_executable(&compile_result.executable_path, &args, config)
                     .await?;
             }
-            crate::config::CompilationTarget::Wasm => {
-                return Err(CliError::Compilation(crate::CompilerError::Codegen(
-                    "WebAssembly 运行暂未实现".to_string(),
-                )));
-            }
+            crate::config::CompilationTarget::Wasm => match &wasm_runner {
+                Some(runner) => {
+                    runner.link_and_run(&compile_result.executable_path, &args, config.verbose)?
+                }
+                None => unreachable!("wasm runner is resolved before compiling"),
+            },
         }
 
         println!("{}", "─".repeat(40));
@@ -2575,7 +2583,7 @@ impl CliError {
 }
 
 /// 程序退出状态 → 人话。信号按名字和中文解释说出来。
-fn program_failure(status: std::process::ExitStatus) -> CliError {
+pub(super) fn program_failure(status: std::process::ExitStatus) -> CliError {
     if let Some(code) = status.code() {
         return CliError::ProgramExit {
             message: format!("程序退出码 {}", code),
@@ -2620,6 +2628,16 @@ fn program_failure(status: std::process::ExitStatus) -> CliError {
 // 前两样 rustup 的 wasm32-wasip1 目标自带（不需要 wasi-sdk、不需要 brew 装 lld），
 // 第三样在 qi-runtime/wasm 里 `cargo build --release --target wasm32-wasip1` 出来。
 // 每一样都能用环境变量指定：QI_WASM_LD / QI_WASM_SYSROOT / QI_WASM_RUNTIME_LIB。
+
+/// The program that will run the module, or `None` for native targets.
+fn find_wasm_runner(
+    config: &crate::config::CompilerConfig,
+) -> Result<Option<super::wasm_run::WasmRunner>, CliError> {
+    match config.target_platform {
+        crate::config::CompilationTarget::Wasm => super::wasm_run::WasmRunner::find().map(Some),
+        _ => Ok(None),
+    }
+}
 
 fn run_capture_output(cmd: &str, args: &[&str]) -> Option<String> {
     let out = std::process::Command::new(cmd).args(args).output().ok()?;
@@ -2766,7 +2784,11 @@ fn find_wasm_runtime() -> Result<std::path::PathBuf, CliError> {
     )))
 }
 
-fn link_wasm(obj: &std::path::Path, out: &std::path::Path, verbose: bool) -> Result<(), CliError> {
+pub(super) fn link_wasm(
+    obj: &std::path::Path,
+    out: &std::path::Path,
+    verbose: bool,
+) -> Result<(), CliError> {
     let sysroot = find_wasm_sysroot()?;
     let ld = find_wasm_ld()?;
     let rt = find_wasm_runtime()?;

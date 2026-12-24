@@ -47,6 +47,7 @@ pub mod multipart_ffi;
 pub mod os_ffi;
 pub mod path_ffi;
 pub mod plugin_ffi;
+pub mod process_args_ffi;
 pub mod process_ffi;
 pub mod process_stats_ffi;
 pub mod profiler;

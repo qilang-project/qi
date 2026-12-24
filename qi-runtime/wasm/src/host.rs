@@ -363,23 +363,26 @@ pub unsafe extern "C" fn qi_io_read_file(path: *const c_char) -> *mut c_char {
     }
 }
 
+// File operations return 1 on success and 0 on failure, exactly like the native `io_ffi.rs`:
+// 标准库.文件 compares against 1.
+
 #[no_mangle]
 pub unsafe extern "C" fn qi_io_write_file(path: *const c_char, content: *const c_char) -> i64 {
     let (Some(p), false) = (path_of(path), content.is_null()) else {
-        return -1;
+        return 0;
     };
     let data = CStr::from_ptr(content).to_bytes();
     if std::fs::write(&p, data).is_ok() {
-        0
+        1
     } else {
-        -1
+        0
     }
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn qi_io_append_file(path: *const c_char, content: *const c_char) -> i64 {
     let (Some(p), false) = (path_of(path), content.is_null()) else {
-        return -1;
+        return 0;
     };
     let data = CStr::from_ptr(content).to_bytes();
     let f = std::fs::OpenOptions::new()
@@ -389,22 +392,22 @@ pub unsafe extern "C" fn qi_io_append_file(path: *const c_char, content: *const 
     match f {
         Ok(mut f) => {
             if f.write_all(data).is_ok() {
-                0
+                1
             } else {
-                -1
+                0
             }
         }
-        Err(_) => -1,
+        Err(_) => 0,
     }
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn qi_io_delete_file(path: *const c_char) -> i64 {
-    let Some(p) = path_of(path) else { return -1 };
+    let Some(p) = path_of(path) else { return 0 };
     if std::fs::remove_file(&p).is_ok() {
-        0
+        1
     } else {
-        -1
+        0
     }
 }
 
@@ -423,41 +426,41 @@ pub unsafe extern "C" fn qi_io_file_size(path: *const c_char) -> i64 {
 #[no_mangle]
 pub unsafe extern "C" fn qi_io_rename(from: *const c_char, to: *const c_char) -> i64 {
     let (Some(a), Some(b)) = (path_of(from), path_of(to)) else {
-        return -1;
+        return 0;
     };
     if std::fs::rename(&a, &b).is_ok() {
-        0
+        1
     } else {
-        -1
+        0
     }
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn qi_io_create_file(path: *const c_char) -> i64 {
-    let Some(p) = path_of(path) else { return -1 };
+    let Some(p) = path_of(path) else { return 0 };
     if std::fs::File::create(&p).is_ok() {
-        0
+        1
     } else {
-        -1
+        0
     }
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn qi_io_create_dir(path: *const c_char) -> i64 {
-    let Some(p) = path_of(path) else { return -1 };
+    let Some(p) = path_of(path) else { return 0 };
     if std::fs::create_dir_all(&p).is_ok() {
-        0
+        1
     } else {
-        -1
+        0
     }
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn qi_io_delete_dir(path: *const c_char) -> i64 {
-    let Some(p) = path_of(path) else { return -1 };
+    let Some(p) = path_of(path) else { return 0 };
     if std::fs::remove_dir_all(&p).is_ok() {
-        0
+        1
     } else {
-        -1
+        0
     }
 }

@@ -1168,8 +1168,8 @@ fn tool_examples(args: &Value) -> Result<Value, String> {
         (
             "wasm",
             "Compile any pure Qi program to standalone WebAssembly (wasm32-wasip1)",
-            r#"// Compile with: qi --target wasm compile hello.qi -o hello.wasm
-// Run with:     wasmtime hello.wasm
+            r#"// Compile and run: qi --target wasm run hello.qi   (needs wasmtime or Node 18+)
+// Compile only:    qi --target wasm compile hello.qi -o hello.wasm
 包 主程序
 
 函数 入口() {

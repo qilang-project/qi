@@ -6,6 +6,7 @@ pub mod doctor;
 pub mod get;
 pub mod pkg;
 pub mod top;
+mod wasm_run;
 
 // rustc 不接受非 ASCII 模块名自动映射文件名（E0754），要显式 #[path]。
 pub mod bindgen;

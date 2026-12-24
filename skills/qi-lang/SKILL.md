@@ -244,6 +244,7 @@ qi build                           # 项目目录零参编译到 target/<包名>
 qi check                           # 项目目录零参语法 + 类型检查（等价 奇 检查）
 qi compile 程序.qi -o 出           # 原生编译指定文件；-O maximum 最高优化
 qi --target wasm compile x.qi -o x.wasm  # 编译为独立 WebAssembly（wasm32-wasip1）
+qi --target wasm run x.qi                 # 编译并用 wasmtime / Node 运行
 qi format -i 程序.qi               # 格式化代码（等价 奇 格式化）
 qi test .                         # 发现并运行 *_测试.qi（等价 奇 测试，兼容 *_测.qi / *_test.qi）
 qi 包 安装 / 添加 / 搜索 / 发布     # 包管理器（等价 奇 包 / qi pkg）

@@ -109,7 +109,7 @@ macOS（arm64）、Linux（x64 / arm64）与 Windows（x64）预编译归档均�
 
 | 命令 | 中文别名 | 用途 |
 | --- | --- | --- |
-| `qi run <文件>` | `qi 运行` | 编译并直接运行奇语程序 |
+| `qi run <文件>` | `qi 运行` | 编译并直接运行奇语程序（支持 `--target wasm`，需 wasmtime 或 Node 18+） |
 | `qi compile <文件> -o <产物>` | `qi 编译` | 编译本地可执行文件（支持 `--target wasm`） |
 | `qi check <文件>` | `qi 检查` | 词法、语法与静态类型检查 |
 | `qi test [路径]` | `qi 测试` | 运行 `*_测试.qi` / `*_测.qi` / `*_集成测.qi` 测试套件 |
