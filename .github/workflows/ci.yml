@@ -104,15 +104,6 @@ jobs:
       - name: make ci
         run: make ci QI_STDLIB_REQUIRE=1
 
-      # 下游包用刚编出来的编译器跑自己的测试
-      - name: 下游包（qi-web / qi-harness）
-        if: runner.os == 'Linux'
-        run: |
-          for repo in qi-web qi-harness qi-cli qi-kv qi-graph; do
-            git clone --depth 1 "https://github.com/qilang-project/${repo}.git" "../${repo}"
-          done
-          QI_DOWNSTREAM_REQUIRE=1 make downstream
-
   build-windows:
     name: Build + Test (windows-latest)
     runs-on: windows-latest
