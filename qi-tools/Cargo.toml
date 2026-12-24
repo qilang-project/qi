@@ -1,6 +1,6 @@
 [package]
 name = "qi-tools"
-version = "2026.12.24-2"
+version = "2026.12.24-3"
 edition = "2021"
 license-file = "LICENSE"
 
