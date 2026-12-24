@@ -11,6 +11,7 @@
 pub mod build_cache;
 pub mod cli;
 pub mod codegen;
+pub mod cross_target;
 pub mod error;
 pub mod formatter;
 pub mod lexer;
@@ -137,6 +138,12 @@ impl QiCompiler {
     pub fn compile(&self, source_file: PathBuf) -> Result<CompilationResult, CompilerError> {
         let start_time = std::time::Instant::now();
         let warnings: Vec<String> = Vec::new();
+
+        // Say what cannot work before spending time on compiling.
+        cross_target::ensure_buildable(&self.config).map_err(CompilerError::Diagnosed)?;
+        if self.is_cross_linux() {
+            self.linux_cross_runtime()?;
+        }
 
         // Resolve relative path to absolute path
         let source_file = if source_file.is_relative() {
@@ -814,7 +821,7 @@ impl QiCompiler {
         // 交叉到 Linux：用 zig cc -target 链接，归档用交叉构建的 libqi_runtime.a。
         // rustls + bundled sqlite 已在归档里，无需 -lssl/-lcrypto/-lsqlite3；zig 自带 libc/pthread/m/dl。
         if self.is_cross_linux() {
-            let lib_path = self.find_linux_runtime_library()?;
+            let lib_path = self.linux_cross_runtime()?;
             let mut command = std::process::Command::new("zig");
             command
                 .arg("cc")
@@ -977,45 +984,66 @@ impl QiCompiler {
     }
 
     /// 找交叉构建的 Linux 运行时归档 libqi_runtime.a。
-    /// 先看 QI_RUNTIME_LIB_LINUX 环境变量；否则在 workspace 下
+    /// 设了 QI_RUNTIME_LIB_LINUX 就用它；否则在 workspace 下
     /// qi-runtime/target/<triple>/{debug,release}/libqi_runtime.a 找。
-    fn find_linux_runtime_library(&self) -> Result<PathBuf, CompilerError> {
-        if let Ok(p) = std::env::var("QI_RUNTIME_LIB_LINUX") {
-            let path = PathBuf::from(p);
-            if path.exists() {
-                return Ok(path);
-            }
+    fn find_linux_runtime_library(&self) -> Option<PathBuf> {
+        if let Some(path) = std::env::var_os("QI_RUNTIME_LIB_LINUX") {
+            return Some(PathBuf::from(path)).filter(|p| p.is_file());
         }
-        let exe = std::env::current_exe()?;
         // qilang/target/debug/qi → 上溯到 qilang
-        let workspace = exe
-            .parent()
-            .and_then(|p| p.parent())
-            .and_then(|p| p.parent())
-            .ok_or_else(|| CompilerError::Codegen("无法确定 workspace 根".to_string()))?;
-        let triple = self.rust_target_triple();
+        let exe = std::env::current_exe().ok()?;
+        let workspace = exe.parent()?.parent()?.parent()?;
         // --release-runtime 时优先 release（更小的部署二进制），否则优先 debug（开发更快）。
         let profiles: [&str; 2] = if self.config.release_runtime {
             ["release", "debug"]
         } else {
             ["debug", "release"]
         };
-        for profile in profiles {
-            let p = workspace
-                .join("qi-runtime/target")
-                .join(&triple)
-                .join(profile)
-                .join("libqi_runtime.a");
-            if p.exists() {
-                return Ok(p);
+        profiles
+            .iter()
+            .map(|profile| {
+                workspace
+                    .join("qi-runtime/target")
+                    .join(self.rust_target_triple())
+                    .join(profile)
+                    .join("libqi_runtime.a")
+            })
+            .find(|p| p.is_file())
+    }
+
+    /// Everything needed to link a Linux program from another system, or one error that
+    /// lists all that is missing. Returns the runtime archive.
+    fn linux_cross_runtime(&self) -> Result<PathBuf, CompilerError> {
+        let runtime = self.find_linux_runtime_library();
+        let has_zig = crate::build_cache::find_on_path("zig").is_some();
+        if let (Some(runtime), true) = (&runtime, has_zig) {
+            return Ok(runtime.clone());
+        }
+        let mut message = format!("编译 Linux {} 程序还缺：", self.target_arch());
+        if !has_zig {
+            message.push_str("\n  · zig（负责链接）—— 安装：https://ziglang.org/download/");
+            if cfg!(target_os = "macos") {
+                message.push_str(" 或 brew install zig");
             }
         }
-        Err(CompilerError::Codegen(format!(
-            "找不到 Linux 运行时归档 libqi_runtime.a。先在 qi-runtime/ 跑：\n  \
-             cargo zigbuild --target {} \n\
-             或设 QI_RUNTIME_LIB_LINUX 指向它。",
-            triple
-        )))
+        if runtime.is_none() {
+            match std::env::var("QI_RUNTIME_LIB_LINUX") {
+                Ok(path) => message.push_str(&format!(
+                    "\n  · Linux 版运行时 —— QI_RUNTIME_LIB_LINUX 指向的文件不存在：{path}"
+                )),
+                Err(_) => {
+                    let triple = self.rust_target_triple();
+                    message.push_str(&format!(
+                        "\n  · Linux 版运行时 libqi_runtime.a —— 在奇语源码的 qi-runtime/ 目录里构建：\n      \
+                         cargo install cargo-zigbuild\n      \
+                         rustup target add {triple}\n      \
+                         cargo zigbuild --release --target {triple}\n    \
+                         已经有了就用环境变量 QI_RUNTIME_LIB_LINUX 指向它"
+                    ));
+                }
+            }
+        }
+        Err(CompilerError::Diagnosed(message))
     }
 
     /// 要链接的运行时归档比 qi-runtime 源码还旧时提醒一句。

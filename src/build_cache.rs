@@ -200,7 +200,7 @@ impl KeyBuilder {
     }
 }
 
-fn find_on_path(tool: &str) -> Option<PathBuf> {
+pub(crate) fn find_on_path(tool: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     let names: Vec<String> = if cfg!(windows) {
         vec![format!("{}.exe", tool), tool.to_string()]
@@ -575,9 +575,7 @@ impl crate::QiCompiler {
         // 链接器 + 运行时归档
         if self.is_cross_linux() {
             k.tool_on_path("zig")?;
-            let rt = self
-                .find_linux_runtime_library()
-                .map_err(|e| format!("{:?}", e))?;
+            let rt = self.linux_cross_runtime().map_err(|e| e.to_string())?;
             k.file_identity("runtime", &rt)?;
         } else {
             k.tool_on_path("clang")?;
