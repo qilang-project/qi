@@ -27,6 +27,7 @@ pub mod linker;
 #[path = "qi_stdlib.rs"]
 pub mod qi_stdlib;
 pub mod runtime_archive;
+pub mod runtime_download;
 
 use std::path::PathBuf;
 
@@ -985,7 +986,7 @@ impl QiCompiler {
 
     /// 找交叉构建的 Linux 运行时归档 libqi_runtime.a。
     /// 设了 QI_RUNTIME_LIB_LINUX 就用它；否则在 workspace 下
-    /// qi-runtime/target/<triple>/{debug,release}/libqi_runtime.a 找。
+    /// qi-runtime/target/<triple>/{debug,release}/libqi_runtime.a 找，最后看下载缓存。
     fn find_linux_runtime_library(&self) -> Option<PathBuf> {
         if let Some(path) = std::env::var_os("QI_RUNTIME_LIB_LINUX") {
             return Some(PathBuf::from(path)).filter(|p| p.is_file());
@@ -1009,32 +1010,53 @@ impl QiCompiler {
                     .join("libqi_runtime.a")
             })
             .find(|p| p.is_file())
+            .or_else(|| runtime_download::cached(&self.target_arch()))
     }
 
     /// Everything needed to link a Linux program from another system, or one error that
-    /// lists all that is missing. Returns the runtime archive.
+    /// lists all that is missing. Returns the runtime archive, downloading it if needed.
     fn linux_cross_runtime(&self) -> Result<PathBuf, CompilerError> {
+        let arch = self.target_arch();
         let runtime = self.find_linux_runtime_library();
         let has_zig = crate::build_cache::find_on_path("zig").is_some();
-        if let (Some(runtime), true) = (&runtime, has_zig) {
-            return Ok(runtime.clone());
+        let downloadable = runtime.is_none()
+            && std::env::var_os("QI_RUNTIME_LIB_LINUX").is_none()
+            && runtime_download::is_published(&arch);
+        let mut download_error = None;
+        if has_zig {
+            if let Some(runtime) = runtime {
+                return Ok(runtime);
+            }
+            if downloadable {
+                match runtime_download::download(&arch) {
+                    Ok(runtime) => return Ok(runtime),
+                    Err(e) => download_error = Some(e),
+                }
+            }
         }
-        let mut message = format!("编译 Linux {} 程序还缺：", self.target_arch());
+        let mut message = format!("编译 Linux {arch} 程序还缺：");
         if !has_zig {
             message.push_str("\n  · zig（负责链接）—— 安装：https://ziglang.org/download/");
             if cfg!(target_os = "macos") {
-                message.push_str(" 或 brew install zig");
+                // The Homebrew package also installs llvm@22, whose settings can break
+                // the linking of Homebrew's main clang.
+                message.push_str("（推荐），或 brew install zig");
             }
         }
-        if runtime.is_none() {
+        // Without zig nothing was downloaded yet; that happens by itself next time.
+        if runtime.is_none() && (has_zig || !downloadable) {
             match std::env::var("QI_RUNTIME_LIB_LINUX") {
                 Ok(path) => message.push_str(&format!(
                     "\n  · Linux 版运行时 —— QI_RUNTIME_LIB_LINUX 指向的文件不存在：{path}"
                 )),
                 Err(_) => {
                     let triple = self.rust_target_triple();
+                    message.push_str("\n  · Linux 版运行时 libqi_runtime.a");
+                    let reason = download_error
+                        .unwrap_or_else(|| format!("奇语没有发布 {arch} 版，需要自己构建"));
+                    message.push_str(&format!(" —— {reason}"));
                     message.push_str(&format!(
-                        "\n  · Linux 版运行时 libqi_runtime.a —— 在奇语源码的 qi-runtime/ 目录里构建：\n      \
+                        "\n    在奇语源码的 qi-runtime/ 目录里构建：\n      \
                          cargo install cargo-zigbuild\n      \
                          rustup target add {triple}\n      \
                          cargo zigbuild --release --target {triple}\n    \
