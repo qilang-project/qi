@@ -475,6 +475,16 @@ jobs:
             find signed-win -type f \( -name '*.msi' -o -name '*.zip' \) -exec cp -f {} artifacts/ \;
           fi
 
+      # 必须在签名替换之后算（签名会改文件内容）。`qi --target linux` 下载运行时时
+      # 拿它校验，文件名和格式（sha256sum 输出）见 src/runtime_download.rs。
+      - name: Write SHA256SUMS.txt
+        run: |
+          set -euo pipefail
+          cd artifacts
+          sha256sum -- * > ../SHA256SUMS.txt
+          mv ../SHA256SUMS.txt .
+          cat SHA256SUMS.txt
+
       - name: Create release
         uses: softprops/action-gh-release@v2
         with:
