@@ -736,7 +736,7 @@ fn tool_keywords() -> Result<Value, String> {
         .collect();
     Ok(json!({
         "ok": true,
-        "compiler_version": env!("CARGO_PKG_VERSION"),
+        "compiler_version": env!("QI_VERSION"),
         "hard_reserved_count": hard_reserved.len(),
         "hard_reserved_words": hard_reserved,
         "reserved_count": RESERVED_WORDS.len(),

@@ -104,6 +104,15 @@ jobs:
       - name: make ci
         run: make ci QI_STDLIB_REQUIRE=1
 
+      # 下游包用刚编出来的编译器跑自己的测试
+      - name: 下游包（qi-web / qi-harness）
+        if: runner.os == 'Linux'
+        run: |
+          for repo in qi-web qi-harness qi-cli qi-kv qi-graph; do
+            git clone --depth 1 "https://github.com/qilang-project/${repo}.git" "../${repo}"
+          done
+          QI_DOWNSTREAM_REQUIRE=1 make downstream
+
   build-windows:
     name: Build + Test (windows-latest)
     runs-on: windows-latest
@@ -187,6 +196,11 @@ jobs:
           # 归档路径要给 qi.exe（原生程序）读，必须是 Windows 形式的路径：
           # MSYS 只转换命令行参数，**不转环境变量**，传 /d/a/... 过去它认不出。
           echo "QI_RUNTIME_LIB=$(cygpath -w "$PWD/qi-runtime/target/release/qi_runtime.lib")" >> "$GITHUB_ENV"
+
+      # Windows 没有 kqueue / epoll，HTTP 连接服务走另一条实现
+      - name: HTTP 连接服务
+        shell: bash
+        run: cd qi-runtime && cargo test --release --lib serve_ffi
 
       # 侦察：工具链有什么、qi 在 Windows 上到底产出什么。**永不失败**，
       # 它的产物是给人读的日志，不是断言。

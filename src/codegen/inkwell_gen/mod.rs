@@ -201,6 +201,8 @@ struct CodegenBackend<'ctx> {
     /// (包, 名, 元数) → 已经被某个文件占了的私有函数。第二个文件再定义同名
     /// 同元数的私有函数时，据此判定「该按文件分符号」而不是报错。
     private_placeholder: std::collections::HashMap<(String, String, usize), String>,
+    /// (包, 函数名) → 头一个定义它的文件。
+    fn_first_file: std::collections::HashMap<(String, String), String>,
     /// 调用点写了限定名（界面.家庭布局 / 别名.函数）时，指明去哪个包解析。
     ///
     /// 一次性：生成函数调用 一进来就 take() 掉。**不能**改 当前包 来代替 ——
@@ -311,6 +313,7 @@ impl<'ctx> CodegenBackend<'ctx> {
             current_pkg: None,
             current_file: None,
             private_placeholder: std::collections::HashMap::new(),
+            fn_first_file: std::collections::HashMap::new(),
             qual_pkg: None,
             str_lit_cache: HashMap::new(),
             // ARC 默认开(字符串+结构体+数组+闭包 RC 回收);QI_ARC=0 退回纯泄漏模式(调试用)
@@ -411,6 +414,7 @@ impl<'ctx> CodegenBackend<'ctx> {
 
     /// 设置当前文件。私有函数按文件消歧要它。
     fn set_current_file(&mut self, file: Option<String>) {
+        self.symbol.current_file = file.clone();
         self.current_file = file;
     }
 
@@ -1321,8 +1325,13 @@ fn compile_to_objects_inner(
     // 第二趟：登记所有模块的函数 / 方法签名 + LLVM 原型（按包消歧）
     for p in programs {
         backend_val.set_current_program(p);
-        backend_val.register_fns(p)?;
+        backend_val.register_fns(p, true)?;
         backend_val.register_methods(p)?;
+    }
+    // 私有函数后登记：与包里别的文件的公开函数放不进同一个重载集时，让路的总是私有的那个
+    for p in programs {
+        backend_val.set_current_program(p);
+        backend_val.register_fns(p, false)?;
     }
 
     // 函数名遮蔽校验：本地函数不得与 destructure 导入的同名函数冲突（Qi 不按签名解析）。

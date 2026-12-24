@@ -1506,6 +1506,22 @@ impl ModuleRegistry {
             "整数",
         ));
 
+        // 空闲连接不占线程、处理函数跑在普通线程上（可以阻塞、流式写、开协程）。
+        // (服务器句柄, 处理函数, 接管函数, 应用值, 主体上限) -> 0 正常结束 / -1 错误
+        // 接管函数 (应用值, 客户端句柄, 已读字节) 收走要升级协议的连接，由它负责关闭
+        network_module.add_function(ModuleFunction::new(
+            "服务连接",
+            "qi_network_serve_connections",
+            vec![
+                "整数".to_string(),
+                "ptr".to_string(),
+                "ptr".to_string(),
+                "ptr".to_string(),
+                "整数".to_string(),
+            ],
+            "整数",
+        ));
+
         network_module.add_function(ModuleFunction::new(
             "TCP读取字节",
             "qi_network_tcp_read_bytes",

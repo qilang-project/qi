@@ -162,9 +162,11 @@ pub struct SymbolTable {
     /// 原来每问一次就把 函数按包 整张表扫一遍，而每个调用点都要问 ——
     /// 调用点数 × 函数总数，大包（qi-web + qi-harness）编译时是 IR 生成的热点。
     pub packages_by_function: HashMap<String, Vec<String>>,
-    /// 文件私有函数的签名：(包, 文件, 名, 元数) → 签名。
-    /// 只有「同包同名同元数已被别的文件占了」的那些才进这儿，见 声明.rs。
-    pub private_sigs: HashMap<(String, String, String, usize), FnSignature>,
+    /// 文件私有函数的签名：(包, 文件, 名) → 各元数的签名。
+    /// 只有「包里这个名字已被别的文件占了、放不进同一个重载集」的那些才进这儿，见 声明.rs。
+    pub private_sigs: HashMap<(String, String, String), Vec<FnSignature>>,
+    /// 当前正在处理的文件（查 private_sigs 用）
+    pub current_file: Option<String>,
     /// 结构体注册表：索引即 Qi类型::结构体(idx) 的 idx。
     pub struct_def: Vec<StructInfo>,
     /// (声明包, 结构体名) → 索引。跨包同名结构体各占一条，互不干扰。
@@ -259,6 +261,7 @@ impl SymbolTable {
     pub fn new() -> Self {
         SymbolTable {
             private_sigs: HashMap::new(),
+            current_file: None,
             func: HashMap::new(),
             fns_by_pkg: HashMap::new(),
             packages_by_function: HashMap::new(),
@@ -463,9 +466,34 @@ impl SymbolTable {
         }
     }
 
+    /// 本文件自己的、走文件符号的私有函数（按名）。
+    fn own_private_sigs(&self, name: &str) -> &[FnSignature] {
+        let (Some(pkg), Some(file)) = (&self.current_pkg, &self.current_file) else {
+            return &[];
+        };
+        if self.private_sigs.is_empty() {
+            return &[];
+        }
+        self.private_sigs
+            .get(&(pkg.clone(), file.clone(), name.to_string()))
+            .map_or(&[], |v| v.as_slice())
+    }
+
+    /// 本文件自己的私有函数，按元数精确匹配。
+    pub fn own_private_sig(&self, name: &str, arity: usize) -> Option<&FnSignature> {
+        self.own_private_sigs(name)
+            .iter()
+            .find(|s| s.params.len() == arity)
+    }
+
     /// 解析函数签名（不区分重载 —— 取重载集第一个；重载均要求返回类型一致，
     /// 故返回类型推断用它安全）。无包定义时回退扁平表（无包程序 / 单文件）。
+    ///
+    /// 本文件的私有函数最优先，与调用点的符号解析同一口径。
     pub fn resolve_fn(&self, name: &str) -> Option<&FnSignature> {
+        if let Some(s) = self.own_private_sigs(name).first() {
+            return Some(s);
+        }
         if let Some(v) = self.overload_set(name) {
             return v.first();
         }
@@ -475,6 +503,9 @@ impl SymbolTable {
     /// 按实参个数解析具体的那个重载。单一定义 → 直接返回它（保留默认参数/变参的
     /// 下游补齐语义）；多重载 → 按形参个数精确匹配（重载集内禁默认/变参，登记时已保证）。
     pub fn resolve_overload(&self, name: &str, arg_count: usize) -> Option<&FnSignature> {
+        if let Some(s) = self.own_private_sig(name, arg_count) {
+            return Some(s);
+        }
         if let Some(v) = self.overload_set(name) {
             if v.len() == 1 {
                 return v.first();
@@ -567,6 +598,9 @@ impl SymbolTable {
     /// 都落空才回退扁平表。**本模块自己的定义永远排在导入包前面** —— 这正是
     /// 只有扁平表时会错的地方。
     pub fn fn_as_value(&self, name: &str) -> Option<QiType> {
+        if let Some(s) = self.own_private_sigs(name).first() {
+            return self.find_fn_value_sig_index(s).map(QiType::FnValue);
+        }
         self.fn_value_index_pos(name)
             .or_else(|| self.fn_val_idx_table.get(name).copied())
             .map(QiType::FnValue)
@@ -1435,6 +1469,18 @@ impl SymbolTable {
         None
     }
 
+    /// 带实参个数的返回类型推断。本文件的私有函数可以与包里同名的另一个函数
+    /// 返回不同类型，只按名字取会取错。
+    pub fn call_ret(&self, callee: &str, arg_count: usize) -> Option<QiType> {
+        if let Some(s) = self.own_private_sig(callee, arg_count) {
+            return Some(s.ret);
+        }
+        match self.overload_set(callee).and_then(|v| v.first()) {
+            Some(s) => Some(s.ret),
+            None => self.lookup_fn_ret(callee),
+        }
+    }
+
     /// 从内建/用户函数名推断返回类型（当前包优先）。
     /// 用户函数没有时回退标准库注册表（无限定名，如 `MD5哈希(x)`）——
     /// 否则 `变量 h = MD5哈希(x)` 推断成 未知→整数，字符串返回值被按整数打印（指针地址）。
@@ -1791,7 +1837,9 @@ pub fn infer_expr_type(node: &AstNode, table: &SymbolTable) -> QiType {
                     }
                 }
             }
-            table.lookup_fn_ret(&call.callee).unwrap_or(QiType::Unknown)
+            table
+                .call_ret(&call.callee, call.arguments.len())
+                .unwrap_or(QiType::Unknown)
         }
         AstNode::IndirectCallExpr(ic) => {
             let ct = infer_expr_type(&ic.callee, table);

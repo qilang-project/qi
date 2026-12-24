@@ -55,8 +55,12 @@ impl<'ctx> CodegenBackend<'ctx> {
             None => return Ok(None),
         };
         // 重载函数当值会有歧义（不知道取哪个元数的那个）—— 直接报错。
+        let own = t
+            .fn_value_index()
+            .and_then(|i| self.symbol.fn_value_sig(i))
+            .is_some_and(|s| self.symbol.own_private_sig(name, s.params.len()) == Some(s));
         if let Some(set_items) = self.symbol.overload_set(name) {
-            if set_items.len() > 1 {
+            if set_items.len() > 1 && !own {
                 return Err(format!(
                     "重载函数「{}」不能作为函数值/指针传递（有多个元数版本，无法确定取哪个）。请改名区分，或包装成闭包。",
                     name
@@ -92,6 +96,9 @@ impl<'ctx> CodegenBackend<'ctx> {
     /// 找一个顶层函数的实际 LLVM 符号名（当前包 → destructure 导入来源包 →
     /// 全局唯一定义包 → 裸）。多包同名不猜（与 尝试解析用户函数 同规则）。
     fn resolve_fn_symbol_name(&self, name: &str, arity: usize) -> String {
+        if self.symbol.own_private_sig(name, arity).is_some() {
+            return self.private_symbol_name(name, arity);
+        }
         let curr = super::pkg_symbol_name(self.current_pkg.as_deref(), name, arity);
         if self.module.get_function(&curr).is_some() {
             return curr;
