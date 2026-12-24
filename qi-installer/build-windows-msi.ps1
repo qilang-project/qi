@@ -117,7 +117,7 @@ try {
     }
 
     Write-Host "[信息] 生成 Windows x64 MSI: $Output (Version=$MsiVersion, Source=$Version)" -ForegroundColor Blue
-    & wix build -arch x64 -d "Version=$MsiVersion" -d "StageDir=$StageDir" -o $Output $WxsFile
+    & wix build -arch x64 -pdbtype none -d "Version=$MsiVersion" -d "StageDir=$StageDir" -o $Output $WxsFile
     if ($LASTEXITCODE -ne 0) {
         throw "wix build 失败（退出码 $LASTEXITCODE）"
     }

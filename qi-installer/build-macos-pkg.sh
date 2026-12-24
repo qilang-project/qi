@@ -336,32 +336,34 @@ productbuild "${PRODUCTBUILD_ARGS[@]}" "$OUTPUT_PATH"
 
 if [ -n "$SIGN_INSTALLER" ]; then
     pkgutil --check-signature "$OUTPUT_PATH"
-fi
 
-# 可选 Apple 公证 + 装订票据（stapler）
-if [ -n "$NOTARIZE_PROFILE" ]; then
-    print_info "提交 Apple 公证 (keychain-profile=$NOTARIZE_PROFILE)..."
-    xcrun notarytool submit "$OUTPUT_PATH" --keychain-profile "$NOTARIZE_PROFILE" --wait
-    xcrun stapler staple "$OUTPUT_PATH"
-    xcrun stapler validate "$OUTPUT_PATH"
-elif [ -n "${APPLE_ASC_KEY_PATH:-}" ] && [ -n "${APPLE_ASC_KEY_ID:-}" ] && [ -n "${APPLE_ASC_ISSUER_ID:-}" ]; then
-    print_info "提交 Apple 公证 (App Store Connect API Key)..."
-    xcrun notarytool submit "$OUTPUT_PATH" \
-        --key "$APPLE_ASC_KEY_PATH" \
-        --key-id "$APPLE_ASC_KEY_ID" \
-        --issuer "$APPLE_ASC_ISSUER_ID" \
-        --wait
-    xcrun stapler staple "$OUTPUT_PATH"
-    xcrun stapler validate "$OUTPUT_PATH"
-elif [ -n "${APPLE_ID:-}" ] && [ -n "${APPLE_APP_PASSWORD:-}" ] && [ -n "${APPLE_TEAM_ID:-}" ]; then
-    print_info "提交 Apple 公证 (Apple ID + Team ID)..."
-    xcrun notarytool submit "$OUTPUT_PATH" \
-        --apple-id "$APPLE_ID" \
-        --password "$APPLE_APP_PASSWORD" \
-        --team-id "$APPLE_TEAM_ID" \
-        --wait
-    xcrun stapler staple "$OUTPUT_PATH"
-    xcrun stapler validate "$OUTPUT_PATH"
+    # 可选 Apple 公证 + 装订票据（stapler；Apple 要求 .pkg 必须先用 Developer ID Installer 签名）
+    if [ -n "$NOTARIZE_PROFILE" ]; then
+        print_info "提交 Apple 公证 (keychain-profile=$NOTARIZE_PROFILE)..."
+        xcrun notarytool submit "$OUTPUT_PATH" --keychain-profile "$NOTARIZE_PROFILE" --wait
+        xcrun stapler staple "$OUTPUT_PATH"
+        xcrun stapler validate "$OUTPUT_PATH"
+    elif [ -n "${APPLE_ASC_KEY_PATH:-}" ] && [ -n "${APPLE_ASC_KEY_ID:-}" ] && [ -n "${APPLE_ASC_ISSUER_ID:-}" ]; then
+        print_info "提交 Apple 公证 (App Store Connect API Key)..."
+        xcrun notarytool submit "$OUTPUT_PATH" \
+            --key "$APPLE_ASC_KEY_PATH" \
+            --key-id "$APPLE_ASC_KEY_ID" \
+            --issuer "$APPLE_ASC_ISSUER_ID" \
+            --wait
+        xcrun stapler staple "$OUTPUT_PATH"
+        xcrun stapler validate "$OUTPUT_PATH"
+    elif [ -n "${APPLE_ID:-}" ] && [ -n "${APPLE_APP_PASSWORD:-}" ] && [ -n "${APPLE_TEAM_ID:-}" ]; then
+        print_info "提交 Apple 公证 (Apple ID + Team ID)..."
+        xcrun notarytool submit "$OUTPUT_PATH" \
+            --apple-id "$APPLE_ID" \
+            --password "$APPLE_APP_PASSWORD" \
+            --team-id "$APPLE_TEAM_ID" \
+            --wait
+        xcrun stapler staple "$OUTPUT_PATH"
+        xcrun stapler validate "$OUTPUT_PATH"
+    fi
+else
+    print_info "未提供 Developer ID Installer 证书，跳过 .pkg 签名与公证（内部二进制仍按 --sign-app 签名）。"
 fi
 
 PKG_SIZE=$(ls -lh "$OUTPUT_PATH" | awk '{print $5}')
