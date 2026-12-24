@@ -56,7 +56,7 @@ docker exec my-qi-app curl -s http://127.0.0.1:46060/debug/qi/stats
 
 ## 3. macOS 零 Docker 交叉编译 Linux
 
-若直接部署到 Linux VM（x86_64 / arm64 / 龙芯 loongarch64），无需 Docker，一行产出静态链接运行时的原生 ELF：
+若直接部署到 Linux VM（x86_64 / arm64 / 龙芯 loongarch64），无需 Docker，装好 [`zig`](https://ziglang.org/download/) 后一行产出静态链接运行时的原生 ELF。首次编译会自动下载对应的 Linux 运行时（约 110 MB，只需一次；龙芯版需自己构建）：
 
 ```bash
 qi --target linux --arch x86_64 --release-runtime -O maximum --无调试信息 compile 主程序.qi -o app-linux
