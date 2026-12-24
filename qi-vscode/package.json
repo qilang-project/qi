@@ -2,7 +2,7 @@
   "name": "qi-language",
   "displayName": "Qi Language",
   "description": "Qi 编程语言支持 - 语法高亮、代码片段和语言服务器集成",
-  "version": "2026.1224.1",
+  "version": "2026.1224.2",
   "publisher": "qi-language",
   "license": "SEE LICENSE IN LICENSE",
   "engines": {
