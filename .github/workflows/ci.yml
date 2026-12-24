@@ -80,6 +80,12 @@ jobs:
         with:
           go-version: '1.24'
 
+      # gRPC 反射验收要它；没装时 跑验收.sh 会静默跳过那一节。
+      - name: Install grpcurl
+        run: |
+          GOTOOLCHAIN=auto go install github.com/fullstorydev/grpcurl/cmd/grpcurl@v1.9.4
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
       # WebAssembly 目标回归的三样前置（只在 Linux 装：省 macOS 的 brew 时间；
       # 没装的机器上 tests/wasm/断言.sh 自己 SKIP）。wasm 运行时归档由 qi-runtime/wasm
       # 用 #[path] 复用主运行时源码编出来，所以要在克隆完 qi-runtime 之后建。
