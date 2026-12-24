@@ -27,7 +27,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-15
+          - os: macos-26
             target: aarch64-apple-darwin
             artifact: qi
             archive: qi-${{ github.ref_type == 'tag' && github.ref_name || 'dryrun' }}-macos-arm64.tar.gz
@@ -91,6 +91,7 @@ jobs:
         run: |
           brew install llvm@23
           echo "LLVM_SYS_231_PREFIX=$(brew --prefix llvm@23)" >> $GITHUB_ENV
+          echo "MACOSX_DEPLOYMENT_TARGET=14.0" >> $GITHUB_ENV
 
       # LLVM 23 的 Windows 静态库走 conda-forge（llvmdev：MSVC 编、带 llvm-config.exe）。
       # PLC-lang 包只出到 21.1.7；官方 msvc 包内嵌 rpmalloc（LNK2005）且 target 库不全（LNK2019）。
