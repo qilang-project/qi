@@ -18,6 +18,11 @@ jobs:
     name: Build (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
+    # GitHub Actions 的 step if: 不能直接引用 secrets.*，放到 job 级 env 供条件判断
+    env:
+      HAS_AZURE_SIGN: ${{ secrets.AZURE_SIGNING_ENDPOINT != '' }}
+      HAS_ESIGNER: ${{ secrets.ESIGNER_USERNAME != '' }}
+      HAS_WIN_PFX: ${{ secrets.WINDOWS_SIGN_PFX_BASE64 != '' }}
     strategy:
       fail-fast: false
       matrix:
@@ -166,12 +171,65 @@ jobs:
             compile ../qi-pkg/命令行/主程序.qi -o qipkg-build
           test -s qipkg-build
 
+      # macOS 可选导入 Apple Developer ID 证书（未配置 Secret 时自动跳过，不阻塞构建）
+      - name: Import Apple Developer ID certificates (macOS)
+        if: runner.os == 'macOS'
+        env:
+          APPLE_DEV_ID_APP_P12: ${{ secrets.APPLE_DEV_ID_APP_P12 }}
+          APPLE_DEV_ID_APP_PASSWORD: ${{ secrets.APPLE_DEV_ID_APP_PASSWORD }}
+          APPLE_DEV_ID_INSTALLER_P12: ${{ secrets.APPLE_DEV_ID_INSTALLER_P12 }}
+          APPLE_DEV_ID_INSTALLER_PASSWORD: ${{ secrets.APPLE_DEV_ID_INSTALLER_PASSWORD }}
+          APPLE_ASC_KEY_P8: ${{ secrets.APPLE_ASC_KEY_P8 }}
+        run: |
+          set -euo pipefail
+          if [ -z "$APPLE_DEV_ID_APP_P12" ] && [ -z "$APPLE_DEV_ID_INSTALLER_P12" ]; then
+            echo "未配置 Apple Developer ID 证书 Secret，将跳过正式签名（退回 ad-hoc）。"
+            exit 0
+          fi
+          KEYCHAIN_PATH="$RUNNER_TEMP/qi-signing.keychain-db"
+          KEYCHAIN_PASS="$(uuidgen)"
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security list-keychains -d user -s "$KEYCHAIN_PATH" $(security list-keychains -d user | tr -d '"')
+
+          if [ -n "$APPLE_DEV_ID_APP_P12" ]; then
+            printf '%s' "$APPLE_DEV_ID_APP_P12" | base64 --decode > "$RUNNER_TEMP/app.p12"
+            security import "$RUNNER_TEMP/app.p12" -P "$APPLE_DEV_ID_APP_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+            rm -f "$RUNNER_TEMP/app.p12"
+            APP_ID=$(security find-identity -v -p codesigning "$KEYCHAIN_PATH" | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -1)
+            echo "APPLE_SIGN_APP_IDENTITY=$APP_ID" >> "$GITHUB_ENV"
+            echo "已导入 App 证书: $APP_ID"
+          fi
+
+          if [ -n "$APPLE_DEV_ID_INSTALLER_P12" ]; then
+            printf '%s' "$APPLE_DEV_ID_INSTALLER_P12" | base64 --decode > "$RUNNER_TEMP/installer.p12"
+            security import "$RUNNER_TEMP/installer.p12" -P "$APPLE_DEV_ID_INSTALLER_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+            rm -f "$RUNNER_TEMP/installer.p12"
+            INST_ID=$(security find-identity -v "$KEYCHAIN_PATH" | sed -n 's/.*"\(Developer ID Installer: [^"]*\)".*/\1/p' | head -1)
+            echo "APPLE_SIGN_INSTALLER_IDENTITY=$INST_ID" >> "$GITHUB_ENV"
+            echo "已导入 Installer 证书: $INST_ID"
+          fi
+
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+
+          if [ -n "$APPLE_ASC_KEY_P8" ]; then
+            printf '%s' "$APPLE_ASC_KEY_P8" | base64 --decode > "$RUNNER_TEMP/AuthKey.p8"
+            echo "APPLE_ASC_KEY_PATH=$RUNNER_TEMP/AuthKey.p8" >> "$GITHUB_ENV"
+          fi
+
       # 布局 bin/ + lib/qi/ —— 与 installer 安装布局同构,解压即用
       # (find_host_runtime_library 按 <prefix>/lib/qi/<归档> 查找)
       - name: Package (Unix)
         if: runner.os != 'Windows'
+        env:
+          APPLE_ASC_KEY_ID: ${{ secrets.APPLE_ASC_KEY_ID }}
+          APPLE_ASC_ISSUER_ID: ${{ secrets.APPLE_ASC_ISSUER_ID }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
-          mkdir -p pkg/bin pkg/lib/qi
+          mkdir -p pkg/bin pkg/lib/qi dist
           cp target/${{ matrix.target }}/release/${{ matrix.artifact }} pkg/bin/qi
           ln -sf qi pkg/bin/奇
           cp qi-runtime/target/release/libqi_runtime.a pkg/lib/qi/
@@ -189,15 +247,23 @@ jobs:
             done
             install_name_tool -add_rpath /usr/local/lib/qi pkg/bin/qi 2>/dev/null || true
             install_name_tool -add_rpath @executable_path/../lib/qi pkg/bin/qi 2>/dev/null || true
-            codesign --force -s - pkg/bin/qi 2>/dev/null || true
             if otool -L pkg/bin/qi | grep -q "/opt/homebrew/"; then
               echo "仍有 homebrew 动态依赖未处理"; otool -L pkg/bin/qi; exit 1
+            fi
+            if [ -n "${APPLE_SIGN_APP_IDENTITY:-}" ]; then
+              for dylib in pkg/lib/qi/*.dylib; do
+                [ -f "$dylib" ] || continue
+                codesign --force --options runtime --timestamp --sign "$APPLE_SIGN_APP_IDENTITY" "$dylib"
+              done
+              codesign --force --options runtime --timestamp --sign "$APPLE_SIGN_APP_IDENTITY" pkg/bin/qi
+              codesign --force --options runtime --timestamp --sign "$APPLE_SIGN_APP_IDENTITY" pkg/bin/qipkg
+            else
+              codesign --force -s - pkg/bin/qi 2>/dev/null || true
             fi
           fi
           # 打包后验收：就在包目录里编两个程序 —— 命令行程序必须链普通版
           # （Linux 上不依赖 libasound），GUI 程序必须链 GUI 版。不开窗。
           bash tests/gui自动化/归档选择.sh --prefix pkg
-          mkdir -p dist
           tar czf "dist/${{ matrix.archive }}" -C pkg bin lib
           if [ "$RUNNER_OS" = "macOS" ]; then
             REL_VER="${{ github.ref_type == 'tag' && github.ref_name || 'dryrun' }}"
@@ -209,7 +275,7 @@ jobs:
           fi
           rm -rf pkg
 
-      - name: Package (Windows)
+      - name: Stage Windows binaries
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
@@ -219,6 +285,60 @@ jobs:
           Copy-Item qi-runtime\target\release\qi_runtime.lib pkg\lib\qi\
           Copy-Item qi-runtime\target\gui\release\qi_runtime.lib pkg\lib\qi\qi_runtime_gui.lib
           Copy-Item qi-runtime\wasm\target\wasm32-wasip1\release\libqi_runtime_wasm.a pkg\lib\qi\
+
+      # Windows Authenticode 签名（三选一，按已配置的 Secret 自动启用，未配置则跳过）：
+      #   1) Azure Artifact Signing（原 Trusted Signing，微软根证书直接放行 Smart App Control）
+      #   2) SSL.com eSigner Cloud HSM（支持中国大陆个人/企业）
+      #   3) 标准 .pfx 证书（signtool + RFC3161 时间戳）
+      - name: Sign Windows binaries (Azure Artifact Signing)
+        if: runner.os == 'Windows' && env.HAS_AZURE_SIGN == 'true'
+        uses: azure/trusted-signing-action@v0.5.0
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          trusted-signing-account-name: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.AZURE_SIGNING_PROFILE }}
+          files-folder: pkg\bin
+          files-folder-filter: exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
+      - name: Sign Windows binaries (SSL.com eSigner)
+        if: runner.os == 'Windows' && env.HAS_AZURE_SIGN != 'true' && env.HAS_ESIGNER == 'true'
+        uses: SSLcom/esigner-codesign@v1
+        with:
+          command: sign
+          username: ${{ secrets.ESIGNER_USERNAME }}
+          password: ${{ secrets.ESIGNER_PASSWORD }}
+          credential_id: ${{ secrets.ESIGNER_CREDENTIAL_ID }}
+          totp_secret: ${{ secrets.ESIGNER_TOTP_SECRET }}
+          file_path: pkg\bin
+          override: true
+
+      - name: Sign Windows binaries (PFX)
+        if: runner.os == 'Windows' && env.HAS_AZURE_SIGN != 'true' && env.HAS_ESIGNER != 'true' && env.HAS_WIN_PFX == 'true'
+        shell: pwsh
+        env:
+          WINDOWS_SIGN_PFX_BASE64: ${{ secrets.WINDOWS_SIGN_PFX_BASE64 }}
+          WINDOWS_SIGN_PFX_PASSWORD: ${{ secrets.WINDOWS_SIGN_PFX_PASSWORD }}
+        run: |
+          $pfx = Join-Path $env:RUNNER_TEMP "qi-win-sign.pfx"
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_SIGN_PFX_BASE64))
+          $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+          try {
+            & $signtool sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /f $pfx /p $env:WINDOWS_SIGN_PFX_PASSWORD pkg\bin\qi.exe pkg\bin\奇.exe
+            if ($LASTEXITCODE -ne 0) { throw "signtool 签名 exe 失败" }
+          } finally {
+            Remove-Item $pfx -Force -ErrorAction SilentlyContinue
+          }
+
+      - name: Package Windows ZIP and MSI
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
           Compress-Archive -Path pkg\bin, pkg\lib -DestinationPath "dist\${{ matrix.archive }}"
           # 使用 WiX v4 生成原生 Windows x64 MSI 安装包（与便携 zip 同构布局）
           dotnet tool install --global wix --version 4.0.6
@@ -229,6 +349,59 @@ jobs:
             -Version $relVer `
             -Output dist\qi-windows-x64.msi
           Remove-Item -Recurse -Force pkg
+
+      - name: Sign Windows MSI (Azure Artifact Signing)
+        if: runner.os == 'Windows' && env.HAS_AZURE_SIGN == 'true'
+        uses: azure/trusted-signing-action@v0.5.0
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          trusted-signing-account-name: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.AZURE_SIGNING_PROFILE }}
+          files-folder: dist
+          files-folder-filter: msi
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
+      - name: Sign Windows MSI (SSL.com eSigner)
+        if: runner.os == 'Windows' && env.HAS_AZURE_SIGN != 'true' && env.HAS_ESIGNER == 'true'
+        uses: SSLcom/esigner-codesign@v1
+        with:
+          command: sign
+          username: ${{ secrets.ESIGNER_USERNAME }}
+          password: ${{ secrets.ESIGNER_PASSWORD }}
+          credential_id: ${{ secrets.ESIGNER_CREDENTIAL_ID }}
+          totp_secret: ${{ secrets.ESIGNER_TOTP_SECRET }}
+          file_path: dist\qi-windows-x64.msi
+          override: true
+
+      - name: Sign Windows MSI (PFX)
+        if: runner.os == 'Windows' && env.HAS_AZURE_SIGN != 'true' && env.HAS_ESIGNER != 'true' && env.HAS_WIN_PFX == 'true'
+        shell: pwsh
+        env:
+          WINDOWS_SIGN_PFX_BASE64: ${{ secrets.WINDOWS_SIGN_PFX_BASE64 }}
+          WINDOWS_SIGN_PFX_PASSWORD: ${{ secrets.WINDOWS_SIGN_PFX_PASSWORD }}
+        run: |
+          $pfx = Join-Path $env:RUNNER_TEMP "qi-win-sign.pfx"
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_SIGN_PFX_BASE64))
+          $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+          try {
+            & $signtool sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /f $pfx /p $env:WINDOWS_SIGN_PFX_PASSWORD dist\qi-windows-x64.msi
+            if ($LASTEXITCODE -ne 0) { throw "signtool 签名 msi 失败" }
+          } finally {
+            Remove-Item $pfx -Force -ErrorAction SilentlyContinue
+          }
+
+      - name: Verify Windows Authenticode signature
+        if: runner.os == 'Windows' && (env.HAS_AZURE_SIGN == 'true' || env.HAS_ESIGNER == 'true' || env.HAS_WIN_PFX == 'true')
+        shell: pwsh
+        run: |
+          $sig = Get-AuthenticodeSignature dist\qi-windows-x64.msi
+          $sig | Format-List
+          if ($sig.Status -ne 'Valid') { throw "MSI 签名校验失败: $($sig.Status)" }
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4

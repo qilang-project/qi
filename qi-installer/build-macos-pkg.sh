@@ -1,10 +1,17 @@
 #!/usr/bin/env bash
 # 奇语言编译器 macOS PKG 打包脚本
-# 生成原生 macOS 安装包 (.pkg)
+# 生成原生 macOS 安装包 (.pkg)，可选 Developer ID 签名与 Apple 公证（notarytool + stapler）。
 #
 # 用法：
 #   # 从已构建好的 prefix 目录（含 bin/ 与 lib/qi/）直接打 .pkg（CI 与本地复用）
 #   ./build-macos-pkg.sh --from-prefix pkg --version 2026.12.24-1 --output qi-macos-arm64.pkg
+#
+#   # 带 Developer ID 签名与公证
+#   ./build-macos-pkg.sh --from-prefix pkg --version 2026.12.24-1 \
+#     --sign-app "Developer ID Application: Liang Li (NUDL4XSA6J)" \
+#     --sign-installer "Developer ID Installer: Liang Li (NUDL4XSA6J)" \
+#     --notarize-profile qi-notary \
+#     --output qi-macos-arm64.pkg
 #
 #   # 本地源码全量构建并打包
 #   ./build-macos-pkg.sh [--no-gui] [--output <path.pkg>]
@@ -34,6 +41,9 @@ VERSION=""
 OUTPUT_PATH=""
 INCLUDE_GUI=true
 HOST_ARCH="$(uname -m)"
+SIGN_APP="${APPLE_SIGN_APP_IDENTITY:-}"
+SIGN_INSTALLER="${APPLE_SIGN_INSTALLER_IDENTITY:-}"
+NOTARIZE_PROFILE="${APPLE_NOTARIZE_PROFILE:-}"
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -57,12 +67,34 @@ while [[ $# -gt 0 ]]; do
             HOST_ARCH="$2"
             shift 2
             ;;
+        --sign-app)
+            SIGN_APP="$2"
+            shift 2
+            ;;
+        --sign-installer)
+            SIGN_INSTALLER="$2"
+            shift 2
+            ;;
+        --notarize-profile)
+            NOTARIZE_PROFILE="$2"
+            shift 2
+            ;;
         *)
             print_error "未知参数: $1"
             exit 2
             ;;
     esac
 done
+
+sign_macho() {
+    local target="$1"
+    if [ -n "$SIGN_APP" ]; then
+        print_info "  Developer ID 签名: $(basename "$target")"
+        codesign --force --options runtime --timestamp --sign "$SIGN_APP" "$target"
+    else
+        codesign --force -s - "$target" 2>/dev/null || true
+    fi
+}
 
 # 捆绑 homebrew 动态库并修正 rpath —— 让无 homebrew 的机器也能跑
 bundle_homebrew_dylibs() {
@@ -81,18 +113,22 @@ bundle_homebrew_dylibs() {
     install_name_tool -add_rpath /usr/local/lib/qi "$target_bin" 2>/dev/null || true
     install_name_tool -add_rpath @executable_path/../lib "$target_bin" 2>/dev/null || true
     install_name_tool -add_rpath @executable_path/../lib/qi "$target_bin" 2>/dev/null || true
-    codesign --force -s - "$target_bin" 2>/dev/null || true
     if otool -L "$target_bin" | grep -q "/opt/homebrew/"; then
         print_error "仍有 homebrew 动态依赖未处理:"
         otool -L "$target_bin" | grep "/opt/homebrew/"
         exit 1
     fi
+    # 先签所有捆绑的 .dylib，再签主可执行文件（满足 Apple 公证 Hardened Runtime 要求）
+    for dylib in "$dylib_dir"/*.dylib; do
+        [ -f "$dylib" ] || continue
+        sign_macho "$dylib"
+    done
+    sign_macho "$target_bin"
 }
 
 if [ -z "$VERSION" ]; then
     VERSION=$(grep '^version' "$QI_DIR/Cargo.toml" | head -1 | sed 's/.*"\(.*\)".*/\1/')
 fi
-# pkgbuild --version 只认数字和点（如 2026.12.24.1），把 -N 换成 .N
 PKG_NUMERIC_VERSION=$(echo "$VERSION" | sed 's/-/./g' | sed 's/[^0-9.]//g')
 if [ -z "$PKG_NUMERIC_VERSION" ]; then
     PKG_NUMERIC_VERSION="0.0.0"
@@ -101,7 +137,6 @@ fi
 if [ -z "$OUTPUT_PATH" ]; then
     OUTPUT_PATH="$SCRIPT_DIR/qi-macos-${HOST_ARCH}.pkg"
 fi
-# 转为绝对路径，避免切换目录后相对路径失效
 case "$OUTPUT_PATH" in
     /*) ;;
     *) OUTPUT_PATH="$(pwd)/$OUTPUT_PATH" ;;
@@ -119,6 +154,8 @@ print_info "=================================================="
 print_info "       奇语言编译器 macOS PKG 打包工具"
 print_info "=================================================="
 print_info "版本: $VERSION (PKG: $PKG_NUMERIC_VERSION) · 架构: $HOST_ARCH"
+[ -n "$SIGN_APP" ] && print_info "App 签名证书: $SIGN_APP"
+[ -n "$SIGN_INSTALLER" ] && print_info "Installer 签名证书: $SIGN_INSTALLER"
 
 HAS_GUI=false
 HAS_WASM=false
@@ -139,6 +176,9 @@ if [ -n "$FROM_PREFIX" ]; then
 
     cp -R "$FROM_PREFIX/lib/qi/." "$PKG_ROOT/usr/local/lib/qi/"
     bundle_homebrew_dylibs "$PKG_ROOT/usr/local/bin/qi" "$PKG_ROOT/usr/local/lib/qi"
+    if [ "$HAS_QIPKG" = true ]; then
+        sign_macho "$PKG_ROOT/usr/local/bin/qipkg"
+    fi
 
     [ -f "$PKG_ROOT/usr/local/lib/qi/libqi_runtime_gui.a" ] && HAS_GUI=true
     [ -f "$PKG_ROOT/usr/local/lib/qi/libqi_runtime_wasm.a" ] && HAS_WASM=true
@@ -171,7 +211,6 @@ chmod 755 "$PKG_ROOT/usr/local/bin/qi"
 chmod 644 "$PKG_ROOT/usr/local/lib/qi/"*.a 2>/dev/null || true
 chmod 755 "$PKG_ROOT/usr/local/lib/qi/"*.dylib 2>/dev/null || true
 
-# 安装后脚本
 cat > "$PKG_SCRIPTS/postinstall" << 'POSTINSTALL_EOF'
 #!/bin/bash
 chmod 755 /usr/local/bin/qi
@@ -192,7 +231,6 @@ pkgbuild --root "$PKG_ROOT" \
     --install-location "/" \
     "$COMPONENT_PKG"
 
-# 资源页
 EXTRA_ITEMS=""
 if [ "$HAS_GUI" = true ]; then
     EXTRA_ITEMS="${EXTRA_ITEMS}<li>GUI 运行时库（/usr/local/lib/qi/libqi_runtime_gui.a）</li>"
@@ -286,10 +324,45 @@ cat > "$DISTRIBUTION_XML" << DIST_EOF
 DIST_EOF
 
 mkdir -p "$(dirname "$OUTPUT_PATH")"
-productbuild --distribution "$DISTRIBUTION_XML" \
-    --package-path "$WORK_DIR" \
-    --resources "$RESOURCES_DIR" \
-    "$OUTPUT_PATH"
+PRODUCTBUILD_ARGS=(
+    --distribution "$DISTRIBUTION_XML"
+    --package-path "$WORK_DIR"
+    --resources "$RESOURCES_DIR"
+)
+if [ -n "$SIGN_INSTALLER" ]; then
+    PRODUCTBUILD_ARGS+=(--sign "$SIGN_INSTALLER" --timestamp)
+fi
+productbuild "${PRODUCTBUILD_ARGS[@]}" "$OUTPUT_PATH"
+
+if [ -n "$SIGN_INSTALLER" ]; then
+    pkgutil --check-signature "$OUTPUT_PATH"
+fi
+
+# 可选 Apple 公证 + 装订票据（stapler）
+if [ -n "$NOTARIZE_PROFILE" ]; then
+    print_info "提交 Apple 公证 (keychain-profile=$NOTARIZE_PROFILE)..."
+    xcrun notarytool submit "$OUTPUT_PATH" --keychain-profile "$NOTARIZE_PROFILE" --wait
+    xcrun stapler staple "$OUTPUT_PATH"
+    xcrun stapler validate "$OUTPUT_PATH"
+elif [ -n "${APPLE_ASC_KEY_PATH:-}" ] && [ -n "${APPLE_ASC_KEY_ID:-}" ] && [ -n "${APPLE_ASC_ISSUER_ID:-}" ]; then
+    print_info "提交 Apple 公证 (App Store Connect API Key)..."
+    xcrun notarytool submit "$OUTPUT_PATH" \
+        --key "$APPLE_ASC_KEY_PATH" \
+        --key-id "$APPLE_ASC_KEY_ID" \
+        --issuer "$APPLE_ASC_ISSUER_ID" \
+        --wait
+    xcrun stapler staple "$OUTPUT_PATH"
+    xcrun stapler validate "$OUTPUT_PATH"
+elif [ -n "${APPLE_ID:-}" ] && [ -n "${APPLE_APP_PASSWORD:-}" ] && [ -n "${APPLE_TEAM_ID:-}" ]; then
+    print_info "提交 Apple 公证 (Apple ID + Team ID)..."
+    xcrun notarytool submit "$OUTPUT_PATH" \
+        --apple-id "$APPLE_ID" \
+        --password "$APPLE_APP_PASSWORD" \
+        --team-id "$APPLE_TEAM_ID" \
+        --wait
+    xcrun stapler staple "$OUTPUT_PATH"
+    xcrun stapler validate "$OUTPUT_PATH"
+fi
 
 PKG_SIZE=$(ls -lh "$OUTPUT_PATH" | awk '{print $5}')
 print_success "macOS PKG 生成成功: $OUTPUT_PATH ($PKG_SIZE)"
