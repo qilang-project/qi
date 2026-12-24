@@ -256,8 +256,11 @@ jobs:
           cp qi-runtime/wasm/target/wasm32-wasip1/release/libqi_runtime_wasm.a pkg/lib/qi/
           cp qipkg-build pkg/bin/qipkg
           chmod +x pkg/bin/qipkg
-          # 瘦身：可执行文件在签名前剥离符号表（静态运行时归档已由 qi-runtime lto=false 去除无用 bitcode）
-          strip pkg/bin/qi pkg/bin/qipkg 2>/dev/null || true
+          # 瘦身：Linux 下再剥离可执行文件符号表；macOS 下 qi 已由 Cargo profile.release
+          # 的 strip = "symbols" 处理，避免外部 strip 误删 LLVM C++ weak-def 符号导致 dyld 崩溃。
+          if [ "$RUNNER_OS" != "macOS" ]; then
+            strip pkg/bin/qi pkg/bin/qipkg 2>/dev/null || true
+          fi
           if [ "$RUNNER_OS" = "macOS" ]; then
             # 捆绑 homebrew 动态库(z3/zstd 等 LLVM 连带依赖)+ rpath 化,
             # 无 homebrew 的 mac 也能跑(与 qi-installer 同法)

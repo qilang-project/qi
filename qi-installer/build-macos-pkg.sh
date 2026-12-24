@@ -175,8 +175,6 @@ if [ -n "$FROM_PREFIX" ]; then
     fi
 
     cp -R "$FROM_PREFIX/lib/qi/." "$PKG_ROOT/usr/local/lib/qi/"
-    strip "$PKG_ROOT/usr/local/bin/qi" 2>/dev/null || true
-    [ "$HAS_QIPKG" = true ] && strip "$PKG_ROOT/usr/local/bin/qipkg" 2>/dev/null || true
     bundle_homebrew_dylibs "$PKG_ROOT/usr/local/bin/qi" "$PKG_ROOT/usr/local/lib/qi"
     if [ "$HAS_QIPKG" = true ]; then
         sign_macho "$PKG_ROOT/usr/local/bin/qipkg"
@@ -206,7 +204,6 @@ else
         cp "$QI_DIR/qi-runtime/wasm/target/wasm32-wasip1/release/libqi_runtime_wasm.a" "$PKG_ROOT/usr/local/lib/qi/libqi_runtime_wasm.a"
         HAS_WASM=true
     fi
-    strip "$PKG_ROOT/usr/local/bin/qi" 2>/dev/null || true
     bundle_homebrew_dylibs "$PKG_ROOT/usr/local/bin/qi" "$PKG_ROOT/usr/local/lib/qi"
 fi
 
