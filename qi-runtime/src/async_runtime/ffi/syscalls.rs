@@ -111,6 +111,13 @@ pub struct LinuxEpoll {
 }
 
 #[cfg(target_os = "linux")]
+impl Default for LinuxEpoll {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(target_os = "linux")]
 impl LinuxEpoll {
     pub fn new() -> Self {
         Self {
@@ -174,6 +181,7 @@ impl MacOsKqueue {
     }
 }
 
+#[cfg(target_os = "macos")]
 impl Default for MacOsKqueue {
     fn default() -> Self {
         Self::new()
@@ -184,6 +192,13 @@ impl Default for MacOsKqueue {
 #[cfg(target_os = "windows")]
 pub struct WindowsIocp {
     inner: GenericEventLoop,
+}
+
+#[cfg(target_os = "windows")]
+impl Default for WindowsIocp {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 #[cfg(target_os = "windows")]

@@ -16,7 +16,7 @@ pub mod reserved;
 pub mod span;
 
 // Include the generated LALRPOP parser
-#[allow(clippy::large_enum_variant)]
+#[allow(clippy::all)] // generated code
 mod grammar {
     include!(concat!(env!("OUT_DIR"), "/parser/grammar.rs"));
 }
