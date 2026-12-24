@@ -373,9 +373,10 @@ mod pool {
         threads: AtomicUsize,
         waiting: AtomicUsize,
         shutdown: AtomicBool,
-        /// Tracks idle `Box<Conn>` pointers currently armed in `poller` so `Pool::drop`
-        /// can close and free them without leaks once all worker threads have exited.
-        idle_conns: Mutex<HashMap<i32, usize>>,
+        /// Tracks live `Box<Conn>` pointers from `add` until `Close`/`Gone`/`Broken` so
+        /// `Pool::drop` can close and free remaining idle connections after all workers exit,
+        /// with ZERO mutex locks on the per-request keep-alive hot path.
+        live_conns: Mutex<HashMap<i32, usize>>,
         monitor: OnceLock<std::thread::Thread>,
         monitor_asleep: AtomicBool,
     }
@@ -403,7 +404,7 @@ mod pool {
                 threads: AtomicUsize::new(0),
                 waiting: AtomicUsize::new(0),
                 shutdown: AtomicBool::new(false),
-                idle_conns: Mutex::new(HashMap::new()),
+                live_conns: Mutex::new(HashMap::new()),
                 monitor: OnceLock::new(),
                 monitor_asleep: AtomicBool::new(false),
             });
@@ -440,20 +441,20 @@ mod pool {
             let fd = conn.fd;
             let ptr = Box::into_raw(Box::new(conn)) as usize;
             {
-                let mut idle = self
+                let mut live = self
                     .shared
-                    .idle_conns
+                    .live_conns
                     .lock()
                     .unwrap_or_else(|e| e.into_inner());
-                idle.insert(fd, ptr);
+                live.insert(fd, ptr);
             }
             if !self.shared.poller.add(fd, ptr) {
-                let mut idle = self
+                let mut live = self
                     .shared
-                    .idle_conns
+                    .live_conns
                     .lock()
                     .unwrap_or_else(|e| e.into_inner());
-                idle.remove(&fd);
+                live.remove(&fd);
                 // SAFETY: registration failed, ownership remains here.
                 unsafe { Box::from_raw(ptr as *mut Conn) }.close();
             }
@@ -477,12 +478,12 @@ mod pool {
             }
             // Only reclaim remaining idle connections once all workers have exited.
             if self.shared.threads.load(SeqCst) == 0 {
-                let mut idle = self
+                let mut live = self
                     .shared
-                    .idle_conns
+                    .live_conns
                     .lock()
                     .unwrap_or_else(|e| e.into_inner());
-                for (_, ptr) in idle.drain() {
+                for (_, ptr) in live.drain() {
                     // SAFETY: no worker threads remain, so no concurrent access to poller pointers.
                     unsafe { Box::from_raw(ptr as *mut Conn) }.close();
                 }
@@ -517,13 +518,21 @@ mod pool {
             ok
         }
 
+        fn untrack(&self, fd: i32, ptr: usize) {
+            let mut live = self.live_conns.lock().unwrap_or_else(|e| e.into_inner());
+            if live.get(&fd) == Some(&ptr) {
+                live.remove(&fd);
+            }
+        }
+
         fn work(&self, slot: usize) {
             let slot = &self.slots[slot];
             let mut scratch = vec![0u8; SCRATCH];
-            let mut rearm: Option<Box<Conn>> = None;
+            let mut rearm: Option<(Box<Conn>, usize)> = None;
             loop {
                 if self.shutdown.load(SeqCst) {
-                    if let Some(conn) = rearm.take() {
+                    if let Some((conn, ptr)) = rearm.take() {
+                        self.untrack(conn.fd, ptr);
                         conn.close();
                     }
                     self.threads.fetch_sub(1, SeqCst);
@@ -531,12 +540,9 @@ mod pool {
                     return;
                 }
                 self.waiting.fetch_add(1, SeqCst);
-                let back = rearm.take().map(|c| {
+                let back = rearm.take().map(|(c, _)| {
                     let fd = c.fd;
-                    let ptr = Box::into_raw(c) as usize;
-                    let mut idle = self.idle_conns.lock().unwrap_or_else(|e| e.into_inner());
-                    idle.insert(fd, ptr);
-                    (fd, ptr)
+                    (fd, Box::into_raw(c) as usize)
                 });
                 let got = self.poller.wait(back, IDLE_EXIT);
                 let was_last = self.waiting.fetch_sub(1, SeqCst) == 1;
@@ -560,13 +566,8 @@ mod pool {
                 };
                 // SAFETY: pointer came from Box::into_raw; one-shot event guarantees sole ownership.
                 let mut conn = unsafe { Box::from_raw(ptr as *mut Conn) };
-                {
-                    let mut idle = self.idle_conns.lock().unwrap_or_else(|e| e.into_inner());
-                    if idle.get(&conn.fd) == Some(&ptr) {
-                        idle.remove(&conn.fd);
-                    }
-                }
                 if broken || self.shutdown.load(SeqCst) {
+                    self.untrack(conn.fd, ptr);
                     conn.close();
                     continue;
                 }
@@ -575,9 +576,14 @@ mod pool {
                     self.wake_monitor();
                 }
                 match conn.drive(&self.svc, &mut scratch) {
-                    Next::Wait => rearm = Some(conn),
-                    Next::Close => conn.close(),
-                    Next::Gone => {}
+                    Next::Wait => rearm = Some((conn, ptr)),
+                    Next::Close => {
+                        self.untrack(conn.fd, ptr);
+                        conn.close();
+                    }
+                    Next::Gone => {
+                        self.untrack(conn.fd, ptr);
+                    }
                 }
                 slot.fetch_add(1, SeqCst); // 奇 → 偶
             }
