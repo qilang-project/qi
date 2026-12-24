@@ -47,7 +47,7 @@ jobs:
       - run: make test-runtime
 
   integration:
-    name: Integration tests + fuzz
+    name: Integration tests
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
@@ -56,7 +56,17 @@ jobs:
         with:
           cache: integration
       - run: make -j2 build runtime
-      - run: make integration fuzz
+      - run: make integration
+
+  # main 的合并规则认的是这个名字，所以三个测试 job 在这里汇总。改名要同时改规则。
+  tests:
+    name: Unit + integration tests
+    needs: [unit, runtime, integration]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: test "${{ needs.unit.result }} ${{ needs.runtime.result }} ${{ needs.integration.result }}" = "success success success"
 
   suites:
     name: Language suites
@@ -74,7 +84,7 @@ jobs:
           regress typecheck rc run pkg stdlib build-cache ffi-link bindgen examples debuginfo
 
   wasm-grpc:
-    name: Wasm + gRPC
+    name: Wasm + gRPC + fuzz
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
@@ -95,7 +105,7 @@ jobs:
       - run: cd qi-runtime/wasm && cargo build --release --target wasm32-wasip1
         env:
           CARGO_PROFILE_RELEASE_OPT_LEVEL: z
-      - run: make -j2 --output-sync=target wasm grpc
+      - run: make -j3 --output-sync=target wasm grpc fuzz
 
   clippy:
     name: Clippy (lib)
