@@ -219,6 +219,10 @@ cargo build --workspace --release
 
 Brand logos, icons, and mascot assets (**Xiao Qi / 小奇**) are available in [`assets/brand/`](assets/brand/).
 
+## Code Signing Policy
+
+See [Code Signing Policy (`CODE_SIGNING.md`)](CODE_SIGNING.md) for official release provenance, verification steps, and security reporting.
+
 ## License
 
 Licensed under [MITNC-1.0 (MIT + NO CLAUDE License)](LICENSE).

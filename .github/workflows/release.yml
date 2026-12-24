@@ -415,6 +415,8 @@ jobs:
     # release-dryrun/** 分支只演练构建和打包
     if: github.ref_type == 'tag'
     runs-on: ubuntu-22.04
+    env:
+      HAS_SIGNPATH: ${{ secrets.SIGNPATH_API_TOKEN != '' && secrets.SIGNPATH_ORGANIZATION_ID != '' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -423,6 +425,37 @@ jobs:
         with:
           path: artifacts
           merge-multiple: true
+
+      # SignPath Foundation 免费开源代码签名（审批通过并配置 SIGNPATH_* Secrets 后自动启用）
+      - name: Locate Windows artifact ID for SignPath
+        if: env.HAS_SIGNPATH == 'true'
+        id: win_artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          AID=$(gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/artifacts" \
+            --jq '.artifacts[] | select(.name=="dist-x86_64-pc-windows-msvc") | .id' | head -1)
+          test -n "$AID"
+          echo "id=$AID" >> "$GITHUB_OUTPUT"
+
+      - name: Sign Windows release artifacts (SignPath Foundation)
+        if: env.HAS_SIGNPATH == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ secrets.SIGNPATH_PROJECT_SLUG || 'qi' }}
+          signing-policy-slug: ${{ secrets.SIGNPATH_POLICY_SLUG || 'release-signing' }}
+          github-artifact-id: ${{ steps.win_artifact.outputs.id }}
+          wait-for-completion: true
+          output-artifact-directory: signed-win
+
+      - name: Replace unsigned Windows assets with SignPath-signed outputs
+        if: env.HAS_SIGNPATH == 'true'
+        run: |
+          if [ -d signed-win ]; then
+            find signed-win -type f \( -name '*.msi' -o -name '*.zip' \) -exec cp -f {} artifacts/ \;
+          fi
 
       - name: Create release
         uses: softprops/action-gh-release@v2

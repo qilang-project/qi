@@ -219,6 +219,10 @@ cargo build --workspace --release
 
 品牌 Logo、文件图标与吉祥物 **小奇（Xiao Qi）** 的完整矢量与位图资源位于 [`assets/brand/`](assets/brand/)。
 
+## 代码签名策略
+
+官方发行版的构建来源、签名验证与安全反馈见 [代码签名策略（CODE_SIGNING.md）](CODE_SIGNING.md)。
+
 ## 许可证
 
 本项目采用 [MITNC-1.0 (MIT + NO CLAUDE License)](LICENSE) 协议。

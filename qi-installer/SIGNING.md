@@ -43,7 +43,18 @@ gh secret set APPLE_TEAM_ID -R qilang-project/qi          # 10 位 Team ID（如
 
 ## 二、Windows：Authenticode 签名（Smart App Control / WDAC 放行）
 
-`release.yml` 在打包 `.zip` / `.msi` 前先签 `qi.exe` 与 `奇.exe`，产出 `qi-windows-x64.msi` 后再签 `.msi`，最后运行 `Get-AuthenticodeSignature` 强制校验。支持三种签名后端（按优先级自动匹配）：
+`release.yml` 支持四种签名后端（按已配置 Secret 自动启用）：
+
+### 方式 0：SignPath Foundation（开源项目免费）
+> 申请入口：<https://signpath.org/>（审批通过后在 SignPath 控制台创建 Project `qi` 与 Signing Policy `release-signing`，Artifact Configuration 设为签发 `dist-x86_64-pc-windows-msvc` 内的 `.zip` 与 `.msi`）。
+
+```bash
+gh secret set SIGNPATH_API_TOKEN -R qilang-project/qi
+gh secret set SIGNPATH_ORGANIZATION_ID -R qilang-project/qi
+# 可选（默认值分别为 qi 和 release-signing）：
+# gh secret set SIGNPATH_PROJECT_SLUG -R qilang-project/qi
+# gh secret set SIGNPATH_POLICY_SLUG -R qilang-project/qi
+```
 
 ### 方式 1：Azure Artifact Signing（微软官方，$9.99/月，Smart App Control 秒过）
 > 适用于支持地区的企业/个人主体（美/加/欧/英/日/韩/新等）。
