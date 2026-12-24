@@ -13,6 +13,7 @@
 #   make integration      tests/*.rs 集成测试（含标准库 奇语/FFI 对拍）
 #   make typecheck        类型检查红码 + 绿码
 #   make rc               引用计数回归
+#   make run              `qi run` / `check-run` 的输入输出、退出码、清理
 #   make pkg              `qi 包` 端到端（本机假注册中心，要 python3）
 #   make stdlib           纯奇语标准库套件（要 qi-test 仓）
 #   make regress          codegen 回归
@@ -25,7 +26,7 @@
 #   make grpc             gRPC 全套互通验收（要 qi-grpc 仓）
 #   make gui-smoke        GUI 冒烟（要显示环境 + GUI 版运行时，不进 ci；CI 里是单独的 job）
 #   make gui-archive      运行时归档选择（CLI 程序链普通版、GUI 程序链 GUI 版，不开窗）
-#   make ci               CI 跑的全部（= check naming test integration typecheck rc pkg stdlib regress build-cache ffi-link bindgen examples debuginfo fuzz grpc wasm）
+#   make ci               CI 跑的全部（= check naming test integration typecheck rc run pkg stdlib regress build-cache ffi-link bindgen examples debuginfo fuzz grpc wasm）
 #   make install          装到 /usr/local（同步编译器 + 运行时归档）
 #   make release V=2026.07.29-2   全量门禁 → 改版本号 → 提交 → 打 tag
 #   make push-release V=…         推 tag（触发 Release workflow）
@@ -108,7 +109,7 @@ check-llvm:
 	       exit 1 ;; \
 	  esac
 
-.PHONY: help build runtime runtime-gui test integration typecheck rc pkg stdlib regress build-cache ffi-link bindgen examples debuginfo fuzz grpc gui-smoke gui-archive check lint-strict ci install \
+.PHONY: help build runtime runtime-gui test integration typecheck rc run pkg stdlib regress build-cache ffi-link bindgen examples debuginfo fuzz grpc gui-smoke gui-archive check lint-strict ci install \
         release push-release clean version check-llvm
 
 help:
@@ -155,6 +156,9 @@ typecheck: build $(RUNTIME_LIB)
 
 rc: build $(RUNTIME_LIB)
 	QI_RUNTIME_LIB=$(RUNTIME_LIB) bash tests/rc回归/断言.sh $(QI)
+
+run: build $(RUNTIME_LIB)
+	QI_RUNTIME_LIB=$(RUNTIME_LIB) bash tests/运行/断言.sh $(QI)
 
 pkg: build $(RUNTIME_LIB)
 	QI_RUNTIME_LIB=$(RUNTIME_LIB) bash tests/包管理/断言.sh $(QI)
@@ -308,7 +312,7 @@ lint-strict:
 # 那两个 job 用浮动 @stable，装不到 1.92.0，fmt-check 的守卫直接 exit 1。
 # 发布路径由 `make release` 单独带一道 fmt-check（那是本机跑，有 1.92.0）。
 # 本地提交前想全查一遍：make fmt-check ci
-ci: check-llvm check naming test integration typecheck rc pkg stdlib regress build-cache ffi-link bindgen examples debuginfo fuzz grpc wasm
+ci: check-llvm check naming test integration typecheck rc run pkg stdlib regress build-cache ffi-link bindgen examples debuginfo fuzz grpc wasm
 
 install: build $(RUNTIME_LIB)
 	QI_PREFIX=$(PREFIX) bash scripts/同步本地构建.sh --跳过构建
