@@ -31,7 +31,7 @@
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 // GUI 特性开启时把 qi-gui 拉入链接图，使其 #[no_mangle] qi_gui_*_impl 符号
-// 编入 libqi_runtime.a（供 stdlib::gui_ffi 的包装转调，含老 tao API 与 egui 控件层）。
+// 编入 libqi_runtime.a（供 stdlib::gui_ffi 的包装转调，含 egui 控件层与音频）。
 #[cfg(feature = "gui")]
 extern crate qi_gui;
 
@@ -190,7 +190,7 @@ mod tests {
         // Test printing (should not panic)
         assert!(io.print("Hello").is_ok());
         assert!(io.println_int(42).is_ok());
-        assert!(io.println_float(3.14).is_ok());
+        assert!(io.println_float(3.25).is_ok());
     }
 
     #[test]
