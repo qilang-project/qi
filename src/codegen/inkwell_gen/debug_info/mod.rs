@@ -547,7 +547,7 @@ impl<'ctx> CodegenBackend<'ctx> {
 /// 这一层就够（表达式级位置见模块头的取舍说明）。
 ///
 /// 拿不到 span 的返回 None：调用方保持上一条语句的位置，不发假行号。
-fn stmt_span(node: &AstNode) -> Option<Span> {
+pub(super) fn stmt_span(node: &AstNode) -> Option<Span> {
     use AstNode::*;
     let s = match node {
         VarDecl(x) => x.span,

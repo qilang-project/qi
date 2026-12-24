@@ -252,7 +252,9 @@ impl UnitChecker {
                 None // 闭包值类型（函数值）→ 未知（间接调用一律沉默）
             }
             AstNode::MatchExpr(m) => {
-                self.infer_expr(&m.value);
+                if let Some(scrutinee) = self.infer_expr(&m.value) {
+                    self.check_enum_match(m, &scrutinee);
+                }
                 let mut result: Inferred = None;
                 for arm in &m.arms {
                     self.push_scope();
@@ -766,6 +768,9 @@ impl UnitChecker {
         let obj_ty = self.infer_expr(&mc.object);
         for a in &mc.arguments {
             self.infer_expr(a);
+        }
+        if let Some(receiver) = &obj_ty {
+            self.check_method_exists(mc, receiver, method);
         }
         match obj_ty {
             Some(TypeNode::DictType(d)) => match method {

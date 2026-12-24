@@ -120,8 +120,13 @@ struct ProgramAliasMap {
     pkg_alias: HashMap<String, String>,
 }
 
+/// File and span of the statement whose codegen failed. Shared with `compile_to_objects`,
+/// which outlives the backend and adds the location to the error text.
+type ErrorSite = std::rc::Rc<std::cell::RefCell<Option<(String, crate::lexer::Span)>>>;
+
 struct CodegenBackend<'ctx> {
     ctx: &'ctx Context,
+    error_site: ErrorSite,
     /// DWARF 调试信息状态（None = 本次编译不生成调试信息）。
     ///
     /// **必须声明在 module 之前**：结构体字段按声明顺序析构，而
@@ -269,6 +274,7 @@ impl<'ctx> CodegenBackend<'ctx> {
         let builder = ctx.create_builder();
         Self {
             ctx,
+            error_site: ErrorSite::default(),
             debug: None,
             debug_enabled,
             module,
@@ -1153,12 +1159,53 @@ pub fn compile_to_objects(
     lib_mode: bool,
     with_debug: bool,
 ) -> Result<(Vec<CExportInfo>, Vec<std::path::PathBuf>), String> {
+    let error_site = ErrorSite::default();
+    compile_to_objects_inner(
+        programs,
+        out,
+        target,
+        arch,
+        opt,
+        lib_mode,
+        with_debug,
+        error_site.clone(),
+    )
+    .map_err(|message| match error_site.take() {
+        Some((file, span)) => locate_error(&message, &file, span),
+        None => message,
+    })
+}
+
+/// Prefixes a codegen error with `file:line:column`.
+fn locate_error(message: &str, file: &str, span: crate::lexer::Span) -> String {
+    let shown = crate::semantic::diag_render::display_path(file);
+    match std::fs::read_to_string(file) {
+        Ok(source) => {
+            let (line, column) = crate::parser::span::offset_to_line_col(&source, span.start);
+            format!("{shown}:{line}:{column} {message}")
+        }
+        Err(_) => format!("{shown} {message}"),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compile_to_objects_inner(
+    programs: &[Program],
+    out: &Path,
+    target: CompilationTarget,
+    arch: Option<&str>,
+    opt: crate::config::OptimizationLevel,
+    lib_mode: bool,
+    with_debug: bool,
+    error_site: ErrorSite,
+) -> Result<(Vec<CExportInfo>, Vec<std::path::PathBuf>), String> {
     if programs.is_empty() {
         return Err("没有可编译的模块".to_string());
     }
     let t = std::time::Instant::now();
     let ctx = Context::create();
     let mut backend_val = CodegenBackend::new(&ctx, with_debug);
+    backend_val.error_site = error_site;
 
     // 目标机/数据布局要在**任何 codegen 之前**定好。原先它排在最后，够用是因为
     // 之前没人在生成期问过「这个结构体的第 k 个字段在第几字节」；复合类型的
