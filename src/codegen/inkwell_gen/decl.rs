@@ -225,17 +225,23 @@ impl<'ctx> CodegenBackend<'ctx> {
             }
         }
 
-        // 包里已有**别的文件**的同名函数、又放不进同一个重载集（元数相同 / 返回类型不同 /
-        // 有默认参数或变参）→ 我是私有的，我走文件符号。放得进的照旧进重载集：
-        // Qi 允许跨文件调用别人的私有函数，不能把它们藏起来。
+        // If another file already declared a function with the same name in this package and
+        // cannot share an overload set (same arity, different return type, or default/variadic),
+        // isolate this private function under a file-scoped symbol.
         if let (Some(pkg), true, false) = (self.current_pkg.clone(), def_is_private, use_file_sym) {
             let clashes = self
                 .symbol
                 .fns_by_pkg
                 .get(&(pkg.clone(), f.name.clone()))
                 .is_some_and(|v| {
-                    v.iter()
-                        .any(|s| s.params.len() == arity || s.ret != ret_type)
+                    v.iter().any(|s| {
+                        s.params.len() == arity
+                            || s.ret != ret_type
+                            || def_has_default
+                            || def_is_variadic
+                            || self.symbol.fn_defaults.contains_key(&f.name)
+                            || self.symbol.fn_variadic.contains(&f.name)
+                    })
                 });
             let same_file = self
                 .fn_first_file
@@ -282,6 +288,14 @@ impl<'ctx> CodegenBackend<'ctx> {
                     }
                 }
             }
+        }
+
+        if use_file_sym && self.symbol.own_private_sig(&f.name, arity).is_some() {
+            let pkg = self.current_pkg.as_deref().unwrap_or("");
+            return Err(format!(
+                "函数「{name}」在包「{pkg}」的同一文件里重复定义了形参个数为 {arity} 的私有函数。",
+                name = f.name,
+            ));
         }
 
         // 包内唯一符号：把元数纳入 mangle —— 不同元数的重载得到互异 LLVM 符号，

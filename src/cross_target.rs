@@ -25,7 +25,7 @@ pub fn ensure_buildable(config: &CompilerConfig) -> Result<(), String> {
     )
 }
 
-/// Fails if a program built for the configured target cannot run on this machine.
+/// Fails if a program built for the configured target cannot run on this machine (allows Wasm for `qi run`).
 pub fn ensure_runnable(config: &CompilerConfig) -> Result<(), String> {
     ensure_buildable(config)?;
     let (target, arch) = (config.target_platform, config.target_arch.as_deref());
@@ -39,6 +39,22 @@ pub fn ensure_runnable(config: &CompilerConfig) -> Result<(), String> {
         host_label(THIS_MACHINE),
         arch.map(|a| format!(" --arch {a}")).unwrap_or_default(),
     ))
+}
+
+/// Fails if the target cannot execute natively on this machine (used by `qi test` / `qi debug`).
+pub fn ensure_host_runnable(config: &CompilerConfig) -> Result<(), String> {
+    ensure_buildable(config)?;
+    let (target, arch) = (config.target_platform, config.target_arch.as_deref());
+    if is_host(THIS_MACHINE, target, arch) {
+        return Ok(());
+    }
+    if target == CompilationTarget::Wasm {
+        return Err(
+            "WebAssembly 目标暂不支持 test / debug；请使用 `qi --target wasm run` 或去掉 --target wasm。"
+                .to_string(),
+        );
+    }
+    ensure_runnable(config)
 }
 
 fn check_build(

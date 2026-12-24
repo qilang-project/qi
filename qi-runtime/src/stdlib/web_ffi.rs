@@ -924,49 +924,35 @@ pub extern "C" fn qi_web_request_is_complete(bytes_handle: i64) -> i64 {
     .unwrap_or(0)
 }
 
-/// 在 ASCII headers 字节串里 case-insensitive 找 Content-Length 数值
-/// 返回 None 表示无该头或解析失败
+/// Anchored line-by-line scan for `Content-Length:` across HTTP headers.
+/// Returns the maximum declared value if multiple headers are present so body-limit
+/// checks cannot be bypassed by duplicate `Content-Length` or `X-Content-Length`.
 fn find_content_length(headers: &[u8]) -> Option<usize> {
     const NEEDLE: &[u8] = b"content-length:";
-    if headers.len() < NEEDLE.len() {
-        return None;
-    }
-    let mut i = 0usize;
-    while i + NEEDLE.len() <= headers.len() {
-        // ASCII case-insensitive 比较：把每个字节按需 |= 0x20
-        let mut matched = true;
-        for k in 0..NEEDLE.len() {
-            let b = headers[i + k];
-            let bl = if b.is_ascii_uppercase() { b | 0x20 } else { b };
-            if bl != NEEDLE[k] {
-                matched = false;
-                break;
+    let mut max_cl: Option<usize> = None;
+    for raw in headers.split(|&b| b == b'\n') {
+        let line = raw.strip_suffix(b"\r").unwrap_or(raw);
+        if line.len() > NEEDLE.len() && line[..NEEDLE.len()].eq_ignore_ascii_case(NEEDLE) {
+            let mut v = &line[NEEDLE.len()..];
+            while matches!(v.first(), Some(b' ' | b'\t')) {
+                v = &v[1..];
             }
-        }
-        if matched {
-            // 跳过冒号后的空白
-            let mut j = i + NEEDLE.len();
-            while j < headers.len() && (headers[j] == b' ' || headers[j] == b'\t') {
-                j += 1;
-            }
-            // 解析数字
             let mut n: usize = 0;
             let mut got = false;
-            while j < headers.len() && headers[j].is_ascii_digit() {
-                n = n
-                    .saturating_mul(10)
-                    .saturating_add((headers[j] - b'0') as usize);
-                j += 1;
-                got = true;
+            for &b in v {
+                if b.is_ascii_digit() {
+                    n = n.saturating_mul(10).saturating_add((b - b'0') as usize);
+                    got = true;
+                } else {
+                    break;
+                }
             }
             if got {
-                return Some(n);
+                max_cl = Some(max_cl.map_or(n, |prev| prev.max(n)));
             }
-            return None;
         }
-        i += 1;
     }
-    None
+    max_cl
 }
 
 /// Inspect an incrementally buffered HTTP/1.1 request without allocating the body.

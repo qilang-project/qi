@@ -67,6 +67,26 @@ pub extern "C" fn qi_task_ramp_begin() {
     RAMP_SAVED.with(|r| r.borrow_mut().push(saved));
 }
 
+/// Current depth of `RAMP_SAVED` on this thread (recorded by `try` frames for unwind).
+pub fn ramp_depth() -> usize {
+    RAMP_SAVED.with(|r| r.borrow().len())
+}
+
+/// Unwinds any unfinished coroutine ramps pushed after `depth` (e.g. when a ramp
+/// throws before its first suspend) and restores the caller's task locals.
+pub fn unwind_ramps_to(depth: usize) {
+    let mut restored: Option<TaskLocals> = None;
+    RAMP_SAVED.with(|r| {
+        let mut stack = r.borrow_mut();
+        while stack.len() > depth {
+            restored = stack.pop();
+        }
+    });
+    if let Some(caller) = restored {
+        let _ = swap(caller);
+    }
+}
+
 /// Ends the ramp: returns the coroutine's values and restores the caller's.
 pub fn ramp_end() -> TaskLocals {
     match RAMP_SAVED.with(|r| r.borrow_mut().pop()) {

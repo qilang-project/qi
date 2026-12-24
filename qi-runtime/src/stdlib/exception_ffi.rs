@@ -61,8 +61,8 @@ unsafe fn platform_setjmp(buf: *mut u8) -> i32 {
 }
 
 thread_local! {
-    /// 当前线程的异常 frame 栈（jmp_buf 指针）
-    static EXC_STACK: RefCell<Vec<*mut u8>> = const { RefCell::new(Vec::new()) };
+    /// 当前线程的异常 frame 栈（jmp_buf 指针 + 进入 try 时的 RAMP_SAVED 深度）
+    static EXC_STACK: RefCell<Vec<(*mut u8, usize)>> = const { RefCell::new(Vec::new()) };
     /// 当前线程最近一次抛出的错误消息
     static LAST_ERROR: RefCell<String> = const { RefCell::new(String::new()) };
     /// 当前线程是否正在执行一个 goroutine 体（spawn wrapper 设置）
@@ -175,14 +175,15 @@ pub extern "C" fn qi_exc_goroutine_take() -> *mut c_char {
 }
 
 fn push_frame(ptr: *mut u8) {
-    EXC_STACK.with(|s| s.borrow_mut().push(ptr));
+    let depth = crate::stdlib::task_local_ffi::ramp_depth();
+    EXC_STACK.with(|s| s.borrow_mut().push((ptr, depth)));
 }
 
 fn pop_frame_ptr() -> Option<*mut u8> {
-    EXC_STACK.with(|s| s.borrow_mut().pop())
+    EXC_STACK.with(|s| s.borrow_mut().pop().map(|(ptr, _)| ptr))
 }
 
-fn top_frame() -> Option<*mut u8> {
+fn top_frame() -> Option<(*mut u8, usize)> {
     EXC_STACK.with(|s| s.borrow().last().copied())
 }
 
@@ -271,7 +272,8 @@ pub extern "C-unwind" fn qi_exc_throw(msg: *const c_char) -> ! {
 /// 约 16MB/s）。它不是 RC 分配，`QI_RC_REPORT` 看不见 —— 只有 RSS 采样能发现。
 /// 所以：先判分支，只在**会正常返回或走 unwind** 的分支里才去取消息。
 fn throw_with() -> ! {
-    if let Some(ptr) = top_frame() {
+    if let Some((ptr, ramp_depth)) = top_frame() {
+        crate::stdlib::task_local_ffi::unwind_ramps_to(ramp_depth);
         unsafe { longjmp(ptr, 1) }
     }
     // 以下两条都不经 longjmp：panic 走正常 unwind（Drop 会跑），abort 前进程即死。
@@ -334,7 +336,7 @@ pub(crate) fn run_catching_qi_exception(
 
     EXC_STACK.with(|s| {
         let mut stack = s.borrow_mut();
-        for ptr in stack.drain(..) {
+        for (ptr, _) in stack.drain(..) {
             unsafe { std::alloc::dealloc(ptr, frame_layout()) };
         }
         *stack = saved_stack;
@@ -359,7 +361,7 @@ fn run_catching_inner(
     // 精确移除栈底哨兵帧（它在栈上，绝不 dealloc）
     EXC_STACK.with(|s| {
         let mut stack = s.borrow_mut();
-        if let Some(pos) = stack.iter().rposition(|&p| p == ptr) {
+        if let Some(pos) = stack.iter().rposition(|&(p, _)| p == ptr) {
             stack.remove(pos);
         }
     });

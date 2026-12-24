@@ -54,6 +54,7 @@ enum Next {
 
 impl Conn {
     fn new(stream: std::net::TcpStream) -> Option<Self> {
+        let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(30)));
         #[cfg(unix)]
         let fd = std::os::fd::AsRawFd::as_raw_fd(&stream);
         let tcp = Arc::new(Mutex::new(TcpConnection::from_stream(stream).ok()?));
@@ -88,7 +89,15 @@ impl Conn {
         #[cfg(not(unix))]
         {
             let mut tcp = self.tcp.lock().unwrap_or_else(|e| e.into_inner());
-            tcp.read(buf).map_err(std::io::Error::other)
+            tcp.read(buf).map_err(|e| {
+                if e.contains("timed out") || e.contains("would block") {
+                    std::io::Error::new(std::io::ErrorKind::WouldBlock, e)
+                } else if e.contains("interrupted") {
+                    std::io::Error::new(std::io::ErrorKind::Interrupted, e)
+                } else {
+                    std::io::Error::other(e)
+                }
+            })
         }
     }
 
@@ -127,6 +136,9 @@ impl Conn {
                 let (used, next) = self.consume(svc, &data);
                 if used < data.len() {
                     data.drain(..used);
+                    if data.capacity() > 64 * 1024 && data.len() < 4096 {
+                        data.shrink_to(4096);
+                    }
                     self.pending = data;
                 }
                 next
@@ -146,6 +158,10 @@ impl Conn {
         let mut pos = 0;
         while pos < data.len() {
             let rest = &data[pos..];
+            if net::http1_header_exceeds_limit(rest) {
+                self.write_all(net::HTTP_413_RESPONSE);
+                return (data.len(), Next::Close);
+            }
             let Some(frame) = net::parse_http_frame_info(rest) else {
                 if net::http1_buffer_exceeds_limit(rest, svc.max_body) {
                     self.write_all(net::HTTP_413_RESPONSE);
@@ -153,6 +169,10 @@ impl Conn {
                 }
                 break;
             };
+            if frame.bad_request {
+                self.write_all(net::HTTP_400_RESPONSE);
+                return (data.len(), Next::Close);
+            }
             // 整条报文都没超过主体上限，主体就不可能超，省掉一遍头部扫描
             if frame.len > svc.max_body
                 && crate::stdlib::web_ffi::request_body_exceeds_limit(rest, svc.max_body)
@@ -196,13 +216,17 @@ impl Conn {
 
     fn hand_over(&self, svc: &Service, bytes: &[u8]) {
         let bytes = bytes_ffi::register_bytes(bytes.to_vec());
-        guarded(|| {
+        let ok = guarded(|| {
             let env = svc.takeover as *const c_void;
             let f: TakeoverFn = unsafe { crate::stdlib::closure_ffi::closure_trampoline(env) };
             f(env, svc.app as *const c_void, self.handle, bytes)
         });
-        // 正常返回时接管函数已经关过了；抛异常时靠这一下回收
-        self.close();
+        // Release bytes handle if takeover threw before consuming it (no-op if already freed).
+        bytes_ffi::free_bytes(bytes);
+        // Only force-close if takeover panicked/threw; on normal return takeover owns the socket.
+        if ok.is_none() {
+            self.close();
+        }
     }
 
     fn close(&self) {
@@ -330,15 +354,15 @@ mod pool {
 #[cfg(unix)]
 mod pool {
     use super::*;
+    use std::collections::HashMap;
     use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::*};
     use std::sync::OnceLock;
     use std::time::Duration;
 
-    const TICK: Duration = Duration::from_millis(1);
+    const TICK: Duration = Duration::from_millis(5);
     const IDLE_EXIT: Duration = Duration::from_secs(10);
 
-    /// 每个工作线程一格：0 = 空格子，偶数 = 在等事件，奇数 = 在忙。
-    /// 每次切换都 +1，所以监视线程两次看到同一个奇数，就是同一件事还没干完。
+    /// Per-worker state slot: 0 = empty, even = waiting, odd = busy.
     type Slot = AtomicU64;
 
     struct Shared {
@@ -348,11 +372,18 @@ mod pool {
         slots: Vec<Slot>,
         threads: AtomicUsize,
         waiting: AtomicUsize,
+        shutdown: AtomicBool,
+        /// Tracks idle `Box<Conn>` pointers currently armed in `poller` so `Pool::drop`
+        /// can close and free them without leaks once all worker threads have exited.
+        idle_conns: Mutex<HashMap<i32, usize>>,
         monitor: OnceLock<std::thread::Thread>,
         monitor_asleep: AtomicBool,
     }
 
-    pub struct Pool(Arc<Shared>);
+    pub struct Pool {
+        shared: Arc<Shared>,
+        monitor_handle: Option<std::thread::JoinHandle<()>>,
+    }
 
     impl Pool {
         pub fn start(svc: Service) -> Option<Self> {
@@ -371,6 +402,8 @@ mod pool {
                 slots: (0..max).map(|_| Slot::new(0)).collect(),
                 threads: AtomicUsize::new(0),
                 waiting: AtomicUsize::new(0),
+                shutdown: AtomicBool::new(false),
+                idle_conns: Mutex::new(HashMap::new()),
                 monitor: OnceLock::new(),
                 monitor_asleep: AtomicBool::new(false),
             });
@@ -381,26 +414,87 @@ mod pool {
                 return None;
             }
             let s = shared.clone();
-            let monitor = std::thread::Builder::new()
+            let monitor_handle = match std::thread::Builder::new()
                 .name("qi-web-mon".into())
                 .spawn(move || s.monitor())
-                .ok()?;
-            let _ = shared.monitor.set(monitor.thread().clone());
-            Some(Self(shared))
+            {
+                Ok(h) => h,
+                Err(_) => {
+                    shared.shutdown.store(true, SeqCst);
+                    shared.poller.wake_all();
+                    return None;
+                }
+            };
+            let _ = shared.monitor.set(monitor_handle.thread().clone());
+            Some(Self {
+                shared,
+                monitor_handle: Some(monitor_handle),
+            })
         }
 
         pub fn add(&self, conn: Conn) {
+            if self.shared.shutdown.load(SeqCst) {
+                conn.close();
+                return;
+            }
             let fd = conn.fd;
-            let ptr = Box::into_raw(Box::new(conn));
-            if !self.0.poller.add(fd, ptr as usize) {
-                // SAFETY: 没挂上去，所有权还在我们手里
-                unsafe { Box::from_raw(ptr) }.close();
+            let ptr = Box::into_raw(Box::new(conn)) as usize;
+            {
+                let mut idle = self
+                    .shared
+                    .idle_conns
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                idle.insert(fd, ptr);
+            }
+            if !self.shared.poller.add(fd, ptr) {
+                let mut idle = self
+                    .shared
+                    .idle_conns
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                idle.remove(&fd);
+                // SAFETY: registration failed, ownership remains here.
+                unsafe { Box::from_raw(ptr as *mut Conn) }.close();
+            }
+        }
+    }
+
+    impl Drop for Pool {
+        fn drop(&mut self) {
+            self.shared.shutdown.store(true, SeqCst);
+            self.shared.wake_monitor();
+            self.shared.poller.wake_all();
+            if let Some(h) = self.monitor_handle.take() {
+                let _ = h.join();
+            }
+            // Wait for workers to finish in-flight handlers before returning to caller
+            // (prevents UAF of Qi handler/takeover/app pointers on shutdown).
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while self.shared.threads.load(SeqCst) > 0 && std::time::Instant::now() < deadline {
+                self.shared.poller.wake_all();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            // Only reclaim remaining idle connections once all workers have exited.
+            if self.shared.threads.load(SeqCst) == 0 {
+                let mut idle = self
+                    .shared
+                    .idle_conns
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                for (_, ptr) in idle.drain() {
+                    // SAFETY: no worker threads remain, so no concurrent access to poller pointers.
+                    unsafe { Box::from_raw(ptr as *mut Conn) }.close();
+                }
             }
         }
     }
 
     impl Shared {
         fn spawn_worker(self: &Arc<Self>) -> bool {
+            if self.shutdown.load(SeqCst) {
+                return false;
+            }
             // 先占一格；格子满了 = 到线程上限
             let Some(slot) = self
                 .slots
@@ -428,20 +522,35 @@ mod pool {
             let mut scratch = vec![0u8; SCRATCH];
             let mut rearm: Option<Box<Conn>> = None;
             loop {
+                if self.shutdown.load(SeqCst) {
+                    if let Some(conn) = rearm.take() {
+                        conn.close();
+                    }
+                    self.threads.fetch_sub(1, SeqCst);
+                    slot.store(0, SeqCst);
+                    return;
+                }
                 self.waiting.fetch_add(1, SeqCst);
                 let back = rearm.take().map(|c| {
                     let fd = c.fd;
-                    (fd, Box::into_raw(c) as usize)
+                    let ptr = Box::into_raw(c) as usize;
+                    let mut idle = self.idle_conns.lock().unwrap_or_else(|e| e.into_inner());
+                    idle.insert(fd, ptr);
+                    (fd, ptr)
                 });
                 let got = self.poller.wait(back, IDLE_EXIT);
                 let was_last = self.waiting.fetch_sub(1, SeqCst) == 1;
                 let (ptr, broken) = match got {
+                    poller::Event::Shutdown => {
+                        self.threads.fetch_sub(1, SeqCst);
+                        slot.store(0, SeqCst);
+                        return;
+                    }
                     poller::Event::Ready(p) => (p, false),
                     poller::Event::Broken(p) => (p, true),
                     poller::Event::Again => continue,
                     poller::Event::Timeout => {
-                        // 其余等待的线程已经够用，多出来的退掉
-                        if self.waiting.load(SeqCst) >= self.base {
+                        if self.shutdown.load(SeqCst) || self.waiting.load(SeqCst) >= self.base {
                             self.threads.fetch_sub(1, SeqCst);
                             slot.store(0, SeqCst);
                             return;
@@ -449,9 +558,15 @@ mod pool {
                         continue;
                     }
                 };
-                // SAFETY: 指针来自 Box::into_raw；一次性触发保证同一时刻只有一个线程拿到它
+                // SAFETY: pointer came from Box::into_raw; one-shot event guarantees sole ownership.
                 let mut conn = unsafe { Box::from_raw(ptr as *mut Conn) };
-                if broken {
+                {
+                    let mut idle = self.idle_conns.lock().unwrap_or_else(|e| e.into_inner());
+                    if idle.get(&conn.fd) == Some(&ptr) {
+                        idle.remove(&conn.fd);
+                    }
+                }
+                if broken || self.shutdown.load(SeqCst) {
                     conn.close();
                     continue;
                 }
@@ -469,7 +584,7 @@ mod pool {
         }
 
         fn wake_monitor(&self) {
-            if self.monitor_asleep.load(SeqCst) && self.monitor_asleep.swap(false, SeqCst) {
+            if self.monitor_asleep.swap(false, SeqCst) {
                 if let Some(t) = self.monitor.get() {
                     t.unpark();
                 }
@@ -481,14 +596,17 @@ mod pool {
             let mut last = vec![0u64; self.slots.len()];
             let mut calm = 0;
             loop {
+                if self.shutdown.load(SeqCst) {
+                    return;
+                }
                 if self.waiting.load(SeqCst) > 0 {
                     calm += 1;
                     if calm > 10 {
                         self.monitor_asleep.store(true, SeqCst);
-                        // 标志立起来之前可能刚好变成 0，再看一眼才睡
-                        if self.waiting.load(SeqCst) > 0 {
-                            while self.monitor_asleep.load(SeqCst) {
-                                std::thread::park();
+                        // Re-check shutdown and waiting after setting sleep flag to avoid lost wakeups.
+                        if !self.shutdown.load(SeqCst) && self.waiting.load(SeqCst) > 0 {
+                            while self.monitor_asleep.load(SeqCst) && !self.shutdown.load(SeqCst) {
+                                std::thread::park_timeout(Duration::from_millis(50));
                             }
                         } else {
                             self.monitor_asleep.store(false, SeqCst);
@@ -497,6 +615,9 @@ mod pool {
                     }
                 } else {
                     calm = 0;
+                }
+                if self.shutdown.load(SeqCst) {
+                    return;
                 }
                 let mut stuck = 0;
                 for (slot, last) in self.slots.iter().zip(&mut last) {
@@ -526,6 +647,8 @@ mod pool {
             Ready(usize),
             /// 挂回去失败：连接还给调用方去关
             Broken(usize),
+            /// Shutdown wakeup signal
+            Shutdown,
             /// 被信号打断
             Again,
             Timeout,
@@ -533,13 +656,60 @@ mod pool {
 
         pub struct Poller {
             fd: i32,
+            wake_r: i32,
+            wake_w: i32,
+        }
+
+        fn make_wake_pipe() -> Option<(i32, i32)> {
+            let mut fds = [0i32; 2];
+            if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+                return None;
+            }
+            for &fd in &fds {
+                unsafe {
+                    libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+                    let flags = libc::fcntl(fd, libc::F_GETFL);
+                    if flags >= 0 {
+                        libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK);
+                    }
+                }
+            }
+            Some((fds[0], fds[1]))
+        }
+
+        impl Poller {
+            pub fn wake_all(&self) {
+                let byte = [1u8; 1];
+                let _ =
+                    unsafe { libc::write(self.wake_w, byte.as_ptr() as *const libc::c_void, 1) };
+            }
         }
 
         #[cfg(any(target_os = "linux", target_os = "android"))]
         impl Poller {
             pub fn new() -> Option<Self> {
                 let fd = unsafe { libc::epoll_create1(libc::EPOLL_CLOEXEC) };
-                (fd >= 0).then_some(Self { fd })
+                if fd < 0 {
+                    return None;
+                }
+                let Some((wake_r, wake_w)) = make_wake_pipe() else {
+                    unsafe { libc::close(fd) };
+                    return None;
+                };
+                // Level-triggered wakeup pipe (udata = 0) wakes every waiting worker on shutdown.
+                let mut ev = libc::epoll_event {
+                    events: libc::EPOLLIN as u32,
+                    u64: 0,
+                };
+                if unsafe { libc::epoll_ctl(fd, libc::EPOLL_CTL_ADD, wake_r, &mut ev) } != 0 {
+                    unsafe {
+                        libc::close(wake_r);
+                        libc::close(wake_w);
+                        libc::close(fd);
+                    }
+                    return None;
+                }
+                Some(Self { fd, wake_r, wake_w })
             }
 
             fn ctl(&self, op: i32, fd: i32, data: usize) -> bool {
@@ -562,6 +732,7 @@ mod pool {
                 }
                 let mut ev = libc::epoll_event { events: 0, u64: 0 };
                 match unsafe { libc::epoll_wait(self.fd, &mut ev, 1, timeout.as_millis() as i32) } {
+                    1 if ev.u64 == 0 => Event::Shutdown,
                     1 => Event::Ready(ev.u64 as usize),
                     0 => Event::Timeout,
                     _ => Event::Again,
@@ -573,10 +744,31 @@ mod pool {
         impl Poller {
             pub fn new() -> Option<Self> {
                 let fd = unsafe { libc::kqueue() };
-                if fd >= 0 {
-                    unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
+                if fd < 0 {
+                    return None;
                 }
-                (fd >= 0).then_some(Self { fd })
+                unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
+                let Some((wake_r, wake_w)) = make_wake_pipe() else {
+                    unsafe { libc::close(fd) };
+                    return None;
+                };
+                // Level-triggered wakeup pipe (udata = 0) wakes every waiting worker on shutdown.
+                let mut ev: libc::kevent = unsafe { std::mem::zeroed() };
+                ev.ident = wake_r as _;
+                ev.filter = libc::EVFILT_READ;
+                ev.flags = libc::EV_ADD;
+                ev.udata = std::ptr::null_mut();
+                if unsafe { libc::kevent(fd, &ev, 1, std::ptr::null_mut(), 0, std::ptr::null()) }
+                    != 0
+                {
+                    unsafe {
+                        libc::close(wake_r);
+                        libc::close(wake_w);
+                        libc::close(fd);
+                    }
+                    return None;
+                }
+                Some(Self { fd, wake_r, wake_w })
             }
 
             fn change(fd: i32, flags: u16, data: usize) -> libc::kevent {
@@ -608,17 +800,30 @@ mod pool {
                 let mut ev: libc::kevent = unsafe { std::mem::zeroed() };
                 match unsafe { libc::kevent(self.fd, changes, n, &mut ev, 1, &ts) } {
                     1 if ev.flags & libc::EV_ERROR != 0 => Event::Broken(ev.udata as usize),
+                    1 if (ev.udata as usize) == 0 => Event::Shutdown,
                     1 => Event::Ready(ev.udata as usize),
                     0 => Event::Timeout,
-                    // EINTR 时改动已经生效（kqueue(2)），连接已挂好，不用再还给调用方
-                    _ => Event::Again,
+                    // On EINTR the changelist was already applied; on other errors return Broken if rearming.
+                    _ => {
+                        let err = std::io::Error::last_os_error();
+                        if err.kind() != std::io::ErrorKind::Interrupted {
+                            if let Some((_, data)) = rearm {
+                                return Event::Broken(data);
+                            }
+                        }
+                        Event::Again
+                    }
                 }
             }
         }
 
         impl Drop for Poller {
             fn drop(&mut self) {
-                unsafe { libc::close(self.fd) };
+                unsafe {
+                    libc::close(self.wake_r);
+                    libc::close(self.wake_w);
+                    libc::close(self.fd);
+                }
             }
         }
     }

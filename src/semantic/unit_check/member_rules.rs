@@ -146,7 +146,22 @@ impl UnitChecker {
                         }
                         covered.insert(n);
                     }
-                    MatchPattern::EnumVariantPattern { variant_name, .. } => {
+                    MatchPattern::EnumVariantPattern {
+                        enum_name,
+                        variant_name,
+                        bindings,
+                    } => {
+                        if let Some(q) = enum_name {
+                            if q != name {
+                                self.report(TypeError::General {
+                                    message: format!(
+                                        "匹配：期望枚举 {name} 的变体，但写成了 {q}::{variant_name}"
+                                    ),
+                                    span: arm.span,
+                                });
+                                return;
+                            }
+                        }
                         if !variants.contains(variant_name) {
                             self.report(TypeError::General {
                                 message: format!(
@@ -157,7 +172,10 @@ impl UnitChecker {
                             });
                             return;
                         }
-                        if arm.guard.is_none() {
+                        let payload_irrefutable = bindings.iter().all(|b| {
+                            matches!(b, MatchPattern::Wildcard | MatchPattern::Binding(_))
+                        });
+                        if arm.guard.is_none() && payload_irrefutable {
                             covered.insert(variant_name);
                         }
                     }

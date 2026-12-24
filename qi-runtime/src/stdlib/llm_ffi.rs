@@ -2123,6 +2123,7 @@ fn open_stream_with_tape(
                 with_tools,
                 is_continuation,
             );
+            set_stream_error(session_handle, "");
             stream.cancel_token = session.cancel_token_handle();
             return Ok(stream);
         }

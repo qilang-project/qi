@@ -185,12 +185,16 @@ impl<'ctx> CodegenBackend<'ctx> {
         }
         for p in programs {
             self.set_current_pkg(p.package_name.clone());
+            self.set_current_file(p.source_path.clone());
             for stmt in &p.statements {
                 if let AstNode::FnDecl(f) = stmt {
                     if self.fn_should_coroutinize(f) {
                         let arity = f.parameters.len();
-                        let mangled =
-                            super::pkg_symbol_name(p.package_name.as_deref(), &f.name, arity);
+                        let mangled = if self.uses_file_scoped_symbol(&f.name, arity) {
+                            self.private_symbol_name(&f.name, arity)
+                        } else {
+                            super::pkg_symbol_name(p.package_name.as_deref(), &f.name, arity)
+                        };
                         self.coro_fns.insert(mangled);
                     }
                 }
@@ -290,7 +294,11 @@ impl<'ctx> CodegenBackend<'ctx> {
     /// `是协程函数` 时由 `生成函数体` 分派进来。
     pub(super) fn emit_coro_fn_body(&mut self, f: &FunctionDeclaration) -> Result<(), String> {
         let arity = f.parameters.len();
-        let mangled = super::pkg_symbol_name(self.current_pkg.as_deref(), &f.name, arity);
+        let mangled = if self.uses_file_scoped_symbol(&f.name, arity) {
+            self.private_symbol_name(&f.name, arity)
+        } else {
+            super::pkg_symbol_name(self.current_pkg.as_deref(), &f.name, arity)
+        };
         let func = self
             .module
             .get_function(&mangled)
