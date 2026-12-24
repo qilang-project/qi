@@ -16,6 +16,15 @@ ROOT="$(cd "$HERE/../../.." && pwd)"
 QI="${1:-$ROOT/target/debug/qi}"
 export QI_PACKAGES_PATH="$ROOT/qi_packages"
 
+# macOS 没有 GNU timeout（CI 的 macos runner 上也没有），没有就退化成不限时跑
+if command -v timeout >/dev/null 2>&1; then
+    run_limited() { timeout 120 "$@"; }
+elif command -v gtimeout >/dev/null 2>&1; then
+    run_limited() { gtimeout 120 "$@"; }
+else
+    run_limited() { "$@"; }
+fi
+
 total=0
 passed=0
 failed=0
@@ -33,10 +42,10 @@ check_one() {
     # ① 跑通（AI 原语文件只编译：运行需要在线 LLM 端点）
     local run_out run_rc
     if [ "$name" = "15_AI原语_只编译.qi" ]; then
-        run_out=$(QI_TYPECHECK=0 timeout 120 "$QI" compile "$f" -o /tmp/绿码断言.ll 2>&1)
+        run_out=$(QI_TYPECHECK=0 run_limited "$QI" compile "$f" -o /tmp/绿码断言.ll 2>&1)
         run_rc=$?
     else
-        run_out=$(QI_TYPECHECK=0 timeout 120 "$QI" run "$f" 2>&1)
+        run_out=$(QI_TYPECHECK=0 run_limited "$QI" run "$f" 2>&1)
         run_rc=$?
     fi
     if [ "$run_rc" -ne 0 ]; then
@@ -48,7 +57,7 @@ check_one() {
 
     # ② QI_TYPECHECK=1 零报错
     local tc_out
-    tc_out=$(QI_TYPECHECK=1 timeout 120 "$QI" compile "$f" -o /tmp/绿码断言.ll 2>&1 | grep -E '^(错误|警告)：' || true)
+    tc_out=$(QI_TYPECHECK=1 run_limited "$QI" compile "$f" -o /tmp/绿码断言.ll 2>&1 | grep -E '^(错误|警告)：' || true)
     if [ -n "$tc_out" ]; then
         echo "FAIL $name —— 类型检查器误报（假阳性）"
         printf '%s\n' "$tc_out" | head -3 | sed 's/^/       /'

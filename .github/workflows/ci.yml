@@ -68,6 +68,11 @@ jobs:
         run: |
           git clone --depth 1 https://github.com/qilang-project/qi-grpc.git ../qi-grpc
 
+      # tests/stdlib 的套件都导入 `测试` 包；没有它会整套跳过。
+      - name: Clone qi-test
+        run: |
+          git clone --depth 1 https://github.com/qilang-project/qi-test.git ../qi-test
+
       # gRPC 互通验收要 Go（对照客户端/服务端走 protoc 生成的静态桩，
       # 桩已入库所以不用装 protoc）。没有 Go 时 跑验收.sh 会自己跳过 Go 那半边。
       - name: Setup Go
@@ -91,7 +96,7 @@ jobs:
       # （之前示例冒烟一直挂在「找不到 qi-runtime 归档」，就是 CI 这边把
       #  归档放在了编译器找不到的位置，本地却没这个问题）。
       - name: make ci
-        run: make ci
+        run: make ci QI_STDLIB_REQUIRE=1
 
   build-windows:
     name: Build + Test (windows-latest)

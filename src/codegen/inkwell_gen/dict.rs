@@ -445,9 +445,13 @@ impl<'ctx> CodegenBackend<'ctx> {
                 self.arc_release_if_owned(kv_c, k_ty, &args[0]);
                 Some((phi.as_basic_value(), v_ty))
             }
+            // `长度` is a property, so listing it as a supported method was self-contradictory.
+            "长度" => {
+                return Err("字典 的 `长度` 是属性，不是方法：去掉括号，写 `表.长度`".to_string());
+            }
             other => {
                 return Err(format!(
-                    "字典 没有方法 `{}`（支持：长度、包含、存在、获取、删除、清空、键、值）",
+                    "字典 没有方法 `{}`（支持：包含、存在、获取、删除、清空、键、值；另有属性 `长度`）",
                     other
                 ));
             }

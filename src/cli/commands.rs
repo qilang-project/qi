@@ -1621,7 +1621,12 @@ impl Cli {
                     if Self::file_declares_optional_deps(f)
                         && Self::is_missing_optional_dep_error(&msg)
                     {
-                        println!("  ↷ 套件跳过（缺少可选依赖）\n");
+                        println!("  ↷ 套件跳过（缺少可选依赖）");
+                        // Name the missing package; a bare "skipped" hides why nothing ran.
+                        if let Some(reason) = msg.lines().find(|l| !l.trim().is_empty()) {
+                            println!("    原因：{}", reason.trim());
+                        }
+                        println!();
                         skip_count += 1;
                         continue;
                     }
@@ -1666,6 +1671,11 @@ impl Cli {
             println!("测试套件: {}/{} 通过", sum_val - fail_count, sum_val);
         }
         if fail_count > 0 {
+            std::process::exit(1);
+        }
+        // Every suite was skipped, so nothing was verified: do not report success.
+        if ran == 0 {
+            eprintln!("错误：全部 {} 个套件都被跳过，没有运行任何测试。请先安装上面缺少的依赖（qi 包 安装）。", skip_count);
             std::process::exit(1);
         }
         Ok(())
