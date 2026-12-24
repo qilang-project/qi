@@ -269,8 +269,8 @@ jobs:
               cp -f "$dep" "pkg/lib/qi/$base"
               install_name_tool -change "$dep" "@rpath/$base" pkg/bin/qi
             done
-            install_name_tool -add_rpath /usr/local/lib/qi pkg/bin/qi 2>/dev/null || true
             install_name_tool -add_rpath @executable_path/../lib/qi pkg/bin/qi 2>/dev/null || true
+            install_name_tool -add_rpath /usr/local/lib/qi pkg/bin/qi 2>/dev/null || true
             if otool -L pkg/bin/qi | grep -q "/opt/homebrew/"; then
               echo "仍有 homebrew 动态依赖未处理"; otool -L pkg/bin/qi; exit 1
             fi

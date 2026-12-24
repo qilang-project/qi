@@ -110,9 +110,9 @@ bundle_homebrew_dylibs() {
         install_name_tool -change "$dep" "@rpath/$base" "$target_bin"
         print_info "  捆绑动态库: $base"
     done
-    install_name_tool -add_rpath /usr/local/lib/qi "$target_bin" 2>/dev/null || true
-    install_name_tool -add_rpath @executable_path/../lib "$target_bin" 2>/dev/null || true
     install_name_tool -add_rpath @executable_path/../lib/qi "$target_bin" 2>/dev/null || true
+    install_name_tool -add_rpath @executable_path/../lib "$target_bin" 2>/dev/null || true
+    install_name_tool -add_rpath /usr/local/lib/qi "$target_bin" 2>/dev/null || true
     if otool -L "$target_bin" | grep -q "/opt/homebrew/"; then
         print_error "仍有 homebrew 动态依赖未处理:"
         otool -L "$target_bin" | grep "/opt/homebrew/"
