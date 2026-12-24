@@ -321,6 +321,7 @@ impl<'ctx> CodegenBackend<'ctx> {
     /// （send 侧 `Box::into_raw(Box::new(value))`）。故需两步 load：
     ///   1) slot(ptr) 里 load 出 boxed 指针 `p`；
     ///   2) 从 `p` load 出真正的 i64 值。
+    ///
     /// 只 load 一层会得到 boxed 指针本身（垃圾整数）——这是历史 bug 的根因。
     pub(super) fn emit_channel_recv(
         &mut self,
@@ -562,7 +563,7 @@ impl<'ctx> CodegenBackend<'ctx> {
         // 1. 表达式 → nullary 闭包体（一条表达式语句：求值并丢弃）
         let body = vec![AstNode::ExprStmt(ExpressionStatement {
             expression: g.expression.clone(),
-            span: g.span.clone(),
+            span: g.span,
         })];
         let closure_obj = self.synth_nullary_closure(body, g.span)?;
 

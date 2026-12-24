@@ -47,7 +47,7 @@ fn test_semantic_analyzer_creation() {
 fn test_simple_variable_analysis() {
     let source = "变量 x = 42;";
     let parser = Parser::new();
-    let program = parser.parse_source(&source.to_string()).unwrap();
+    let program = parser.parse_source(source).unwrap();
 
     let mut analyzer = SemanticAnalyzer::new();
     let result = analyzer.analyze(&AstNode::Program(program));
@@ -60,7 +60,7 @@ fn test_simple_variable_analysis() {
 fn test_function_declaration_analysis() {
     let source = "函数 test() { 返回 42; }";
     let parser = Parser::new();
-    let program = parser.parse_source(&source.to_string()).unwrap();
+    let program = parser.parse_source(source).unwrap();
 
     let mut analyzer = SemanticAnalyzer::new();
     let result = analyzer.analyze(&AstNode::Program(program));
@@ -73,7 +73,7 @@ fn test_function_declaration_analysis() {
 fn test_if_statement_analysis() {
     let source = "如果 x > 5 { 变量 y = 10; }";
     let parser = Parser::new();
-    let program = parser.parse_source(&source.to_string()).unwrap();
+    let program = parser.parse_source(source).unwrap();
 
     let mut analyzer = SemanticAnalyzer::new();
     let result = analyzer.analyze(&AstNode::Program(program));
@@ -86,7 +86,7 @@ fn test_if_statement_analysis() {
 fn test_while_statement_analysis() {
     let source = "当 i < 10 { i = i + 1; }";
     let parser = Parser::new();
-    let program = parser.parse_source(&source.to_string()).unwrap();
+    let program = parser.parse_source(source).unwrap();
 
     let mut analyzer = SemanticAnalyzer::new();
     let result = analyzer.analyze(&AstNode::Program(program));
@@ -113,7 +113,7 @@ fn test_complex_program_analysis() {
     "#;
 
     let parser = Parser::new();
-    let program = parser.parse_source(&source.to_string()).unwrap();
+    let program = parser.parse_source(source).unwrap();
 
     let mut analyzer = SemanticAnalyzer::new();
     let result = analyzer.analyze(&AstNode::Program(program));
@@ -195,7 +195,7 @@ fn test_nested_scope_analysis() {
     "#;
 
     let parser = Parser::new();
-    let program = parser.parse_source(&source.to_string()).unwrap();
+    let program = parser.parse_source(source).unwrap();
 
     let mut analyzer = SemanticAnalyzer::new();
     let result = analyzer.analyze(&AstNode::Program(program));
@@ -236,7 +236,7 @@ fn test_symbol_table_error_handling() {
 fn test_analyzer_with_empty_program() {
     let source = "";
     let parser = Parser::new();
-    let program = parser.parse_source(&source.to_string()).unwrap();
+    let program = parser.parse_source(source).unwrap();
 
     let mut analyzer = SemanticAnalyzer::new();
     let result = analyzer.analyze(&AstNode::Program(program));
@@ -304,7 +304,7 @@ fn test_multiple_error_accumulation() {
     "#;
 
     let parser = Parser::new();
-    let program = parser.parse_source(&source.to_string()).unwrap();
+    let program = parser.parse_source(source).unwrap();
 
     let mut analyzer = SemanticAnalyzer::new();
     let _result = analyzer.analyze(&AstNode::Program(program));

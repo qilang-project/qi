@@ -308,7 +308,7 @@ fn analyze_completion_context(
 
 /// Extract struct name before a dot
 fn extract_struct_name_before_dot(text: &str) -> Option<String> {
-    let trimmed = text.trim_end_matches(|c| c == '.' || c == '。');
+    let trimmed = text.trim_end_matches(['.', '。']);
     if trimmed.is_empty() {
         return None;
     }
@@ -872,6 +872,35 @@ fn create_simple_completion(
     }
 }
 
+/// Create a snippet completion item
+fn create_snippet_completion(
+    label: &str,
+    kind: CompletionItemKind,
+    detail: Option<&str>,
+    insert_text: &str,
+) -> CompletionItem {
+    CompletionItem {
+        label: label.to_string(),
+        kind: Some(kind),
+        detail: detail.map(|s| s.to_string()),
+        documentation: None,
+        deprecated: Some(false),
+        preselect: Some(false),
+        sort_text: Some(label.to_string()),
+        filter_text: Some(label.to_string()),
+        insert_text: Some(insert_text.to_string()),
+        insert_text_format: Some(InsertTextFormat::SNIPPET),
+        insert_text_mode: Some(lsp_types::InsertTextMode::ADJUST_INDENTATION),
+        label_details: None,
+        text_edit: None,
+        additional_text_edits: None,
+        command: None,
+        commit_characters: None,
+        data: None,
+        tags: None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -980,34 +1009,5 @@ mod tests {
         assert!(!items
             .iter()
             .any(|i| i.label == "函数" && i.kind == Some(CompletionItemKind::KEYWORD)));
-    }
-}
-
-/// Create a snippet completion item
-fn create_snippet_completion(
-    label: &str,
-    kind: CompletionItemKind,
-    detail: Option<&str>,
-    insert_text: &str,
-) -> CompletionItem {
-    CompletionItem {
-        label: label.to_string(),
-        kind: Some(kind),
-        detail: detail.map(|s| s.to_string()),
-        documentation: None,
-        deprecated: Some(false),
-        preselect: Some(false),
-        sort_text: Some(label.to_string()),
-        filter_text: Some(label.to_string()),
-        insert_text: Some(insert_text.to_string()),
-        insert_text_format: Some(InsertTextFormat::SNIPPET),
-        insert_text_mode: Some(lsp_types::InsertTextMode::ADJUST_INDENTATION),
-        label_details: None,
-        text_edit: None,
-        additional_text_edits: None,
-        command: None,
-        commit_characters: None,
-        data: None,
-        tags: None,
     }
 }

@@ -41,22 +41,17 @@ impl fmt::Display for TaskId {
 }
 
 /// Task priority levels
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub enum TaskPriority {
     /// Low priority background task
     Low = 0,
     /// Normal priority task (default)
+    #[default]
     Normal = 1,
     /// High priority task
     High = 2,
     /// Critical priority task
     Critical = 3,
-}
-
-impl Default for TaskPriority {
-    fn default() -> Self {
-        TaskPriority::Normal
-    }
 }
 
 /// Task execution status

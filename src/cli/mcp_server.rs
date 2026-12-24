@@ -32,7 +32,7 @@ pub fn run_stdio() -> Result<(), CliError> {
 
     loop {
         line.clear();
-        let n = reader.read_line(&mut line).map_err(|e| CliError::Io(e))?;
+        let n = reader.read_line(&mut line).map_err(CliError::Io)?;
         if n == 0 {
             break;
         }
@@ -406,7 +406,7 @@ fn tool_run(args: &Value) -> Result<Value, String> {
         let out_dir = tmp_guard
             .as_ref()
             .map(|t| t.dir.clone())
-            .unwrap_or_else(|| std::env::temp_dir());
+            .unwrap_or_else(std::env::temp_dir);
         let wasm_out = out_dir.join(format!(
             "qi-mcp-out-{}-{}.wasm",
             std::process::id(),

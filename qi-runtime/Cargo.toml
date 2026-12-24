@@ -16,7 +16,7 @@ crate-type = ["staticlib", "rlib"]
 [features]
 default = ["runtime-rc-string", "db-postgres", "db-mysql", "redis", "grpc"]
 runtime-rc-string = []
-# 桌面 GUI：把 qi-gui（tao/egui/winit/softbuffer 等）编进 libqi_runtime.a，
+# 桌面 GUI：把 qi-gui（egui/winit/softbuffer 等）编进 libqi_runtime.a，
 # 并置 has_gui。默认关闭 —— 保持运行时轻量、可 zig 交叉编译（GUI 非交叉目标）。
 # 桌面构建 GUI 可用的运行时：cargo build --release --features gui
 gui = ["dep:qi-gui"]
@@ -37,7 +37,7 @@ grpc = ["dep:protox", "dep:protox-parse", "dep:prost-reflect", "dep:prost", "dep
 cc = "1.12.0"
 
 [dependencies]
-# 桌面 GUI 静态库（可选）：tao 老 API + egui 控件层。仅 --features gui 时编入。
+# 桌面 GUI 静态库（可选）：egui 控件层 + 画布层 + 音频。仅 --features gui 时编入。
 qi-gui = { path = "../qi-gui", optional = true }
 serde = { version = "1.0.229", features = ["derive"] }
 # preserve_order：JSON 对象保持插入序（parse→stringify 往返不打乱原文档键序，

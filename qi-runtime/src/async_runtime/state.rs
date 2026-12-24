@@ -3,9 +3,10 @@
 use std::sync::atomic::{AtomicU8, Ordering};
 
 /// Async runtime state
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AsyncState {
     /// Runtime is initialized and idle
+    #[default]
     Idle = 0,
     /// Runtime is actively executing tasks
     Running = 1,
@@ -15,16 +16,16 @@ pub enum AsyncState {
     Stopped = 3,
 }
 
-impl Default for AsyncState {
-    fn default() -> Self {
-        AsyncState::Idle
-    }
-}
-
 /// State manager for the async runtime
 #[derive(Debug)]
 pub struct StateManager {
     state: AtomicU8,
+}
+
+impl Default for StateManager {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl StateManager {

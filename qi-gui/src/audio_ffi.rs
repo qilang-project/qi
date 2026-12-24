@@ -1,7 +1,6 @@
 //! 音频 FFI —— rodio 播放器的 C 接口（与窗口/渲染无关，独立于 egui 轨）
 //!
-//! 老 tao 自绘轨移除后，音频 FFI 从 `ffi.rs` 剥离到本文件，去掉对 tao/GuiState
-//! 的依赖：句柄 id 用一个进程内原子计数器发放，播放器存 thread_local。
+//! 句柄 id 用一个进程内原子计数器发放，播放器存 thread_local。
 
 use crate::audio::AudioPlayer;
 use std::cell::RefCell;

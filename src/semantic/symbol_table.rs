@@ -86,7 +86,7 @@ impl SymbolTable {
         self.symbols.retain(|_, symbols| {
             symbols
                 .last()
-                .map_or(true, |sym| sym.scope_level <= self.current_scope - 1)
+                .is_none_or(|sym| sym.scope_level < self.current_scope)
         });
         self.current_scope = self.current_scope.saturating_sub(1);
     }
@@ -107,7 +107,7 @@ impl SymbolTable {
 
         self.symbols
             .entry(symbol.name.clone())
-            .or_insert_with(Vec::new)
+            .or_default()
             .push(symbol);
 
         Ok(())

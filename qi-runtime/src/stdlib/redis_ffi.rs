@@ -801,13 +801,7 @@ pub extern "C" fn qi_redis_sub_alive(sub_id: i64) -> i64 {
         .unwrap_or_else(|e| e.into_inner())
         .get(&sub_id)
     {
-        Some(state) => {
-            if state.alive.load(Ordering::SeqCst) {
-                1
-            } else {
-                0
-            }
-        }
+        Some(state) => i64::from(state.alive.load(Ordering::SeqCst)),
         None => 0,
     }
 }

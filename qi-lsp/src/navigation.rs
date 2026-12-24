@@ -69,7 +69,7 @@ pub fn find_declaration(content: &str, symbol: &str) -> Option<DeclHit> {
                 let prev_ok = line[..kw_start]
                     .chars()
                     .next_back()
-                    .map_or(true, |c| !is_ident_char(c));
+                    .is_none_or(|c| !is_ident_char(c));
                 let after_kw = kw_start + kw.len();
                 if prev_ok {
                     let rest = &line[after_kw..];
@@ -78,7 +78,7 @@ pub fn find_declaration(content: &str, symbol: &str) -> Option<DeclHit> {
                     // 情况 1：`关键字 名字`
                     if ws > 0 && trimmed.starts_with(symbol) {
                         let next = trimmed[symbol.len()..].chars().next();
-                        if next.map_or(true, |c| !is_ident_char(c)) {
+                        if next.is_none_or(|c| !is_ident_char(c)) {
                             let sym_byte = after_kw + ws;
                             let start_char = utf16_col(raw_line, sym_byte);
                             return Some(DeclHit {
@@ -92,7 +92,7 @@ pub fn find_declaration(content: &str, symbol: &str) -> Option<DeclHit> {
                     }
                     // 情况 2：Go 风格接收者方法 `函数 (接收者 类型) 方法名(`
                     if *kw == "函数" && (trimmed.starts_with('(') || trimmed.starts_with('（')) {
-                        if let Some(close_rel) = trimmed.find(|c| c == ')' || c == '）') {
+                        if let Some(close_rel) = trimmed.find([')', '）']) {
                             let close_len = trimmed[close_rel..]
                                 .chars()
                                 .next()
@@ -101,9 +101,9 @@ pub fn find_declaration(content: &str, symbol: &str) -> Option<DeclHit> {
                             let after_recv = &trimmed[close_rel + close_len..];
                             let method_part = after_recv.trim_start();
                             let m_ws = after_recv.len() - method_part.len();
-                            if method_part.starts_with(symbol) {
-                                let next = method_part[symbol.len()..].chars().next();
-                                if next.map_or(true, |c| !is_ident_char(c)) {
+                            if let Some(after_name) = method_part.strip_prefix(symbol) {
+                                let next = after_name.chars().next();
+                                if next.is_none_or(|c| !is_ident_char(c)) {
                                     let sym_byte = after_kw + ws + close_rel + close_len + m_ws;
                                     let start_char = utf16_col(raw_line, sym_byte);
                                     return Some(DeclHit {
@@ -192,7 +192,7 @@ pub fn find_declaration_in_tree(
                     continue;
                 }
                 stack.push(p);
-            } else if p.extension().map_or(false, |e| e == "qi") && p != skip {
+            } else if p.extension().is_some_and(|e| e == "qi") && p != skip {
                 budget -= 1;
                 if budget < 0 {
                     return None;

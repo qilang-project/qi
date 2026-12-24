@@ -823,8 +823,10 @@ mod tests {
     #[test]
     fn test_variable_update() {
         let debug = Arc::new(DebugModule::new());
-        let mut config = InspectorConfig::default();
-        config.enable_change_tracking = true;
+        let config = InspectorConfig {
+            enable_change_tracking: true,
+            ..Default::default()
+        };
         let inspector = VariableInspector::with_config(debug, config);
 
         let value = 42i32;

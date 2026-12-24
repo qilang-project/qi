@@ -515,10 +515,8 @@ impl<'ctx> CodegenBackend<'ctx> {
                         return true;
                     }
                 }
-                QiType::Struct(child) => {
-                    if self.ask_contains_array(*child, depth + 1) {
-                        return true;
-                    }
+                QiType::Struct(child) if self.ask_contains_array(*child, depth + 1) => {
+                    return true;
                 }
                 _ => {}
             }
@@ -886,7 +884,7 @@ impl<'ctx> CodegenBackend<'ctx> {
             callee: fn_name.clone(),
             type_arguments: vec![],
             arguments: call.arguments.clone(),
-            span: call.span.clone(),
+            span: call.span,
         };
         if self.synthesized_asks.contains(&fn_name) {
             return Ok(rewritten);
@@ -963,7 +961,7 @@ impl<'ctx> CodegenBackend<'ctx> {
             callee: fn_name.clone(),
             type_arguments: vec![],
             arguments: call.arguments.clone(),
-            span: call.span.clone(),
+            span: call.span,
         };
         if self.synthesized_asks.contains(&fn_name) {
             return Ok(rewritten);
@@ -1680,7 +1678,7 @@ impl<'ctx> CodegenBackend<'ctx> {
             callee: fn_name.clone(),
             type_arguments: vec![],
             arguments: call.arguments.clone(),
-            span: call.span.clone(),
+            span: call.span,
         };
         if self.synthesized_asks.contains(&fn_name) {
             return Ok(rewritten);
@@ -1829,7 +1827,9 @@ impl<'ctx> CodegenBackend<'ctx> {
         for (i, t) in segment.iter().enumerate() {
             pieces.push(super::super::format_string::InterpPart::Text(t));
             if let Some(a) = call.arguments.get(i + 1) {
-                pieces.push(super::super::format_string::InterpPart::Expr(a.clone()));
+                pieces.push(super::super::format_string::InterpPart::Expr(Box::new(
+                    a.clone(),
+                )));
             }
         }
         self.gen_interpolation(&pieces)

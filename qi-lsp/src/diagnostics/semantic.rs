@@ -413,8 +413,8 @@ impl<'a> SemanticAnalyzer<'a> {
         self.function_stack.pop();
     }
 
-    /// Note: Async functions are now handled by analyze_function_declaration
-    /// with the is_async flag in FunctionDeclaration
+    // Note: Async functions are now handled by analyze_function_declaration
+    // with the is_async flag in FunctionDeclaration
 
     /// Analyze struct declaration
     fn analyze_struct_declaration(

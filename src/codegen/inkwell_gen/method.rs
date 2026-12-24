@@ -205,9 +205,7 @@ impl<'ctx> CodegenBackend<'ctx> {
         };
         if self.arc_enabled()
             && super::ownership::body_can_borrow_rc_param(&m.body, &m.receiver_name)
-            && recv_alias.map_or(true, |a| {
-                super::ownership::body_can_borrow_rc_param(&m.body, a)
-            })
+            && recv_alias.is_none_or(|a| super::ownership::body_can_borrow_rc_param(&m.body, a))
         {
             self.weak_locals.insert(m.receiver_name.clone());
         } else {

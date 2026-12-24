@@ -1004,9 +1004,9 @@ impl Cli {
             .arg("ir")
             .arg(llvm_ir_path)
             .arg("-o")
-            .arg(&temp_executable.with_extension("o"))
+            .arg(temp_executable.with_extension("o"))
             .output()
-            .map_err(|e| CliError::Io(e))?;
+            .map_err(CliError::Io)?;
 
         if config.verbose {
             eprintln!(
@@ -1044,7 +1044,7 @@ impl Cli {
         }
         let mut link_command = Command::new("clang");
         link_command
-            .arg(&temp_executable.with_extension("o"))
+            .arg(temp_executable.with_extension("o"))
             .arg(&compiler_lib_path);
 
         // Add macOS frameworks required by reqwest and GUI
@@ -1082,7 +1082,7 @@ impl Cli {
         eprintln!("DEBUG: Link command: {:?}", link_command);
 
         let cmd_str = format!("{:?}", link_command);
-        let output = link_command.output().map_err(|e| CliError::Io(e))?;
+        let output = link_command.output().map_err(CliError::Io)?;
 
         if config.verbose {
             eprintln!(
@@ -1100,7 +1100,7 @@ impl Cli {
         }
 
         // Clean up object file, but keep executable
-        let _ = std::fs::remove_file(&temp_executable.with_extension("o"));
+        let _ = std::fs::remove_file(temp_executable.with_extension("o"));
 
         Ok(temp_executable)
     }
@@ -1307,11 +1307,11 @@ impl Cli {
         }
 
         let opts = crate::cli::bindgen::BindgenOptions {
-            header: header,
-            library: library,
-            prefix: prefix,
-            all_headers: all_headers,
-            no_consts: no_consts,
+            header,
+            library,
+            prefix,
+            all_headers,
+            no_consts,
             include_dirs: include,
             clang_args: clang_arg,
             cmdline,
@@ -1513,7 +1513,7 @@ impl Cli {
                 println!("正在检查文件: {:?}", file);
             }
 
-            let source = std::fs::read_to_string(file).map_err(|e| CliError::Io(e))?;
+            let source = std::fs::read_to_string(file).map_err(CliError::Io)?;
 
             match parser.parse_source(&source) {
                 Ok(_) => {
@@ -1764,7 +1764,7 @@ impl Cli {
             .arg("--lib")
             .current_dir(&project_root)
             .output()
-            .map_err(|e| CliError::Io(e))?;
+            .map_err(CliError::Io)?;
 
         if !output.status.success() {
             let error = String::from_utf8_lossy(&output.stderr);
@@ -1978,7 +1978,7 @@ impl Cli {
 
         use crate::parser::Parser;
         let parser = Parser::new();
-        let source = std::fs::read_to_string(&file).map_err(|e| CliError::Io(e))?;
+        let source = std::fs::read_to_string(&file).map_err(CliError::Io)?;
 
         let program = match parser.parse_source(&source) {
             Ok(program) => {
@@ -2035,7 +2035,7 @@ impl Cli {
             cmd.env(key, value);
         }
 
-        let output = cmd.output().map_err(|e| CliError::Io(e))?;
+        let output = cmd.output().map_err(CliError::Io)?;
 
         // Print stdout
         if !output.stdout.is_empty() {
@@ -2089,9 +2089,9 @@ impl Cli {
             .arg("ir")
             .arg(llvm_ir_path)
             .arg("-o")
-            .arg(&temp_executable.with_extension("o"))
+            .arg(temp_executable.with_extension("o"))
             .output()
-            .map_err(|e| CliError::Io(e))?;
+            .map_err(CliError::Io)?;
 
         if !output.status.success() {
             let error = String::from_utf8_lossy(&output.stderr);
@@ -2108,7 +2108,7 @@ impl Cli {
 
         let mut link_command = Command::new("clang");
         link_command
-            .arg(&temp_executable.with_extension("o"))
+            .arg(temp_executable.with_extension("o"))
             .arg(&runtime_lib_path)
             .arg("-o")
             .arg(&temp_executable);
@@ -2144,7 +2144,7 @@ impl Cli {
         }
 
         let cmd_str = format!("{:?}", link_command);
-        let output = link_command.output().map_err(|e| CliError::Io(e))?;
+        let output = link_command.output().map_err(CliError::Io)?;
 
         if !output.status.success() {
             let error = String::from_utf8_lossy(&output.stderr);
@@ -2165,7 +2165,7 @@ impl Cli {
             cmd.env(key, value);
         }
 
-        let output = cmd.output().map_err(|e| CliError::Io(e))?;
+        let output = cmd.output().map_err(CliError::Io)?;
 
         // Print stdout
         if !output.stdout.is_empty() {
@@ -2178,7 +2178,7 @@ impl Cli {
         }
 
         // 清临时文件 —— 成败都清：程序崩了也不该在源码旁边留一个可执行文件
-        let _ = std::fs::remove_file(&temp_executable.with_extension("o"));
+        let _ = std::fs::remove_file(temp_executable.with_extension("o"));
         let _ = std::fs::remove_file(&temp_executable);
 
         if !output.status.success() {
@@ -2231,7 +2231,7 @@ impl Cli {
             .arg(&runtime_src)
             .current_dir(&project_root)
             .output()
-            .map_err(|e| CliError::Io(e))?;
+            .map_err(CliError::Io)?;
 
         if !rustc_output.status.success() {
             eprintln!(

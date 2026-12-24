@@ -18,6 +18,7 @@ pub mod network_ffi;
 pub mod stdio;
 pub mod tls_client;
 pub mod tls_ffi;
+pub(crate) mod tls_provider;
 pub mod websocket_ffi;
 
 // Re-export main components

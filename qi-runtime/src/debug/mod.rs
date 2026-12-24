@@ -492,9 +492,11 @@ mod tests {
 
     #[test]
     fn test_disabled_features() {
-        let mut config = DebugSystemConfig::default();
-        config.enable_stack_traces = false;
-        config.enable_variable_inspection = false;
+        let config = DebugSystemConfig {
+            enable_stack_traces: false,
+            enable_variable_inspection: false,
+            ..Default::default()
+        };
 
         let debug_system = DebugSystem::with_config(config).unwrap();
         debug_system.initialize().unwrap();

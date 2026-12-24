@@ -208,7 +208,7 @@ impl SourceManager {
         self.files.push(source_file);
 
         // Return reference to the loaded file
-        Ok(&self.files.last().unwrap())
+        Ok(self.files.last().unwrap())
     }
 
     pub fn get_file(&self, path: &PathBuf) -> Option<&SourceFile> {

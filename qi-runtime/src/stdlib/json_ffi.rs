@@ -879,7 +879,7 @@ pub extern "C" fn qi_json_from_pairs(pairs: *const c_char) -> *mut c_char {
         let text = CStr::from_ptr(pairs).to_string_lossy().to_string();
         let mut obj = Map::new();
 
-        for item in text.split(|c| c == ';' || c == '\n') {
+        for item in text.split([';', '\n']) {
             let cleanup_items = item.trim();
             if cleanup_items.is_empty() {
                 continue;
@@ -931,121 +931,6 @@ pub extern "C" fn qi_json_free(json_id: i64) -> i64 {
         }
     }
     0
-}
-
-#[cfg(test)]
-mod tests {
-    use super::json_semantic_eq;
-
-    fn eq(a: &str, b: &str) -> bool {
-        json_semantic_eq(
-            &serde_json::from_str(a).unwrap(),
-            &serde_json::from_str(b).unwrap(),
-        )
-    }
-
-    #[test]
-    fn semantic_eq_ignores_key_order() {
-        assert!(eq(r#"{"a":1,"b":[1,2]}"#, r#"{"b":[1,2],"a":1}"#));
-        assert!(eq(r#"{"x":{"p":1,"q":2}}"#, r#"{"x":{"q":2,"p":1}}"#));
-    }
-
-    #[test]
-    fn semantic_eq_compares_numbers_by_value() {
-        assert!(eq("1", "1.0"));
-        assert!(eq(r#"{"n":2}"#, r#"{"n":2.0}"#));
-        assert!(!eq("1", "1.5"));
-    }
-
-    #[test]
-    fn semantic_eq_is_strict_where_it_should_be() {
-        // 数组有序、多一个键、类型不同 —— 都不相等
-        assert!(!eq("[1,2]", "[2,1]"));
-        assert!(!eq(r#"{"a":1}"#, r#"{"a":1,"b":2}"#));
-        assert!(!eq(r#"{"a":"1"}"#, r#"{"a":1}"#));
-        assert!(!eq("null", "false"));
-    }
-
-    use super::*;
-    use std::ffi::CString;
-
-    #[test]
-    fn test_json_object_creation() {
-        let obj_id = qi_json_create_object();
-        assert!(obj_id > 0);
-        assert_eq!(qi_json_free(obj_id), 1);
-    }
-
-    #[test]
-    fn test_json_array_creation() {
-        let array_id = qi_json_create_array();
-        assert!(array_id > 0);
-        assert_eq!(qi_json_free(array_id), 1);
-    }
-
-    #[test]
-    fn test_json_set_get_string() {
-        let obj_id = qi_json_create_object();
-        let key = CString::new("name").unwrap();
-        let value = CString::new("Alice").unwrap();
-
-        assert_eq!(qi_json_set_string(obj_id, key.as_ptr(), value.as_ptr()), 1);
-
-        let result = qi_json_get_string(obj_id, key.as_ptr());
-        assert!(!result.is_null());
-
-        let result_str = unsafe { CStr::from_ptr(result).to_str().unwrap() };
-        assert_eq!(result_str, "Alice");
-
-        qi_json_free(obj_id);
-    }
-
-    #[test]
-    fn test_json_set_get_int() {
-        let obj_id = qi_json_create_object();
-        let key = CString::new("age").unwrap();
-
-        assert_eq!(qi_json_set_int(obj_id, key.as_ptr(), 25), 1);
-        assert_eq!(qi_json_get_int(obj_id, key.as_ptr()), 25);
-
-        qi_json_free(obj_id);
-    }
-
-    #[test]
-    fn test_json_array_operations() {
-        let array_id = qi_json_create_array();
-        let value1 = CString::new("item1").unwrap();
-        let value2 = CString::new("item2").unwrap();
-
-        assert_eq!(qi_json_array_push_string(array_id, value1.as_ptr()), 1);
-        assert_eq!(qi_json_array_push_string(array_id, value2.as_ptr()), 1);
-        assert_eq!(qi_json_array_length(array_id), 2);
-
-        let result = qi_json_array_get_string(array_id, 0);
-        assert!(!result.is_null());
-        let result_str = unsafe { CStr::from_ptr(result).to_str().unwrap() };
-        assert_eq!(result_str, "item1");
-
-        qi_json_free(array_id);
-    }
-
-    #[test]
-    fn test_json_to_string() {
-        let obj_id = qi_json_create_object();
-        let key = CString::new("test").unwrap();
-        let value = CString::new("value").unwrap();
-
-        qi_json_set_string(obj_id, key.as_ptr(), value.as_ptr());
-
-        let json_str = qi_json_to_string(obj_id);
-        assert!(!json_str.is_null());
-
-        let json_string = unsafe { CStr::from_ptr(json_str).to_str().unwrap() };
-        assert!(json_string.contains("test"));
-        assert!(json_string.contains("value"));
-
-        qi_json_free(obj_id);
-    }
 }
 
 /// 枚举序号：在逗号分隔的候选名 `names` 里找 `value` 的下标（0 起）。
@@ -1233,4 +1118,119 @@ pub extern "C" fn qi_json_field_float_array(
         .map(|v| v.as_f64().unwrap_or(0.0).to_bits() as i64)
         .collect();
     new_qi_array(&slot)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::json_semantic_eq;
+
+    fn eq(a: &str, b: &str) -> bool {
+        json_semantic_eq(
+            &serde_json::from_str(a).unwrap(),
+            &serde_json::from_str(b).unwrap(),
+        )
+    }
+
+    #[test]
+    fn semantic_eq_ignores_key_order() {
+        assert!(eq(r#"{"a":1,"b":[1,2]}"#, r#"{"b":[1,2],"a":1}"#));
+        assert!(eq(r#"{"x":{"p":1,"q":2}}"#, r#"{"x":{"q":2,"p":1}}"#));
+    }
+
+    #[test]
+    fn semantic_eq_compares_numbers_by_value() {
+        assert!(eq("1", "1.0"));
+        assert!(eq(r#"{"n":2}"#, r#"{"n":2.0}"#));
+        assert!(!eq("1", "1.5"));
+    }
+
+    #[test]
+    fn semantic_eq_is_strict_where_it_should_be() {
+        // 数组有序、多一个键、类型不同 —— 都不相等
+        assert!(!eq("[1,2]", "[2,1]"));
+        assert!(!eq(r#"{"a":1}"#, r#"{"a":1,"b":2}"#));
+        assert!(!eq(r#"{"a":"1"}"#, r#"{"a":1}"#));
+        assert!(!eq("null", "false"));
+    }
+
+    use super::*;
+    use std::ffi::CString;
+
+    #[test]
+    fn test_json_object_creation() {
+        let obj_id = qi_json_create_object();
+        assert!(obj_id > 0);
+        assert_eq!(qi_json_free(obj_id), 1);
+    }
+
+    #[test]
+    fn test_json_array_creation() {
+        let array_id = qi_json_create_array();
+        assert!(array_id > 0);
+        assert_eq!(qi_json_free(array_id), 1);
+    }
+
+    #[test]
+    fn test_json_set_get_string() {
+        let obj_id = qi_json_create_object();
+        let key = CString::new("name").unwrap();
+        let value = CString::new("Alice").unwrap();
+
+        assert_eq!(qi_json_set_string(obj_id, key.as_ptr(), value.as_ptr()), 1);
+
+        let result = qi_json_get_string(obj_id, key.as_ptr());
+        assert!(!result.is_null());
+
+        let result_str = unsafe { CStr::from_ptr(result).to_str().unwrap() };
+        assert_eq!(result_str, "Alice");
+
+        qi_json_free(obj_id);
+    }
+
+    #[test]
+    fn test_json_set_get_int() {
+        let obj_id = qi_json_create_object();
+        let key = CString::new("age").unwrap();
+
+        assert_eq!(qi_json_set_int(obj_id, key.as_ptr(), 25), 1);
+        assert_eq!(qi_json_get_int(obj_id, key.as_ptr()), 25);
+
+        qi_json_free(obj_id);
+    }
+
+    #[test]
+    fn test_json_array_operations() {
+        let array_id = qi_json_create_array();
+        let value1 = CString::new("item1").unwrap();
+        let value2 = CString::new("item2").unwrap();
+
+        assert_eq!(qi_json_array_push_string(array_id, value1.as_ptr()), 1);
+        assert_eq!(qi_json_array_push_string(array_id, value2.as_ptr()), 1);
+        assert_eq!(qi_json_array_length(array_id), 2);
+
+        let result = qi_json_array_get_string(array_id, 0);
+        assert!(!result.is_null());
+        let result_str = unsafe { CStr::from_ptr(result).to_str().unwrap() };
+        assert_eq!(result_str, "item1");
+
+        qi_json_free(array_id);
+    }
+
+    #[test]
+    fn test_json_to_string() {
+        let obj_id = qi_json_create_object();
+        let key = CString::new("test").unwrap();
+        let value = CString::new("value").unwrap();
+
+        qi_json_set_string(obj_id, key.as_ptr(), value.as_ptr());
+
+        let json_str = qi_json_to_string(obj_id);
+        assert!(!json_str.is_null());
+
+        let json_string = unsafe { CStr::from_ptr(json_str).to_str().unwrap() };
+        assert!(json_string.contains("test"));
+        assert!(json_string.contains("value"));
+
+        qi_json_free(obj_id);
+    }
 }

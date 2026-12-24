@@ -157,6 +157,26 @@ pub enum StdlibValue {
     Object(std::collections::HashMap<String, StdlibValue>),
 }
 
+impl std::fmt::Display for StdlibValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            StdlibValue::Null => f.write_str("null"),
+            StdlibValue::Boolean(b) => write!(f, "{b}"),
+            StdlibValue::Integer(i) => write!(f, "{i}"),
+            StdlibValue::Float(v) => write!(f, "{v}"),
+            StdlibValue::String(s) => f.write_str(s),
+            StdlibValue::Array(arr) => {
+                let items: Vec<String> = arr.iter().map(|v| v.to_string()).collect();
+                write!(f, "[{}]", items.join(", "))
+            }
+            StdlibValue::Object(obj) => {
+                let items: Vec<String> = obj.iter().map(|(k, v)| format!("{k}: {v}")).collect();
+                write!(f, "{{{}}}", items.join(", "))
+            }
+        }
+    }
+}
+
 impl StdlibValue {
     /// Get the type name as string
     pub fn type_name(&self) -> &'static str {
@@ -174,28 +194,6 @@ impl StdlibValue {
     /// Check if value is null
     pub fn is_null(&self) -> bool {
         matches!(self, StdlibValue::Null)
-    }
-
-    /// Convert to string representation
-    pub fn to_string(&self) -> String {
-        match self {
-            StdlibValue::Null => "null".to_string(),
-            StdlibValue::Boolean(b) => b.to_string(),
-            StdlibValue::Integer(i) => i.to_string(),
-            StdlibValue::Float(f) => f.to_string(),
-            StdlibValue::String(s) => s.clone(),
-            StdlibValue::Array(arr) => {
-                let items: Vec<String> = arr.iter().map(|v| v.to_string()).collect();
-                format!("[{}]", items.join(", "))
-            }
-            StdlibValue::Object(obj) => {
-                let items: Vec<String> = obj
-                    .iter()
-                    .map(|(k, v)| format!("{}: {}", k, v.to_string()))
-                    .collect();
-                format!("{{{}}}", items.join(", "))
-            }
-        }
     }
 
     /// Try to convert to boolean
@@ -494,9 +492,9 @@ mod tests {
         assert_eq!(int_val.as_integer(), Some(42));
         assert_eq!(int_val.as_float(), Some(42.0));
 
-        let float_val = StdlibValue::Float(3.14);
+        let float_val = StdlibValue::Float(3.25);
         assert_eq!(float_val.type_name(), "float");
-        assert_eq!(float_val.as_float(), Some(3.14));
+        assert_eq!(float_val.as_float(), Some(3.25));
 
         let string_val = StdlibValue::String("测试".to_string());
         assert_eq!(string_val.type_name(), "string");
@@ -508,8 +506,8 @@ mod tests {
         let int_val: StdlibValue = 42.into();
         assert!(matches!(int_val, StdlibValue::Integer(42)));
 
-        let float_val: StdlibValue = 3.14.into();
-        assert!(matches!(float_val, StdlibValue::Float(3.14)));
+        let float_val: StdlibValue = 3.25.into();
+        assert!(matches!(float_val, StdlibValue::Float(3.25)));
 
         let string_val: StdlibValue = "测试".into();
         assert!(matches!(string_val, StdlibValue::String(s) if s == "测试"));

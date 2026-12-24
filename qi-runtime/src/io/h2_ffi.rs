@@ -17,21 +17,12 @@ use std::os::raw::c_char;
 use std::sync::Arc;
 
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
-use rustls::ServerConfig;
 use tokio_rustls::TlsAcceptor;
 
 /// qi 端 处理原始请求字节(应用值, 请求字节句柄) -> 响应字节句柄
 /// 传进来的是闭包对象，经 trampoline 调用，首参是闭包对象本身（env）。
 /// 用 C-unwind 让 panic 能传播。
 type QiProcessFn = unsafe extern "C-unwind" fn(*const c_void, *const c_void, i64) -> i64;
-
-fn install_default_provider_once() {
-    use std::sync::Once;
-    static ONCE: Once = Once::new();
-    ONCE.call_once(|| {
-        let _ = rustls::crypto::ring::default_provider().install_default();
-    });
-}
 
 fn cstr_to_string(p: *const c_char) -> Option<String> {
     if p.is_null() {
@@ -111,8 +102,11 @@ fn build_http1_request(
     out
 }
 
+/// status / headers / body
+type ParsedResponse = (u16, Vec<(String, String)>, Vec<u8>);
+
 /// 解析 qi 返回的 HTTP/1.1 响应报文，拆出 status / headers / body（body 原样字节）
-fn parse_http1_response(raw: &[u8]) -> Option<(u16, Vec<(String, String)>, Vec<u8>)> {
+fn parse_http1_response(raw: &[u8]) -> Option<ParsedResponse> {
     let header_end = raw.windows(4).position(|w| w == b"\r\n\r\n")?;
     let head = String::from_utf8_lossy(&raw[..header_end]);
     let mut lines = head.split("\r\n");
@@ -326,12 +320,12 @@ async fn h2_serve_inner(
     process_fn_addr: usize,
     app_addr: usize,
 ) -> Result<(), String> {
-    install_default_provider_once();
+    crate::io::tls_provider::install_default_provider();
 
     let certs = load_certs(&cert_path)?;
     let key = load_private_key(&key_path)?;
 
-    let mut config = ServerConfig::builder()
+    let mut config = crate::io::tls_provider::server_config()
         .with_no_client_auth()
         .with_single_cert(certs, key)
         .map_err(|e| format!("ServerConfig: {}", e))?;

@@ -120,8 +120,10 @@ mod tests {
         let config = FormatConfig::default();
         assert_eq!(config.indent_str(), "    ");
 
-        let mut tab_config = FormatConfig::default();
-        tab_config.use_tabs = true;
+        let tab_config = FormatConfig {
+            use_tabs: true,
+            ..Default::default()
+        };
         assert_eq!(tab_config.indent_str(), "\t");
     }
 

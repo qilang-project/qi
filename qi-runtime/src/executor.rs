@@ -487,7 +487,6 @@ pub extern "C" fn qi_runtime_gc_collect() {
             if let Ok(runtime) = runtime_mutex.read() {
                 if let Err(e) = runtime.memory_manager.collect() {
                     eprintln!("GC失败: {}", e);
-                } else {
                 }
             }
         }
@@ -1040,65 +1039,6 @@ pub extern "C" fn qi_runtime_float_to_int(value: f64) -> i64 {
     value as i64
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_runtime_initialization() {
-        let result = qi_runtime_initialize();
-        assert_eq!(result, 0);
-
-        let shutdown_result = qi_runtime_shutdown();
-        assert_eq!(shutdown_result, 0);
-    }
-
-    #[test]
-    fn test_runtime_print_functions() {
-        qi_runtime_initialize();
-
-        // These should not panic
-        qi_runtime_print_int(42);
-        qi_runtime_println_int(42);
-        qi_runtime_print_float(3.14);
-        qi_runtime_println_float(3.14);
-
-        qi_runtime_shutdown();
-    }
-
-    #[test]
-    fn test_string_operations() {
-        use std::ffi::CString;
-
-        let s1 = CString::new("Hello").unwrap();
-        let s2 = CString::new("World").unwrap();
-
-        let len = qi_runtime_string_length(s1.as_ptr());
-        assert_eq!(len, 5);
-
-        let result = qi_runtime_string_concat(s1.as_ptr(), s2.as_ptr());
-        assert!(!result.is_null());
-
-        unsafe {
-            let result_str = CStr::from_ptr(result).to_str().unwrap();
-            assert_eq!(result_str, "HelloWorld");
-            qi_runtime_free_string(result);
-        }
-    }
-
-    #[test]
-    fn test_math_operations() {
-        let result = qi_runtime_math_sqrt(16.0);
-        assert_eq!(result, 4.0);
-
-        let result = qi_runtime_math_pow(2.0, 3.0);
-        assert_eq!(result, 8.0);
-
-        let result = qi_runtime_math_abs_int(-42);
-        assert_eq!(result, 42);
-    }
-}
-
 // ============================================================================
 // Synchronization Primitives - WaitGroup & Mutex
 // ============================================================================
@@ -1241,4 +1181,63 @@ pub extern "C" fn qi_runtime_mutex_destroy(mutex: *mut QiMutex) -> i32 {
         let _ = Box::from_raw(mutex);
     }
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_runtime_initialization() {
+        let result = qi_runtime_initialize();
+        assert_eq!(result, 0);
+
+        let shutdown_result = qi_runtime_shutdown();
+        assert_eq!(shutdown_result, 0);
+    }
+
+    #[test]
+    fn test_runtime_print_functions() {
+        qi_runtime_initialize();
+
+        // These should not panic
+        qi_runtime_print_int(42);
+        qi_runtime_println_int(42);
+        qi_runtime_print_float(3.25);
+        qi_runtime_println_float(3.25);
+
+        qi_runtime_shutdown();
+    }
+
+    #[test]
+    fn test_string_operations() {
+        use std::ffi::CString;
+
+        let s1 = CString::new("Hello").unwrap();
+        let s2 = CString::new("World").unwrap();
+
+        let len = qi_runtime_string_length(s1.as_ptr());
+        assert_eq!(len, 5);
+
+        let result = qi_runtime_string_concat(s1.as_ptr(), s2.as_ptr());
+        assert!(!result.is_null());
+
+        unsafe {
+            let result_str = CStr::from_ptr(result).to_str().unwrap();
+            assert_eq!(result_str, "HelloWorld");
+            qi_runtime_free_string(result);
+        }
+    }
+
+    #[test]
+    fn test_math_operations() {
+        let result = qi_runtime_math_sqrt(16.0);
+        assert_eq!(result, 4.0);
+
+        let result = qi_runtime_math_pow(2.0, 3.0);
+        assert_eq!(result, 8.0);
+
+        let result = qi_runtime_math_abs_int(-42);
+        assert_eq!(result, 42);
+    }
 }

@@ -114,6 +114,12 @@ fn sha256_hex(bytes: &[u8]) -> String {
         .collect()
 }
 
+impl Default for QiCompiler {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl QiCompiler {
     /// Create a new compiler instance with default configuration
     pub fn new() -> Self {
@@ -769,7 +775,7 @@ impl QiCompiler {
                     let elem_item = crate::linker::parse_extern_lib_name(&blk.library, &src_dir)
                         .map_err(CompilerError::Codegen)?;
                     if let Some(elem_item) = elem_item {
-                        if !libs.iter().any(|l| *l == elem_item) {
+                        if !libs.contains(&elem_item) {
                             libs.push(elem_item);
                         }
                     }
@@ -872,7 +878,7 @@ impl QiCompiler {
                         .arg("-Wl,/defaultlib:ucrt");
                     command.arg("-Wl,/Brepro");
                     command.arg("-Wl,/OPT:REF");
-                    command.args(&[
+                    command.args([
                         "-lkernel32", // Core Windows API functions
                         "-luser32",   // User interface functions
                         "-ladvapi32", // Advanced Windows API
@@ -1180,7 +1186,7 @@ impl QiCompiler {
         for import_stmt in &program.imports {
             // 标准库：先看有没有 qi 实现，有就当普通模块编译进来；没有才是纯 FFI
             // 内建（老行为，不解析任何文件）。见 标准库qi.rs。
-            let is_stdlib = import_stmt.module_path.get(0).map(|s| s.as_str()) == Some("标准库");
+            let is_stdlib = import_stmt.module_path.first().map(|s| s.as_str()) == Some("标准库");
             if is_stdlib {
                 if let Some(mod_name) = import_stmt.module_path.get(1) {
                     if crate::qi_stdlib::source(mod_name).is_some() {
@@ -1249,7 +1255,7 @@ impl QiCompiler {
     /// 家庭待办一次编译光这一项就一百多毫秒，比解析全部源码还慢。
     fn resolve_import_path_cached(
         &self,
-        current_file: &PathBuf,
+        current_file: &std::path::Path,
         module_path: &[String],
         state: &mut CollectState,
     ) -> Result<PathBuf, CompilerError> {
@@ -1272,7 +1278,7 @@ impl QiCompiler {
     /// Resolve import path with support for third-party packages
     pub fn resolve_import_path(
         &self,
-        current_file: &PathBuf,
+        current_file: &std::path::Path,
         module_path: &[String],
     ) -> Result<PathBuf, CompilerError> {
         let parent_dir = current_file
@@ -1569,7 +1575,7 @@ impl QiCompiler {
     /// 提示先运行 qi get；本地路径写歪 → 指出是路径不存在还是包对不上）。
     fn resolve_manifest_declared_dependency(
         &self,
-        current_file: &PathBuf,
+        current_file: &std::path::Path,
         module_path: &[String],
     ) -> Option<Result<PathBuf, CompilerError>> {
         let alias = module_path.first()?;
@@ -1735,7 +1741,7 @@ impl QiCompiler {
 
     fn resolve_package_internal_module_path(
         &self,
-        current_file: &PathBuf,
+        current_file: &std::path::Path,
         module_path: &[String],
     ) -> Option<PathBuf> {
         let package_name = module_path.first()?;
@@ -1874,23 +1880,22 @@ impl QiCompiler {
             // 2. Have no main function (to avoid duplicate main symbols)
             // 3. Have no imports (to avoid external function conflicts)
             if let Ok(source_code) = std::fs::read_to_string(&path) {
-                if let Ok(file_package_info) = self.extract_package_info(&source_code) {
-                    if let Some(file_package_name) = file_package_info {
-                        if file_package_name == package_name {
-                            let has_main_function = source_code.contains("函数 入口");
-                            let has_imports = source_code.contains("导入 ");
+                if let Ok(Some(file_package_name)) = self.extract_package_info(&source_code) {
+                    if file_package_name == package_name {
+                        let has_main_function = source_code.contains("函数 入口");
+                        let has_imports = source_code.contains("导入 ");
 
-                            // Only auto-include pure utility files with no imports and no main function
-                            if !has_main_function && !has_imports {
-                                if !compiled_modules.contains_key(&path) {
-                                    self.parse_and_collect_modules_internal(
-                                        &path,
-                                        module_registry,
-                                        compiled_modules,
-                                        visited,
-                                    )?;
-                                }
-                            }
+                        // Only auto-include pure utility files with no imports and no main function
+                        if !has_main_function
+                            && !has_imports
+                            && !compiled_modules.contains_key(&path)
+                        {
+                            self.parse_and_collect_modules_internal(
+                                &path,
+                                module_registry,
+                                compiled_modules,
+                                visited,
+                            )?;
                         }
                     }
                 }

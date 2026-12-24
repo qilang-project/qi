@@ -182,13 +182,7 @@ pub extern "C" fn qi_pb_last_error(id: i64) -> *mut c_char {
 pub extern "C" fn qi_pb_has_message(id: i64, full_name: *const c_char) -> i64 {
     let name = read_cstr(full_name);
     match lookup(id) {
-        Some(p) => {
-            if p.pool.get_message_by_name(&name).is_some() {
-                1
-            } else {
-                0
-            }
-        }
+        Some(p) => i64::from(p.pool.get_message_by_name(&name).is_some()),
         None => 0,
     }
 }

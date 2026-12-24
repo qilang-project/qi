@@ -184,7 +184,7 @@ impl IoInterface {
         })
     }
 
-    /// File system operations
+    // File system operations
 
     /// Read file contents as string
     pub fn read_file(&self, path: &str) -> RuntimeResult<String> {
@@ -314,7 +314,7 @@ impl IoInterface {
         result.map_err(|e| RuntimeError::io_error(e.to_string(), "列出目录内容失败".to_string()))
     }
 
-    /// Network operations
+    // Network operations
 
     /// Make HTTP GET request
     pub fn http_get(&self, url: &str) -> RuntimeResult<String> {
@@ -390,7 +390,7 @@ impl IoInterface {
         result.map_err(|e| RuntimeError::network_error(e.to_string(), "HTTP请求失败".to_string()))
     }
 
-    /// Standard I/O operations
+    // Standard I/O operations
 
     /// Print to standard output
     pub fn print(&self, text: &str) -> RuntimeResult<()> {
@@ -481,7 +481,7 @@ impl IoInterface {
         result.map_err(|e| RuntimeError::io_error(e.to_string(), "标准错误输出失败".to_string()))
     }
 
-    /// Console operations
+    // Console operations
 
     /// Print colored text
     pub fn print_color(&self, text: &str, color: &str) -> RuntimeResult<()> {
@@ -587,7 +587,7 @@ impl IoInterface {
         Ok(())
     }
 
-    /// Private helper methods
+    // Private helper methods
 
     fn generate_operation_id(&self, operation_type: &str) -> String {
         format!(
@@ -731,9 +731,11 @@ mod tests {
     fn test_config_update() {
         let io_interface = IoInterface::new().unwrap();
 
-        let mut new_config = IoConfig::default();
-        new_config.default_buffer_size = 4096;
-        new_config.chinese_support = false;
+        let new_config = IoConfig {
+            default_buffer_size: 4096,
+            chinese_support: false,
+            ..Default::default()
+        };
 
         let result = io_interface.update_config(new_config);
         assert!(result.is_ok());

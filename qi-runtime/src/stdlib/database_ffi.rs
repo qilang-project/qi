@@ -65,7 +65,7 @@ fn transaction(tx_id: i64) -> Option<Arc<ConnHandle>> {
 fn c_string(value: String) -> *mut c_char {
     #[cfg(feature = "runtime-rc-string")]
     {
-        return super::qi_str::rc_cstr_from_string(value);
+        super::qi_str::rc_cstr_from_string(value)
     }
     #[cfg(not(feature = "runtime-rc-string"))]
     {

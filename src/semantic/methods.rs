@@ -23,6 +23,12 @@ pub struct MethodSystem {
     methods: HashMap<String, Vec<MethodInfo>>, // type_name -> methods
 }
 
+impl Default for MethodSystem {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl MethodSystem {
     /// Create a new method system
     pub fn new() -> Self {
@@ -58,7 +64,7 @@ impl MethodSystem {
         };
 
         // Add new method
-        let type_methods = self.methods.entry(type_name).or_insert_with(Vec::new);
+        let type_methods = self.methods.entry(type_name).or_default();
         type_methods.push(method_info);
         Ok(())
     }

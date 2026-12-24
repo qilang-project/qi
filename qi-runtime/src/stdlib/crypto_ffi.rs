@@ -12,7 +12,7 @@ use std::sync::OnceLock;
 static GLOBAL_CRYPTO_MODULE: OnceLock<CryptoModule> = OnceLock::new();
 
 fn get_crypto_module() -> &'static CryptoModule {
-    GLOBAL_CRYPTO_MODULE.get_or_init(|| CryptoModule::new())
+    GLOBAL_CRYPTO_MODULE.get_or_init(CryptoModule::new)
 }
 
 /// 初始化加密模块

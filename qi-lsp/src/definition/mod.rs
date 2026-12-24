@@ -96,16 +96,12 @@ impl TextImport {
             }
         }
         // Multi-segment qualifier matching full module path, e.g. `Web.请求.方法()`
-        if self.segments.len() == qualifiers.len()
+        self.segments.len() == qualifiers.len()
             && self
                 .segments
                 .iter()
                 .zip(qualifiers.iter())
                 .all(|(s, q)| &s.text == q)
-        {
-            return true;
-        }
-        false
     }
 }
 
@@ -528,7 +524,7 @@ fn resolve_module_to_file(module_path: &[String], current_file: &Path) -> Option
     }
 
     let compiler = qi_compiler::QiCompiler::new();
-    if let Ok(resolved) = compiler.resolve_import_path(&current_file.to_path_buf(), module_path) {
+    if let Ok(resolved) = compiler.resolve_import_path(current_file, module_path) {
         if resolved.is_file() {
             return Some(resolved);
         }
@@ -746,8 +742,8 @@ fn find_definition(
 
         // 4b. Clicking on an imported module name or alias in code (e.g. `会话库` in `会话库.创建()`)
         for imp in &text_imports {
-            let matches_alias = imp.alias.as_ref().map_or(false, |a| a.text == word);
-            let matches_module = imp.segments.last().map_or(false, |s| s.text == word);
+            let matches_alias = imp.alias.as_ref().is_some_and(|a| a.text == word);
+            let matches_module = imp.segments.last().is_some_and(|s| s.text == word);
             if matches_alias || matches_module {
                 if let Some(target_file) = resolve_module_to_file(&imp.module_path(), cur_file) {
                     if let Some(loc) = file_start_location(&target_file) {
@@ -842,318 +838,6 @@ fn get_word_at_position(
     document_manager: &DocumentManager,
 ) -> Option<String> {
     crate::text::word_at_position(uri, position, document_manager).map(|(w, _)| w)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::document::DocumentManager;
-
-    fn mgr_with(content: &str) -> (DocumentManager, String) {
-        let dm = DocumentManager::new();
-        let uri = "file:///t.qi".to_string();
-        dm.open_document(&uri, content.to_string());
-        (dm, uri)
-    }
-
-    #[test]
-    fn method_call_info_extracts_cjk_obj_and_method() {
-        let (dm, uri) = mgr_with("变量 r = 工具包.加法(1, 2);\n");
-        // line:  变 量 ␣ r ␣ = ␣ 工 具 包 . 加 法 ( ...
-        // char:   0  1 2 3 4 5 6 7 8 9 10 11 12 13
-        let info = get_method_call_info(
-            &uri,
-            Position {
-                line: 0,
-                character: 12,
-            },
-            &dm,
-        );
-        assert_eq!(info, Some(("工具包".to_string(), "加法".to_string())));
-    }
-
-    #[test]
-    fn qualified_call_info_supports_double_colon_and_chain() {
-        let (dm, uri) = mgr_with("变量 r = Web::创建应用();\n变量 s = Web.请求.获取();\n");
-        assert_eq!(
-            get_qualified_call_info(
-                &uri,
-                Position {
-                    line: 0,
-                    character: 13,
-                },
-                &dm,
-            ),
-            Some((vec!["Web".to_string()], "创建应用".to_string()))
-        );
-        assert_eq!(
-            get_qualified_call_info(
-                &uri,
-                Position {
-                    line: 1,
-                    character: 15,
-                },
-                &dm,
-            ),
-            Some((
-                vec!["Web".to_string(), "请求".to_string()],
-                "获取".to_string()
-            ))
-        );
-    }
-
-    #[test]
-    fn method_call_info_none_when_no_dot() {
-        let (dm, uri) = mgr_with("函数 计算() {}\n");
-        let info = get_method_call_info(
-            &uri,
-            Position {
-                line: 0,
-                character: 4,
-            },
-            &dm,
-        );
-        assert_eq!(info, None);
-    }
-
-    #[test]
-    fn find_definition_does_not_panic_on_cjk_cursor() {
-        // Regression: scan every cursor index across a CJK-heavy line.
-        let (dm, uri) = mgr_with("包 主程序;\n变量 名字 = 1;\n函数 计算() { 名字 = 2; }\n");
-        for line in 0..3u32 {
-            for col in 0..30u32 {
-                let _ = find_definition(
-                    &uri,
-                    Position {
-                        line,
-                        character: col,
-                    },
-                    &dm,
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn parses_all_qi_import_forms() {
-        let src = r#"
-导入 ./工具;
-公开 导入 路由;
-导入 Web.会话 作为 会话库;
-导入 Web.请求::{
-    上下文,
-    请求头
-};
-"#;
-        let imps = parse_imports_from_text(src);
-        assert_eq!(imps.len(), 4);
-        assert_eq!(imps[0].module_path(), vec![".", "工具"]);
-        assert!(!imps[0].is_public);
-        assert_eq!(imps[1].module_path(), vec!["路由"]);
-        assert!(imps[1].is_public);
-        assert_eq!(imps[2].module_path(), vec!["Web", "会话"]);
-        assert_eq!(imps[2].alias.as_ref().unwrap().text, "会话库");
-        assert_eq!(imps[3].module_path(), vec!["Web", "请求"]);
-        assert_eq!(
-            imps[3]
-                .items
-                .iter()
-                .map(|x| x.text.as_str())
-                .collect::<Vec<_>>(),
-            vec!["上下文", "请求头"]
-        );
-    }
-
-    #[test]
-    fn jumps_to_imported_package_files_and_reexported_symbols() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
-
-        // Create workspace override `qi工作区.toml` pointing `Web` -> `./qi-web`
-        std::fs::write(root.join("qi工作区.toml"), "[覆盖]\nWeb = \"./qi-web\"\n").unwrap();
-
-        let web_dir = root.join("qi-web");
-        std::fs::create_dir_all(&web_dir).unwrap();
-        std::fs::write(web_dir.join("qi.toml"), "[包]\n名称 = \"Web\"\n").unwrap();
-        std::fs::write(web_dir.join("Web.qi"), "包 Web;\n公开 导入 路由;\n").unwrap();
-        std::fs::write(web_dir.join("路由.qi"), "包 Web;\n函数 创建应用() {}\n").unwrap();
-        std::fs::write(
-            web_dir.join("请求.qi"),
-            "包 Web;\n结构体 上下文 { 路径: 字符串 }\n",
-        )
-        .unwrap();
-        std::fs::write(web_dir.join("会话.qi"), "包 Web;\n函数 取会话() {}\n").unwrap();
-
-        let app_dir = root.join("应用");
-        std::fs::create_dir_all(&app_dir).unwrap();
-        std::fs::write(app_dir.join("工具.qi"), "包 应用;\n函数 帮助() {}\n").unwrap();
-
-        let main_path = app_dir.join("主程序.qi");
-        let main_src = concat!(
-            "包 应用;\n",
-            "导入 Web;\n",
-            "导入 Web.请求::{上下文};\n",
-            "导入 Web.会话 作为 会话库;\n",
-            "导入 ./工具;\n",
-            "函数 入口() {\n",
-            "    Web.创建应用();\n",
-            "    会话库.取会话();\n",
-            "    变量 c: 上下文;\n",
-            "    帮助();\n",
-            "}\n",
-        );
-        std::fs::write(&main_path, main_src).unwrap();
-
-        let dm = DocumentManager::new();
-        let main_uri = crate::navigation::fs_path_to_uri(&main_path.to_string_lossy());
-        dm.open_document(&main_uri, main_src.to_string());
-
-        let expect_file = |resp: Option<GotoDefinitionResponse>, expected_name: &str, line: u32| {
-            let loc = match resp.expect("expected definition location") {
-                GotoDefinitionResponse::Scalar(l) => l,
-                other => panic!("expected scalar location, got {:?}", other),
-            };
-            let got_path = crate::navigation::uri_to_fs_path(&loc.uri.to_string()).unwrap();
-            assert!(
-                got_path.ends_with(expected_name),
-                "expected path ending with {}, got {}",
-                expected_name,
-                got_path
-            );
-            assert_eq!(loc.range.start.line, line);
-        };
-
-        // 1. Clicking `Web` on `导入 Web;` -> qi-web/Web.qi
-        expect_file(
-            find_definition(
-                &main_uri,
-                Position {
-                    line: 1,
-                    character: 4,
-                },
-                &dm,
-            ),
-            "qi-web/Web.qi",
-            0,
-        );
-        // 2. Clicking `请求` on `导入 Web.请求::{上下文};` -> qi-web/请求.qi
-        expect_file(
-            find_definition(
-                &main_uri,
-                Position {
-                    line: 2,
-                    character: 8,
-                },
-                &dm,
-            ),
-            "qi-web/请求.qi",
-            0,
-        );
-        // 3. Clicking `上下文` on `导入 Web.请求::{上下文};` -> qi-web/请求.qi line 1
-        expect_file(
-            find_definition(
-                &main_uri,
-                Position {
-                    line: 2,
-                    character: 13,
-                },
-                &dm,
-            ),
-            "qi-web/请求.qi",
-            1,
-        );
-        // 4. Clicking `会话库` on `导入 Web.会话 作为 会话库;` -> qi-web/会话.qi
-        expect_file(
-            find_definition(
-                &main_uri,
-                Position {
-                    line: 3,
-                    character: 13,
-                },
-                &dm,
-            ),
-            "qi-web/会话.qi",
-            0,
-        );
-        // 5. Clicking `工具` on `导入 ./工具;` -> 应用/工具.qi
-        expect_file(
-            find_definition(
-                &main_uri,
-                Position {
-                    line: 4,
-                    character: 6,
-                },
-                &dm,
-            ),
-            "应用/工具.qi",
-            0,
-        );
-        // 6. Clicking `创建应用` on `Web.创建应用();` -> follows `公开 导入 路由;` to qi-web/路由.qi line 1
-        expect_file(
-            find_definition(
-                &main_uri,
-                Position {
-                    line: 6,
-                    character: 9,
-                },
-                &dm,
-            ),
-            "qi-web/路由.qi",
-            1,
-        );
-        // 7. Clicking `取会话` on `会话库.取会话();` -> qi-web/会话.qi line 1
-        expect_file(
-            find_definition(
-                &main_uri,
-                Position {
-                    line: 7,
-                    character: 9,
-                },
-                &dm,
-            ),
-            "qi-web/会话.qi",
-            1,
-        );
-        // 8. Clicking `会话库` on `会话库.取会话();` -> qi-web/会话.qi line 0
-        expect_file(
-            find_definition(
-                &main_uri,
-                Position {
-                    line: 7,
-                    character: 5,
-                },
-                &dm,
-            ),
-            "qi-web/会话.qi",
-            0,
-        );
-        // 9. Clicking `上下文` on `变量 c: 上下文;` -> qi-web/请求.qi line 1
-        expect_file(
-            find_definition(
-                &main_uri,
-                Position {
-                    line: 8,
-                    character: 11,
-                },
-                &dm,
-            ),
-            "qi-web/请求.qi",
-            1,
-        );
-        // 10. Clicking `帮助` on `帮助();` -> 应用/工具.qi line 1
-        expect_file(
-            find_definition(
-                &main_uri,
-                Position {
-                    line: 9,
-                    character: 5,
-                },
-                &dm,
-            ),
-            "应用/工具.qi",
-            1,
-        );
-    }
 }
 
 /// Get qualified call / member access info when the cursor is on `MEMBER` in
@@ -1780,5 +1464,317 @@ fn find_references_in_ast(
             );
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::document::DocumentManager;
+
+    fn mgr_with(content: &str) -> (DocumentManager, String) {
+        let dm = DocumentManager::new();
+        let uri = "file:///t.qi".to_string();
+        dm.open_document(&uri, content.to_string());
+        (dm, uri)
+    }
+
+    #[test]
+    fn method_call_info_extracts_cjk_obj_and_method() {
+        let (dm, uri) = mgr_with("变量 r = 工具包.加法(1, 2);\n");
+        // line:  变 量 ␣ r ␣ = ␣ 工 具 包 . 加 法 ( ...
+        // char:   0  1 2 3 4 5 6 7 8 9 10 11 12 13
+        let info = get_method_call_info(
+            &uri,
+            Position {
+                line: 0,
+                character: 12,
+            },
+            &dm,
+        );
+        assert_eq!(info, Some(("工具包".to_string(), "加法".to_string())));
+    }
+
+    #[test]
+    fn qualified_call_info_supports_double_colon_and_chain() {
+        let (dm, uri) = mgr_with("变量 r = Web::创建应用();\n变量 s = Web.请求.获取();\n");
+        assert_eq!(
+            get_qualified_call_info(
+                &uri,
+                Position {
+                    line: 0,
+                    character: 13,
+                },
+                &dm,
+            ),
+            Some((vec!["Web".to_string()], "创建应用".to_string()))
+        );
+        assert_eq!(
+            get_qualified_call_info(
+                &uri,
+                Position {
+                    line: 1,
+                    character: 15,
+                },
+                &dm,
+            ),
+            Some((
+                vec!["Web".to_string(), "请求".to_string()],
+                "获取".to_string()
+            ))
+        );
+    }
+
+    #[test]
+    fn method_call_info_none_when_no_dot() {
+        let (dm, uri) = mgr_with("函数 计算() {}\n");
+        let info = get_method_call_info(
+            &uri,
+            Position {
+                line: 0,
+                character: 4,
+            },
+            &dm,
+        );
+        assert_eq!(info, None);
+    }
+
+    #[test]
+    fn find_definition_does_not_panic_on_cjk_cursor() {
+        // Regression: scan every cursor index across a CJK-heavy line.
+        let (dm, uri) = mgr_with("包 主程序;\n变量 名字 = 1;\n函数 计算() { 名字 = 2; }\n");
+        for line in 0..3u32 {
+            for col in 0..30u32 {
+                let _ = find_definition(
+                    &uri,
+                    Position {
+                        line,
+                        character: col,
+                    },
+                    &dm,
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn parses_all_qi_import_forms() {
+        let src = r#"
+导入 ./工具;
+公开 导入 路由;
+导入 Web.会话 作为 会话库;
+导入 Web.请求::{
+    上下文,
+    请求头
+};
+"#;
+        let imps = parse_imports_from_text(src);
+        assert_eq!(imps.len(), 4);
+        assert_eq!(imps[0].module_path(), vec![".", "工具"]);
+        assert!(!imps[0].is_public);
+        assert_eq!(imps[1].module_path(), vec!["路由"]);
+        assert!(imps[1].is_public);
+        assert_eq!(imps[2].module_path(), vec!["Web", "会话"]);
+        assert_eq!(imps[2].alias.as_ref().unwrap().text, "会话库");
+        assert_eq!(imps[3].module_path(), vec!["Web", "请求"]);
+        assert_eq!(
+            imps[3]
+                .items
+                .iter()
+                .map(|x| x.text.as_str())
+                .collect::<Vec<_>>(),
+            vec!["上下文", "请求头"]
+        );
+    }
+
+    #[test]
+    fn jumps_to_imported_package_files_and_reexported_symbols() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+
+        // Create workspace override `qi工作区.toml` pointing `Web` -> `./qi-web`
+        std::fs::write(root.join("qi工作区.toml"), "[覆盖]\nWeb = \"./qi-web\"\n").unwrap();
+
+        let web_dir = root.join("qi-web");
+        std::fs::create_dir_all(&web_dir).unwrap();
+        std::fs::write(web_dir.join("qi.toml"), "[包]\n名称 = \"Web\"\n").unwrap();
+        std::fs::write(web_dir.join("Web.qi"), "包 Web;\n公开 导入 路由;\n").unwrap();
+        std::fs::write(web_dir.join("路由.qi"), "包 Web;\n函数 创建应用() {}\n").unwrap();
+        std::fs::write(
+            web_dir.join("请求.qi"),
+            "包 Web;\n结构体 上下文 { 路径: 字符串 }\n",
+        )
+        .unwrap();
+        std::fs::write(web_dir.join("会话.qi"), "包 Web;\n函数 取会话() {}\n").unwrap();
+
+        let app_dir = root.join("应用");
+        std::fs::create_dir_all(&app_dir).unwrap();
+        std::fs::write(app_dir.join("工具.qi"), "包 应用;\n函数 帮助() {}\n").unwrap();
+
+        let main_path = app_dir.join("主程序.qi");
+        let main_src = concat!(
+            "包 应用;\n",
+            "导入 Web;\n",
+            "导入 Web.请求::{上下文};\n",
+            "导入 Web.会话 作为 会话库;\n",
+            "导入 ./工具;\n",
+            "函数 入口() {\n",
+            "    Web.创建应用();\n",
+            "    会话库.取会话();\n",
+            "    变量 c: 上下文;\n",
+            "    帮助();\n",
+            "}\n",
+        );
+        std::fs::write(&main_path, main_src).unwrap();
+
+        let dm = DocumentManager::new();
+        let main_uri = crate::navigation::fs_path_to_uri(&main_path.to_string_lossy());
+        dm.open_document(&main_uri, main_src.to_string());
+
+        let expect_file = |resp: Option<GotoDefinitionResponse>, expected_name: &str, line: u32| {
+            let loc = match resp.expect("expected definition location") {
+                GotoDefinitionResponse::Scalar(l) => l,
+                other => panic!("expected scalar location, got {:?}", other),
+            };
+            let got_path = crate::navigation::uri_to_fs_path(&loc.uri.to_string()).unwrap();
+            assert!(
+                got_path.ends_with(expected_name),
+                "expected path ending with {}, got {}",
+                expected_name,
+                got_path
+            );
+            assert_eq!(loc.range.start.line, line);
+        };
+
+        // 1. Clicking `Web` on `导入 Web;` -> qi-web/Web.qi
+        expect_file(
+            find_definition(
+                &main_uri,
+                Position {
+                    line: 1,
+                    character: 4,
+                },
+                &dm,
+            ),
+            "qi-web/Web.qi",
+            0,
+        );
+        // 2. Clicking `请求` on `导入 Web.请求::{上下文};` -> qi-web/请求.qi
+        expect_file(
+            find_definition(
+                &main_uri,
+                Position {
+                    line: 2,
+                    character: 8,
+                },
+                &dm,
+            ),
+            "qi-web/请求.qi",
+            0,
+        );
+        // 3. Clicking `上下文` on `导入 Web.请求::{上下文};` -> qi-web/请求.qi line 1
+        expect_file(
+            find_definition(
+                &main_uri,
+                Position {
+                    line: 2,
+                    character: 13,
+                },
+                &dm,
+            ),
+            "qi-web/请求.qi",
+            1,
+        );
+        // 4. Clicking `会话库` on `导入 Web.会话 作为 会话库;` -> qi-web/会话.qi
+        expect_file(
+            find_definition(
+                &main_uri,
+                Position {
+                    line: 3,
+                    character: 13,
+                },
+                &dm,
+            ),
+            "qi-web/会话.qi",
+            0,
+        );
+        // 5. Clicking `工具` on `导入 ./工具;` -> 应用/工具.qi
+        expect_file(
+            find_definition(
+                &main_uri,
+                Position {
+                    line: 4,
+                    character: 6,
+                },
+                &dm,
+            ),
+            "应用/工具.qi",
+            0,
+        );
+        // 6. Clicking `创建应用` on `Web.创建应用();` -> follows `公开 导入 路由;` to qi-web/路由.qi line 1
+        expect_file(
+            find_definition(
+                &main_uri,
+                Position {
+                    line: 6,
+                    character: 9,
+                },
+                &dm,
+            ),
+            "qi-web/路由.qi",
+            1,
+        );
+        // 7. Clicking `取会话` on `会话库.取会话();` -> qi-web/会话.qi line 1
+        expect_file(
+            find_definition(
+                &main_uri,
+                Position {
+                    line: 7,
+                    character: 9,
+                },
+                &dm,
+            ),
+            "qi-web/会话.qi",
+            1,
+        );
+        // 8. Clicking `会话库` on `会话库.取会话();` -> qi-web/会话.qi line 0
+        expect_file(
+            find_definition(
+                &main_uri,
+                Position {
+                    line: 7,
+                    character: 5,
+                },
+                &dm,
+            ),
+            "qi-web/会话.qi",
+            0,
+        );
+        // 9. Clicking `上下文` on `变量 c: 上下文;` -> qi-web/请求.qi line 1
+        expect_file(
+            find_definition(
+                &main_uri,
+                Position {
+                    line: 8,
+                    character: 11,
+                },
+                &dm,
+            ),
+            "qi-web/请求.qi",
+            1,
+        );
+        // 10. Clicking `帮助` on `帮助();` -> 应用/工具.qi line 1
+        expect_file(
+            find_definition(
+                &main_uri,
+                Position {
+                    line: 9,
+                    character: 5,
+                },
+                &dm,
+            ),
+            "应用/工具.qi",
+            1,
+        );
     }
 }

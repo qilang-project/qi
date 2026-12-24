@@ -7,7 +7,7 @@ use qi_compiler::parser::*;
 fn test_parse_empty_program() {
     let source = "";
     let parser = Parser::new();
-    let result = parser.parse_source(&source.to_string());
+    let result = parser.parse_source(source);
 
     assert!(result.is_ok());
     let program = result.unwrap();
@@ -29,7 +29,7 @@ fn test_parse_direct_source() {
 fn test_parse_simple_variable_declaration() {
     let source = "变量 x = 10;";
     let parser = Parser::new();
-    let result = parser.parse_source(&source.to_string());
+    let result = parser.parse_source(source);
 
     assert!(result.is_ok());
     let program = result.unwrap();
@@ -40,7 +40,7 @@ fn test_parse_simple_variable_declaration() {
 fn test_parse_multiple_statements() {
     let source = "变量 x = 10; 变量 y = 20;";
     let parser = Parser::new();
-    let result = parser.parse_source(&source.to_string());
+    let result = parser.parse_source(source);
 
     assert!(result.is_ok());
     let program = result.unwrap();

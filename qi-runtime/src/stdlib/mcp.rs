@@ -78,6 +78,9 @@ impl ToolParam {
 pub type ToolCallbackFn =
     Box<dyn Fn(&HashMap<String, JsonValue>) -> McpResult<JsonValue> + Send + Sync>;
 
+/// 工具实现函数 (参数 -> 结果)
+pub type ToolHandler = fn(&HashMap<String, JsonValue>) -> McpResult<JsonValue>;
+
 /// MCP工具定义
 #[derive(Clone)]
 pub struct McpTool {
@@ -88,7 +91,7 @@ pub struct McpTool {
     /// 参数列表
     pub param_list: Vec<ToolParam>,
     /// 工具实现函数 (参数 -> 结果)
-    pub handler_fn: Option<fn(&HashMap<String, JsonValue>) -> McpResult<JsonValue>>,
+    pub handler_fn: Option<ToolHandler>,
     /// 工具回调ID (用于从Qi语言层设置回调, 旧字符串方式)
     pub callback_id: Option<String>,
     /// 工具回调闭包对象指针 (Qi 闭包对象地址, 用于stdio服务器直接调用)

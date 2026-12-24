@@ -327,7 +327,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                     .into_pointer_value();
                 for (i, ((v, vt), elem_node)) in vals
                     .into_iter()
-                    .zip(types.into_iter())
+                    .zip(types)
                     .zip(tup.elements.iter())
                     .enumerate()
                 {
@@ -480,7 +480,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                                 callee: method_name.clone(),
                                 type_arguments: vec![],
                                 arguments: mc.arguments.clone(),
-                                span: mc.span.clone(),
+                                span: mc.span,
                             };
                             self.qual_pkg = Some(pkg);
                             return self.emit_fn_call(&call);
@@ -499,7 +499,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                             callee: method_name.to_string(),
                             type_arguments: vec![],
                             arguments: mc.arguments.clone(),
-                            span: mc.span.clone(),
+                            span: mc.span,
                         };
                         return self.emit_fn_call(&call);
                     }
@@ -1194,8 +1194,8 @@ impl<'ctx> CodegenBackend<'ctx> {
         let use_float = lt.is_float() || rt.is_float();
 
         if use_float {
-            let lf = self.to_float(lv, lt)?;
-            let rf = self.to_float(rv, rt)?;
+            let lf = self.emit_to_float(lv, lt)?;
+            let rf = self.emit_to_float(rv, rt)?;
             let v: BasicValueEnum = match b.operator {
                 Add => {
                     let r = self
@@ -1411,7 +1411,7 @@ impl<'ctx> CodegenBackend<'ctx> {
     }
 
     /// 把任意数值值转 double（int→sitofp，float 原样）。
-    fn to_float(
+    fn emit_to_float(
         &mut self,
         v: BasicValueEnum<'ctx>,
         t: QiType,
@@ -1446,7 +1446,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                 | QiType::Future(_)
         );
         if expected.is_float() && !actual.is_float() && v.is_int_value() {
-            return Ok(self.to_float(v, actual)?.into());
+            return Ok(self.emit_to_float(v, actual)?.into());
         }
         if v.is_pointer_value() && !target_ptr && expected != QiType::Unknown {
             // ptr → i64 句柄（如通道句柄 / 传给 整数 形参）
@@ -1493,6 +1493,7 @@ impl<'ctx> CodegenBackend<'ctx> {
     /// 且只会作为上层拼接的输入被消费一次（拼接读完字节即可安全释放）：
     ///   - 数值 → int_to_string / float_to_string 的产物
     ///   - 字符串拼接表达式 / 字符串 `+` 表达式的产物（拼接链中间结果）
+    ///
     /// 其余（字面量、变量/字段/函数调用返回的字符串）一律 false —— 可能是活变量、
     /// 可能逃逸（存进结构体 / session / 全局）、可能被后续再引用，绝不能释放。
     /// 保守铁律：拿不准就 false（宁泄漏不 over-release）。

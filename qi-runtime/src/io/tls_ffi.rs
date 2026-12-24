@@ -19,11 +19,11 @@ use std::sync::{Arc, Mutex, OnceLock};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::{ServerConfig, ServerConnection, StreamOwned};
 
+type TlsListener = (TcpListener, Arc<ServerConfig>);
 type Stream = StreamOwned<ServerConnection, TcpStream>;
 
 static CONFIG_POOL: OnceLock<Mutex<HashMap<i64, Arc<ServerConfig>>>> = OnceLock::new();
-static LISTENER_POOL: OnceLock<Mutex<HashMap<i64, (TcpListener, Arc<ServerConfig>)>>> =
-    OnceLock::new();
+static LISTENER_POOL: OnceLock<Mutex<HashMap<i64, TlsListener>>> = OnceLock::new();
 // 值裹一层 Arc<Mutex>：读写会阻塞，必须先克隆出来放掉池锁，再锁单条连接。
 // 否则一条空闲的 keep-alive 连接就会拿着池锁把所有 TLS 连接（含 accept）卡死。
 static STREAM_POOL: OnceLock<Mutex<HashMap<i64, Arc<Mutex<Stream>>>>> = OnceLock::new();
@@ -89,14 +89,6 @@ fn cstr_to_string(p: *const c_char) -> Option<String> {
     unsafe { Some(CStr::from_ptr(p).to_string_lossy().into_owned()) }
 }
 
-fn install_default_provider_once() {
-    use std::sync::Once;
-    static ONCE: Once = Once::new();
-    ONCE.call_once(|| {
-        let _ = rustls::crypto::ring::default_provider().install_default();
-    });
-}
-
 fn load_certs(path: &str) -> Result<Vec<CertificateDer<'static>>, String> {
     let file = std::fs::File::open(path).map_err(|e| format!("打开证书 {} 失败: {}", path, e))?;
     let mut reader = BufReader::new(file);
@@ -122,7 +114,7 @@ fn load_private_key(path: &str) -> Result<PrivateKeyDer<'static>, String> {
 /// 成功返回 配置句柄 (>0)，失败返回 -1
 #[no_mangle]
 pub extern "C" fn qi_tls_create_config(cert_path: *const c_char, key_path: *const c_char) -> i64 {
-    install_default_provider_once();
+    crate::io::tls_provider::install_default_provider();
 
     let cert_path = match cstr_to_string(cert_path) {
         Some(s) => s,
@@ -149,7 +141,7 @@ pub extern "C" fn qi_tls_create_config(cert_path: *const c_char, key_path: *cons
         }
     };
 
-    let config = match ServerConfig::builder()
+    let config = match crate::io::tls_provider::server_config()
         .with_no_client_auth()
         .with_single_cert(certs, key)
     {
@@ -395,7 +387,7 @@ mod tests {
             for c in rustls_pemfile::certs(&mut CA.as_bytes()) {
                 roots.add(c.unwrap()).unwrap();
             }
-            let config = rustls::ClientConfig::builder()
+            let config = crate::io::tls_provider::client_config()
                 .with_root_certificates(roots)
                 .with_no_client_auth();
             let conn =

@@ -1244,10 +1244,11 @@ impl<'ctx> CodegenBackend<'ctx> {
                 AstNode::ReturnStmt(ret) => {
                     if let Some(expr) = &ret.value {
                         let t = super::type_check::infer_expr_type(expr, &self.symbol);
-                        if t != QiType::Unknown && t != QiType::Void {
-                            if found.is_none() || *found == Some(QiType::Unknown) {
-                                *found = Some(t);
-                            }
+                        if t != QiType::Unknown
+                            && t != QiType::Void
+                            && (found.is_none() || *found == Some(QiType::Unknown))
+                        {
+                            *found = Some(t);
                         }
                     }
                 }

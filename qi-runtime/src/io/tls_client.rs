@@ -30,18 +30,10 @@ use rustls::{ClientConfig, ClientConnection, RootCertStore};
 /// 进程级共享的客户端配置（根证书解析一次就够，每连接重建是纯浪费）
 static CLIENT_CONFIG: OnceLock<Arc<ClientConfig>> = OnceLock::new();
 
-fn install_default_crypto_provider() {
-    static INSTALLED: OnceLock<()> = OnceLock::new();
-    INSTALLED.get_or_init(|| {
-        // 装不上多半是别处已经装过（reqwest 也用 rustls），忽略即可
-        let _ = rustls::crypto::ring::default_provider().install_default();
-    });
-}
-
 fn get_client_config() -> Arc<ClientConfig> {
     CLIENT_CONFIG
         .get_or_init(|| {
-            install_default_crypto_provider();
+            crate::io::tls_provider::install_default_provider();
             // 用编进二进制的 Mozilla 根证书，不读系统钥匙串：
             // 交叉编译出来的 Linux 二进制要能在任何机器上直接跑，
             // 依赖系统证书库会在最小化容器里悄悄失败。
@@ -49,7 +41,7 @@ fn get_client_config() -> Arc<ClientConfig> {
             root.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
             add_extra_roots(&mut root);
             Arc::new(
-                ClientConfig::builder()
+                crate::io::tls_provider::client_config()
                     .with_root_certificates(root)
                     .with_no_client_auth(),
             )
@@ -259,7 +251,7 @@ mod tests {
     /// wss 上大帧整帧发不出去（小帧一直正常，所以只有大文本/音频才炸）。
     #[test]
     fn send_larger_than_plaintext_buffer() {
-        install_default_crypto_provider();
+        crate::io::tls_provider::install_default_provider();
         let certs: Vec<_> = rustls_pemfile::certs(&mut LEAF.as_bytes())
             .collect::<Result<_, _>>()
             .unwrap();
@@ -267,7 +259,7 @@ mod tests {
             .unwrap()
             .unwrap();
         let server_config = Arc::new(
-            rustls::ServerConfig::builder()
+            crate::io::tls_provider::server_config()
                 .with_no_client_auth()
                 .with_single_cert(certs, key)
                 .unwrap(),
@@ -292,7 +284,7 @@ mod tests {
             roots.add(c.unwrap()).unwrap();
         }
         let config = Arc::new(
-            ClientConfig::builder()
+            crate::io::tls_provider::client_config()
                 .with_root_certificates(roots)
                 .with_no_client_auth(),
         );

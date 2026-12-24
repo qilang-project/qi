@@ -205,7 +205,7 @@ fn run_multi_mode(cli: &Cli, cfg: &runner::RunConfig, color: bool, width: usize)
 fn run_compare_mode(
     cli: &Cli,
     cfg: &runner::RunConfig,
-    cmp_file: &PathBuf,
+    cmp_file: &std::path::Path,
     color: bool,
     _width: usize,
 ) {

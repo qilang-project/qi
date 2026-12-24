@@ -833,7 +833,7 @@ fn collect_lock_package(
     let was_new = visited.insert(root_key.clone());
 
     let mut dependency_items: Vec<_> = manifest.manifest.dependencies.iter().collect();
-    dependency_items.sort_by(|(left, _), (right, _)| left.cmp(right));
+    dependency_items.sort_by_key(|(left, _)| *left);
 
     let mut dependencies = Vec::new();
     for (alias, dep) in dependency_items {
@@ -1026,7 +1026,7 @@ fn needs_quoted_manifest_key(key: &str) -> bool {
     if key.contains('"') || key.contains('\'') {
         return false;
     }
-    key.chars().any(|ch| !ch.is_ascii())
+    !key.is_ascii()
 }
 
 #[cfg(test)]

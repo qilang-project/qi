@@ -191,6 +191,9 @@ fn top_frame() -> Option<*mut u8> {
 /// 注意：这个函数本身有 #[inline(never)] 是不够的，因为 LLVM 需要看见
 /// setjmp 的特殊返回语义；但只要调用 qi_exc_throw 是经过 longjmp 跨函数边界，
 /// 在 caller 内不会有跨 setjmp 的局部变量优化错误（试验已验证）。
+///
+/// # Safety
+/// `buf` must point to a writable buffer big enough for the platform's `jmp_buf`.
 #[no_mangle]
 #[inline(never)]
 pub unsafe extern "C" fn qi_exc_setjmp(buf: *mut u8) -> i32 {

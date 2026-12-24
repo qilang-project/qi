@@ -1,6 +1,6 @@
-//! egui 画布层 —— 承接老 tao 渲染器的图元能力，改由 egui painter 自绘
+//! egui 画布层 —— 用 egui painter 自绘图元（矩形/圆/线/文本）
 //!
-//! 老的 tao 自绘轨（渲染器 + 绘制矩形/圆/线/文本）已淘汰。本文件用 egui 的
+//! 用 egui 的
 //! `allocate_painter` 在 immediate mode 帧里划出一块定尺寸自绘区，图元通过
 //! `egui::Painter` 直接画到软件光栅缓冲上。坐标为**画布局部坐标**（左上角 0,0），
 //! 内部自动加上画布在窗口中的偏移。

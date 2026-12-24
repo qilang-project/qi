@@ -3063,8 +3063,7 @@ impl ModuleRegistry {
     fn register_gui_module(&mut self) {
         let mut gui_module = Module::new("图形化");
 
-        // 注：老 tao 自绘轨（创建窗口/窗口控制/事件回调/定时器/帧率/运行 事件循环）
-        // 已随 tao 依赖一并移除。GUI 现为单轨 egui：用 应用创建 + 帧开始/帧结束 主循环，
+        // 单轨 egui：用 应用创建 + 帧开始/帧结束 主循环，
         // 逐帧驱动控件与画布（见下方 egui 控件层与画布层）。
 
         // 获取版本
@@ -3420,7 +3419,7 @@ impl ModuleRegistry {
             "void",
         ));
 
-        // ── egui 画布层（承接老 tao 图元能力，帧循环内自绘）（2026-07-18）──
+        // ── egui 画布层（帧循环内自绘）（2026-07-18）──
         // 画布开始(id, 宽, 高) / 画布结束()：在当前 Ui 占一块定尺寸自绘区
         gui_module.add_function(ModuleFunction::new(
             "画布开始",

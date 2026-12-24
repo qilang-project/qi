@@ -634,14 +634,12 @@ impl UnitChecker {
                 self.collect_methods(&m.receiver_type, m);
             }
             // 顶层全局变量/常量：类型 = 注解，否则字面量直推，否则未知
-            AstNode::VarDecl(d) => {
-                if d.name != "_" {
-                    let t: Inferred = d
-                        .type_annotation
-                        .clone()
-                        .or_else(|| d.initializer.as_deref().and_then(literal_direct_type));
-                    self.global_var.insert(d.name.clone(), t);
-                }
+            AstNode::VarDecl(d) if d.name != "_" => {
+                let t: Inferred = d
+                    .type_annotation
+                    .clone()
+                    .or_else(|| d.initializer.as_deref().and_then(literal_direct_type));
+                self.global_var.insert(d.name.clone(), t);
             }
             _ => {}
         }

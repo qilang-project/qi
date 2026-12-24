@@ -307,7 +307,7 @@ pub(crate) fn prof_snapshot_json() -> String {
         Err(_) => return r#"{"enabled":false,"functions":[],"total_self_ms":0.0}"#.to_string(),
     };
     let mut rows: Vec<Stat> = g.stats.values().copied().collect();
-    rows.sort_by(|a, b| b.total_ns.cmp(&a.total_ns));
+    rows.sort_by_key(|stat| std::cmp::Reverse(stat.total_ns));
     let baseline = rows.first().map(|s| s.total_ns).unwrap_or(0).max(1);
     let total_self_ns: u128 = rows.iter().map(|s| s.self_ns).sum();
 
@@ -635,7 +635,7 @@ pub extern "C" fn qi_prof_report() {
     let rows: Vec<Stat> = match global_prof().lock() {
         Ok(g) => {
             let mut v: Vec<Stat> = g.stats.values().copied().collect();
-            v.sort_by(|a, b| b.total_ns.cmp(&a.total_ns));
+            v.sort_by_key(|stat| std::cmp::Reverse(stat.total_ns));
             v
         }
         Err(_) => return,

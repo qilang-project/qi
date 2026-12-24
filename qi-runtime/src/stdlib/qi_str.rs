@@ -86,6 +86,7 @@ unsafe fn header_of_mut(base: *const u8) -> *mut BufHeader {
 /// 短/中字符串两级线程本地池：
 /// - Tier 1 (64B 槽): 24B header + ≤39B 数据 + 1B NUL（短串/键/数字插值，每线程缓存 256 槽）
 /// - Tier 2 (256B 槽): 24B header + 40..=231B 数据 + 1B NUL（HTTP 头部/短 JSON 响应，每线程缓存 64 槽）
+///
 /// 跨线程释放可安全归还至释放线程本地池；线程退出时 Drop 统一释放，零泄漏。
 const POOL_MAX_CAP: usize = 39;
 const POOL_SLOT_SIZE: usize = HEADER_SIZE + POOL_MAX_CAP + 1; // 64
@@ -131,16 +132,16 @@ impl StrPool {
 impl Drop for StrPool {
     fn drop(&mut self) {
         let small_l = pool_layout();
-        for i in 0..self.small_len {
+        for &slot in &self.small_slots[..self.small_len] {
             unsafe {
-                dealloc(self.small_slots[i], small_l);
+                dealloc(slot, small_l);
             }
         }
         self.small_len = 0;
         let med_l = pool_med_layout();
-        for i in 0..self.med_len {
+        for &slot in &self.med_slots[..self.med_len] {
             unsafe {
-                dealloc(self.med_slots[i], med_l);
+                dealloc(slot, med_l);
             }
         }
         self.med_len = 0;
@@ -594,6 +595,9 @@ pub fn from_bytes_lossy(bytes: &[u8]) -> QiStr {
 
 /// 把 QiStr 当作 `&str`（**调用方负责保证 ptr/len 都合法且数据是合法 UTF-8**；
 /// 这是 trust-the-invariant unchecked 路径，hot path 用）
+///
+/// # Safety
+/// `s.ptr` must point to `s.len` bytes of valid UTF-8 that outlive the returned slice.
 #[inline]
 pub unsafe fn as_str_unchecked(s: &QiStr) -> &str {
     if s.len <= 0 || s.ptr.is_null() {
@@ -664,7 +668,7 @@ mod tests {
     #[test]
     fn literal_no_refcount() {
         let lit = QiStr {
-            ptr: b"static\0".as_ptr(),
+            ptr: c"static".as_ptr().cast(),
             len: 6,
             base: std::ptr::null(),
         };

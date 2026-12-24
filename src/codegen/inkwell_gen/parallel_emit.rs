@@ -440,8 +440,8 @@ pub(super) fn try_emit_parallel(
         .unwrap_or(4)
         .min(parts);
     let next = std::sync::atomic::AtomicUsize::new(0);
-    let results: Vec<std::sync::Mutex<Option<Result<Vec<u8>, String>>>> =
-        (0..parts).map(|_| std::sync::Mutex::new(None)).collect();
+    type PartSlot = std::sync::Mutex<Option<Result<Vec<u8>, String>>>;
+    let results: Vec<PartSlot> = (0..parts).map(|_| std::sync::Mutex::new(None)).collect();
     std::thread::scope(|s| {
         for _ in 0..threads {
             s.spawn(|| loop {

@@ -333,7 +333,9 @@ impl Video {
         let img = ColorImage::new(
             [self.w as usize, self.h as usize],
             f.rgba
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .map(|p| Color32::from_rgb(p[0], p[1], p[2]))
                 .collect(),
         );

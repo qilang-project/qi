@@ -41,7 +41,6 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
-use rustls::ServerConfig;
 use tokio_rustls::TlsAcceptor;
 
 use crate::stdlib::bytes_ffi::{clone_bytes, register_bytes};
@@ -335,16 +334,9 @@ fn load_private_key(path: &str) -> Result<PrivateKeyDer<'static>, String> {
 }
 
 fn build_acceptor(cert_path: &str, key_path: &str) -> Result<TlsAcceptor, String> {
-    // 进程里只装一次默认加密后端；装两次会 panic
-    use std::sync::Once;
-    static ONCE: Once = Once::new();
-    ONCE.call_once(|| {
-        let _ = rustls::crypto::ring::default_provider().install_default();
-    });
-
     let certs = load_certs(cert_path)?;
     let key = load_private_key(key_path)?;
-    let mut config = ServerConfig::builder()
+    let mut config = crate::io::tls_provider::server_config()
         .with_no_client_auth()
         .with_single_cert(certs, key)
         .map_err(|e| format!("ServerConfig: {}", e))?;

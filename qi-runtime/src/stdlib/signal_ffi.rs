@@ -23,11 +23,8 @@ const NO_FD: i32 = -1;
 
 // 用 AtomicI32 数组而非 Vec<Mutex<...>>，是因为信号 handler 里不能拿锁
 // （会导致死锁）。每个槽 0 = 空，否则存活的 fd。
-static LISTENER_FDS: [AtomicI32; MAX_LISTENER_FDS] = {
-    // 数组初始化常量必须能 const-evaluate；AtomicI32::new 是 const fn
-    const INIT: AtomicI32 = AtomicI32::new(NO_FD);
-    [INIT; MAX_LISTENER_FDS]
-};
+static LISTENER_FDS: [AtomicI32; MAX_LISTENER_FDS] =
+    [const { AtomicI32::new(NO_FD) }; MAX_LISTENER_FDS];
 
 extern "C" fn handler(_sig: c_int) {
     SHOULD_SHUTDOWN.store(true, Ordering::SeqCst);

@@ -999,7 +999,7 @@ fn parse_http_request(buf: &[u8]) -> Option<(String, String, Vec<u8>)> {
     let content_length: usize = header_str
         .lines()
         .find(|l| l.to_lowercase().starts_with("content-length:"))
-        .and_then(|l| l.splitn(2, ':').nth(1))
+        .and_then(|l| l.split_once(':').map(|x| x.1))
         .and_then(|v| v.trim().parse().ok())
         .unwrap_or(0);
 
@@ -1162,7 +1162,7 @@ fn handle_http_connection(
         let header_text_get = extract_headers_text(&buf[..total]);
         let session_id_get = extract_header(&header_text_get, "mcp-session-id")
             .map(|s| s.to_string())
-            .unwrap_or_else(|| gen_session_id());
+            .unwrap_or_else(gen_session_id);
 
         eprintln!(
             "[qi-mcp-http] GET /mcp SSE 推送通道已开启, session={}",
@@ -1245,7 +1245,7 @@ fn handle_http_connection(
     let header_text = extract_headers_text(&buf[..total]);
     let incoming_session = extract_header(&header_text, "mcp-session-id").map(|s| s.to_string());
 
-    let session_id = incoming_session.unwrap_or_else(|| gen_session_id());
+    let session_id = incoming_session.unwrap_or_else(gen_session_id);
 
     // Register session (idempotent)
     {

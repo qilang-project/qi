@@ -1,7 +1,6 @@
 //! GUI FFI bindings for qi-gui library —— 单轨 egui 架构
 //!
-//! 图形化窗口接口。老 tao 自绘轨（窗口/渲染器/事件回调/定时器/keycode）已移除，
-//! 保留：音频（rodio）+ egui 控件层（winit + softbuffer 软件光栅）+ 画布层（图元自绘）。
+//! 图形化窗口接口：音频（rodio）+ egui 控件层（winit + softbuffer 软件光栅）+ 画布层（图元自绘）。
 //!
 //! When GUI library is linked (`has_gui`), these forward to `*_impl` in qi-gui.
 //! When not linked, stubs swallow args and return defaults so no-gui builds link.
@@ -850,7 +849,7 @@ pub extern "C" fn qi_gui_egui_set_window_title(app_id: u64, title: *const c_char
     }
 }
 
-// ══════════════ egui 画布层 shim（承接老 tao 图元能力）══════════════
+// ══════════════ egui 画布层 shim══════════════
 
 /// 画布开始(id, 宽, 高)：在当前 Ui 占一块定尺寸自绘区
 #[no_mangle]

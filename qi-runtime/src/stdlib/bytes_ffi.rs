@@ -532,7 +532,7 @@ pub extern "C" fn qi_bytes_free_string(s: *mut c_char) {
 const B64_TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 fn encode_base64(input: &[u8]) -> String {
-    let mut out = String::with_capacity((input.len() + 2) / 3 * 4);
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
     let mut i = 0;
     while i + 3 <= input.len() {
         let n = ((input[i] as u32) << 16) | ((input[i + 1] as u32) << 8) | (input[i + 2] as u32);
@@ -578,7 +578,7 @@ fn decode_base64(input: &[u8]) -> Option<Vec<u8>> {
     if trimmed.is_empty() {
         return Some(Vec::new());
     }
-    if trimmed.len() % 4 != 0 {
+    if !trimmed.len().is_multiple_of(4) {
         return None;
     }
     let mut out = Vec::with_capacity(trimmed.len() * 3 / 4);

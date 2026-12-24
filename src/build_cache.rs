@@ -436,7 +436,7 @@ impl BuildCache {
         if total <= self.max_bytes {
             return;
         }
-        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        entries.sort_by_key(|a| a.0);
         for (_, size, dir) in entries {
             if total <= self.max_bytes {
                 break;

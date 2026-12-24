@@ -13,7 +13,7 @@ use crate::{RuntimeError, RuntimeResult};
 #[derive(Debug)]
 pub struct MemoryInterface {
     /// Memory manager
-    manager: Arc<Mutex<MemoryManager>>,
+    manager: Mutex<MemoryManager>,
     /// GC configuration
     gc_config: Arc<Mutex<GcConfig>>,
     /// Memory statistics
@@ -54,7 +54,7 @@ impl MemoryInterface {
         let limits = MemoryLimits::default();
 
         Ok(Self {
-            manager: Arc::new(Mutex::new(manager)),
+            manager: Mutex::new(manager),
             gc_config: Arc::new(Mutex::new(gc_config)),
             stats: Arc::new(Mutex::new(MemoryStats::new())),
             limits: Arc::new(Mutex::new(limits)),
@@ -67,7 +67,7 @@ impl MemoryInterface {
         let manager = MemoryManager::new(1024, 0.8)?;
 
         Ok(Self {
-            manager: Arc::new(Mutex::new(manager)),
+            manager: Mutex::new(manager),
             gc_config: Arc::new(Mutex::new(gc_config)),
             stats: Arc::new(Mutex::new(MemoryStats::new())),
             limits: Arc::new(Mutex::new(limits)),
@@ -101,7 +101,7 @@ impl MemoryInterface {
             self.update_allocation_stats(size, true)?;
         }
 
-        result.map_err(|e| RuntimeError::from(e))
+        result.map_err(RuntimeError::from)
     }
 
     /// Deallocate memory
@@ -113,13 +113,13 @@ impl MemoryInterface {
             self.update_allocation_stats(_size, false)?;
         }
 
-        result.map_err(|e| RuntimeError::from(e))
+        result.map_err(RuntimeError::from)
     }
 
     /// Run garbage collection
     pub fn run_gc(&self) -> RuntimeResult<usize> {
         let manager = self.manager.lock().unwrap_or_else(|e| e.into_inner());
-        let collected = manager.trigger_gc().map_err(|e| RuntimeError::from(e))?;
+        let collected = manager.trigger_gc().map_err(RuntimeError::from)?;
 
         // Update GC statistics
         {
