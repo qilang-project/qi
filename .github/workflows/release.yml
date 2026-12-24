@@ -197,26 +197,44 @@ jobs:
           # 打包后验收：就在包目录里编两个程序 —— 命令行程序必须链普通版
           # （Linux 上不依赖 libasound），GUI 程序必须链 GUI 版。不开窗。
           bash tests/gui自动化/归档选择.sh --prefix pkg
-          tar czf ${{ matrix.archive }} -C pkg bin lib
+          mkdir -p dist
+          tar czf "dist/${{ matrix.archive }}" -C pkg bin lib
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            REL_VER="${{ github.ref_type == 'tag' && github.ref_name || 'dryrun' }}"
+            bash qi-installer/build-macos-pkg.sh \
+              --from-prefix pkg \
+              --version "$REL_VER" \
+              --arch arm64 \
+              --output dist/qi-macos-arm64.pkg
+          fi
           rm -rf pkg
 
       - name: Package (Windows)
         if: runner.os == 'Windows'
+        shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path pkg\bin, pkg\lib\qi | Out-Null
+          New-Item -ItemType Directory -Force -Path pkg\bin, pkg\lib\qi, dist | Out-Null
           Copy-Item target\${{ matrix.target }}\release\${{ matrix.artifact }} pkg\bin\qi.exe
           Copy-Item pkg\bin\qi.exe pkg\bin\奇.exe
           Copy-Item qi-runtime\target\release\qi_runtime.lib pkg\lib\qi\
           Copy-Item qi-runtime\target\gui\release\qi_runtime.lib pkg\lib\qi\qi_runtime_gui.lib
           Copy-Item qi-runtime\wasm\target\wasm32-wasip1\release\libqi_runtime_wasm.a pkg\lib\qi\
-          Compress-Archive -Path pkg\bin, pkg\lib -DestinationPath ${{ matrix.archive }}
+          Compress-Archive -Path pkg\bin, pkg\lib -DestinationPath "dist\${{ matrix.archive }}"
+          # 使用 WiX v4 生成原生 Windows x64 MSI 安装包（与便携 zip 同构布局）
+          dotnet tool install --global wix --version 4.0.6
+          $env:PATH = "$env:USERPROFILE\.dotnet\tools;$env:PATH"
+          $relVer = "${{ github.ref_type == 'tag' && github.ref_name || 'dryrun' }}"
+          pwsh -File qi-installer\build-windows-msi.ps1 `
+            -FromPrefix pkg `
+            -Version $relVer `
+            -Output dist\qi-windows-x64.msi
           Remove-Item -Recurse -Force pkg
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.archive }}
-          path: ${{ matrix.archive }}
+          name: dist-${{ matrix.target }}
+          path: dist/*
 
   release:
     name: Create Release

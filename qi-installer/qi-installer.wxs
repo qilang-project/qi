@@ -1,52 +1,69 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- WiX v4 配置文件 - 生成 Windows MSI 安装包 -->
-<!-- Version 占位 0.0.0 由 CI 在构建时替换为 MSI 合法版本（major≤255）。 -->
+<!-- WiX v4 配置文件 - 生成 Windows x64 MSI 安装包 -->
+<!-- 通过 wix build -d Version=... -d StageDir=... 传入版本号与打包根目录（含 bin\ 与 lib\qi\） -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
-    <Package Name="奇语言编译器 Qi Compiler"
-             Manufacturer="奇语言项目"
-             Version="0.0.0"
+    <Package Name="奇语编译器 Qi Compiler"
+             Manufacturer="奇语言项目 (qilang-project)"
+             Version="$(var.Version)"
              UpgradeCode="12345678-1234-1234-1234-123456789012"
              Language="2052"
              Codepage="65001"
              Scope="perMachine"
              Compressed="yes">
 
-        <SummaryInformation Description="奇语言编译器安装程序"
-                            Manufacturer="奇语言项目" />
+        <SummaryInformation Description="奇语编程语言编译器与运行时（Windows x64）"
+                            Manufacturer="qilang-project" />
 
-        <MajorUpgrade DowngradeErrorMessage="已安装更新版本的奇语言编译器。" />
+        <MajorUpgrade DowngradeErrorMessage="系统中已安装更新版本的奇语编译器。" />
         <MediaTemplate EmbedCab="yes" />
 
-        <!-- 功能定义 -->
-        <Feature Id="ProductFeature" Title="奇语言编译器" Level="1"
-                 Description="奇语言编译器核心组件">
-            <ComponentGroupRef Id="ProductComponents" />
+        <Feature Id="ProductFeature" Title="奇语编译器与运行时" Level="1"
+                 Description="安装 qi / 奇 编译器、原生运行时、GUI 运行时、WASM 运行时并配置系统 PATH">
+            <ComponentGroupRef Id="BinComponents" />
+            <ComponentGroupRef Id="RuntimeLibComponents" />
             <ComponentRef Id="EnvironmentPath" />
         </Feature>
 
-        <!-- 安装到 Program Files\Qi\bin -->
+        <!-- 安装布局与便携 zip 同构：C:\Program Files\Qi\{bin,lib\qi} -->
         <StandardDirectory Id="ProgramFiles64Folder">
             <Directory Id="INSTALLFOLDER" Name="Qi">
                 <Directory Id="BinFolder" Name="bin" />
+                <Directory Id="LibFolder" Name="lib">
+                    <Directory Id="QiLibFolder" Name="qi" />
+                </Directory>
             </Directory>
         </StandardDirectory>
 
-        <!-- 把 bin 目录加进系统 PATH -->
+        <!-- 将 C:\Program Files\Qi\bin 加入系统 PATH -->
         <Component Id="EnvironmentPath" Directory="BinFolder"
                    Guid="87654321-4321-4321-4321-210987654321">
             <Environment Id="PATH" Name="PATH" Value="[BinFolder]"
                          Permanent="no" Part="last" Action="set" System="yes" />
         </Component>
 
-        <Property Id="ARPURLINFOABOUT" Value="https://github.com/qilang-project" />
-        <Property Id="ARPCONTACT" Value="support@qilang.org" />
+        <Property Id="ARPURLINFOABOUT" Value="https://qilang.org/" />
+        <Property Id="ARPHELPLINK" Value="https://github.com/qilang-project/qi" />
     </Package>
 
-    <!-- 要安装的文件：qi.exe（CI 解压 windows zip 后位于工作目录根） -->
     <Fragment>
-        <ComponentGroup Id="ProductComponents" Directory="BinFolder">
-            <Component Id="QiExecutable" Guid="11111111-1111-1111-1111-111111111111">
-                <File Id="QiExe" Source="qi.exe" KeyPath="yes" Checksum="yes" />
+        <ComponentGroup Id="BinComponents" Directory="BinFolder">
+            <Component Id="QiExeComp" Guid="11111111-1111-1111-1111-111111111111">
+                <File Id="QiExe" Source="$(var.StageDir)\bin\qi.exe" KeyPath="yes" Checksum="yes" />
+            </Component>
+            <Component Id="QiCnExeComp" Guid="22222222-2222-2222-2222-222222222222">
+                <File Id="QiCnExe" Source="$(var.StageDir)\bin\奇.exe" KeyPath="yes" Checksum="yes" />
+            </Component>
+        </ComponentGroup>
+
+        <ComponentGroup Id="RuntimeLibComponents" Directory="QiLibFolder">
+            <Component Id="QiRuntimeLibComp" Guid="33333333-3333-3333-3333-333333333333">
+                <File Id="QiRuntimeLib" Source="$(var.StageDir)\lib\qi\qi_runtime.lib" KeyPath="yes" Checksum="yes" />
+            </Component>
+            <Component Id="QiRuntimeGuiLibComp" Guid="44444444-4444-4444-4444-444444444444">
+                <File Id="QiRuntimeGuiLib" Source="$(var.StageDir)\lib\qi\qi_runtime_gui.lib" KeyPath="yes" Checksum="yes" />
+            </Component>
+            <Component Id="QiRuntimeWasmLibComp" Guid="55555555-5555-5555-5555-555555555555">
+                <File Id="QiRuntimeWasmLib" Source="$(var.StageDir)\lib\qi\libqi_runtime_wasm.a" KeyPath="yes" Checksum="yes" />
             </Component>
         </ComponentGroup>
     </Fragment>

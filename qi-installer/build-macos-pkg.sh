@@ -1,34 +1,76 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # 奇语言编译器 macOS PKG 打包脚本
 # 生成原生 macOS 安装包 (.pkg)
+#
+# 用法：
+#   # 从已构建好的 prefix 目录（含 bin/ 与 lib/qi/）直接打 .pkg（CI 与本地复用）
+#   ./build-macos-pkg.sh --from-prefix pkg --version 2026.12.24-1 --output qi-macos-arm64.pkg
+#
+#   # 本地源码全量构建并打包
+#   ./build-macos-pkg.sh [--no-gui] [--output <path.pkg>]
 
-set -e
+set -euo pipefail
+export COPYFILE_DISABLE=1
 
 BLUE='\033[0;34m'
 GREEN='\033[0;32m'
 RED='\033[0;31m'
 NC='\033[0m'
 
-print_info() {
-    echo -e "${BLUE}[信息]${NC} $1"
-}
+print_info()    { echo -e "${BLUE}[信息]${NC} $1"; }
+print_success() { echo -e "${GREEN}[成功]${NC} $1"; }
+print_error()   { echo -e "${RED}[错误]${NC} $1" >&2; }
 
-print_success() {
-    echo -e "${GREEN}[成功]${NC} $1"
-}
+if [[ "${OSTYPE:-}" != "darwin"* ]]; then
+    print_error "此脚本只能在 macOS 上运行"
+    exit 1
+fi
 
-print_error() {
-    echo -e "${RED}[错误]${NC} $1"
-}
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+QI_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+
+FROM_PREFIX=""
+VERSION=""
+OUTPUT_PATH=""
+INCLUDE_GUI=true
+HOST_ARCH="$(uname -m)"
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --from-prefix)
+            FROM_PREFIX="$2"
+            shift 2
+            ;;
+        --version)
+            VERSION="$2"
+            shift 2
+            ;;
+        --output|-o)
+            OUTPUT_PATH="$2"
+            shift 2
+            ;;
+        --no-gui)
+            INCLUDE_GUI=false
+            shift
+            ;;
+        --arch)
+            HOST_ARCH="$2"
+            shift 2
+            ;;
+        *)
+            print_error "未知参数: $1"
+            exit 2
+            ;;
+    esac
+done
 
 # 捆绑 homebrew 动态库并修正 rpath —— 让无 homebrew 的机器也能跑
-# (homebrew LLVM 静态链接后仍连带 libz3/libzstd 动态依赖;打进包里,
-#  加载路径改 @rpath,rpath 指向 安装位(/usr/local/lib/qi) 和 解压即用位(bin/../lib))
 bundle_homebrew_dylibs() {
-    local target_bin="$1"   # 要修的 qi 二进制
-    local dylib_dir="$2"    # dylib 落哪
+    local target_bin="$1"
+    local dylib_dir="$2"
     mkdir -p "$dylib_dir"
     otool -L "$target_bin" | awk '/\/opt\/homebrew\//{print $1}' | while read -r dep; do
+        [ -n "$dep" ] || continue
         local base
         base=$(basename "$dep")
         cp -f "$dep" "$dylib_dir/$base"
@@ -39,9 +81,7 @@ bundle_homebrew_dylibs() {
     install_name_tool -add_rpath /usr/local/lib/qi "$target_bin" 2>/dev/null || true
     install_name_tool -add_rpath @executable_path/../lib "$target_bin" 2>/dev/null || true
     install_name_tool -add_rpath @executable_path/../lib/qi "$target_bin" 2>/dev/null || true
-    # install_name_tool 会毁掉 arm64 签名,ad-hoc 重签
     codesign --force -s - "$target_bin" 2>/dev/null || true
-    # 自检:不许残留 homebrew 绝对路径
     if otool -L "$target_bin" | grep -q "/opt/homebrew/"; then
         print_error "仍有 homebrew 动态依赖未处理:"
         otool -L "$target_bin" | grep "/opt/homebrew/"
@@ -49,312 +89,207 @@ bundle_homebrew_dylibs() {
     fi
 }
 
-# 检查是否在 macOS 上
-if [[ "$OSTYPE" != "darwin"* ]]; then
-    print_error "此脚本只能在 macOS 上运行"
-    exit 1
+if [ -z "$VERSION" ]; then
+    VERSION=$(grep '^version' "$QI_DIR/Cargo.toml" | head -1 | sed 's/.*"\(.*\)".*/\1/')
+fi
+# pkgbuild --version 只认数字和点（如 2026.12.24.1），把 -N 换成 .N
+PKG_NUMERIC_VERSION=$(echo "$VERSION" | sed 's/-/./g' | sed 's/[^0-9.]//g')
+if [ -z "$PKG_NUMERIC_VERSION" ]; then
+    PKG_NUMERIC_VERSION="0.0.0"
 fi
 
-SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
-WORKSPACE_DIR="$SCRIPT_DIR/.."
-QI_DIR="$WORKSPACE_DIR/qi"
+if [ -z "$OUTPUT_PATH" ]; then
+    OUTPUT_PATH="$SCRIPT_DIR/qi-macos-${HOST_ARCH}.pkg"
+fi
+# 转为绝对路径，避免切换目录后相对路径失效
+case "$OUTPUT_PATH" in
+    /*) ;;
+    *) OUTPUT_PATH="$(pwd)/$OUTPUT_PATH" ;;
+esac
+
+WORK_DIR="$(mktemp -d)"
+trap 'rm -rf "$WORK_DIR"' EXIT
+
+PKG_ROOT="$WORK_DIR/pkg-root"
+PKG_SCRIPTS="$WORK_DIR/pkg-scripts"
+RESOURCES_DIR="$WORK_DIR/resources"
+mkdir -p "$PKG_ROOT/usr/local/bin" "$PKG_ROOT/usr/local/lib/qi" "$PKG_SCRIPTS" "$RESOURCES_DIR"
 
 print_info "=================================================="
 print_info "       奇语言编译器 macOS PKG 打包工具"
 print_info "=================================================="
-echo ""
+print_info "版本: $VERSION (PKG: $PKG_NUMERIC_VERSION) · 架构: $HOST_ARCH"
 
-# 检查是否包含 GUI 库
-INCLUDE_GUI=true
-if [ "$1" == "--no-gui" ]; then
-    INCLUDE_GUI=false
-    print_info "不包含 GUI 库（使用 --no-gui 参数）"
-else
-    print_info "将包含 GUI 库（使用 --no-gui 参数可排除）"
-fi
-echo ""
-
-# 获取版本号
-cd "$QI_DIR"
-VERSION=$(grep '^version' Cargo.toml | head -1 | sed 's/.*"\(.*\)".*/\1/')
-print_info "版本: $VERSION"
-
-# 编译 release 版本
-cd "$WORKSPACE_DIR"
-print_info "编译 release 版本..."
-if [ "$INCLUDE_GUI" = true ]; then
-    print_info "构建包含 GUI 的完整版本..."
-    cargo build --workspace --release
-else
-    print_info "构建不含 GUI 的版本..."
-    cargo build -p qi-compiler --release
-fi
-
-# 构建无 LLVM 的 qi-runtime 归档（inkwell 后端链接用户程序用它）
-print_info "构建 qi-runtime 归档..."
-(cd "$WORKSPACE_DIR/qi-runtime" && cargo build --release)
-
-# 检查编译产物
-QI_BINARY="target/release/qi"
-QI_LIB="qi-runtime/target/release/libqi_runtime.a"
-QI_GUI_LIB="target/release/libqi_gui.a"
-
-if [ ! -f "$QI_BINARY" ]; then
-    print_error "找不到编译后的 qi 可执行文件"
-    exit 1
-fi
-
-if [ ! -f "$QI_LIB" ]; then
-    print_error "找不到编译后的 libqi_runtime.a"
-    exit 1
-fi
-
-# 检查 GUI 库（可选）
 HAS_GUI=false
-if [ "$INCLUDE_GUI" = true ] && [ -f "$QI_GUI_LIB" ]; then
-    HAS_GUI=true
-    print_info "检测到 GUI 库"
+HAS_WASM=false
+HAS_QIPKG=false
+
+if [ -n "$FROM_PREFIX" ]; then
+    print_info "从预构建目录组装: $FROM_PREFIX"
+    [ -f "$FROM_PREFIX/bin/qi" ] || { print_error "缺少 $FROM_PREFIX/bin/qi"; exit 1; }
+    [ -f "$FROM_PREFIX/lib/qi/libqi_runtime.a" ] || { print_error "缺少 $FROM_PREFIX/lib/qi/libqi_runtime.a"; exit 1; }
+
+    cp "$FROM_PREFIX/bin/qi" "$PKG_ROOT/usr/local/bin/qi"
+    ln -sf qi "$PKG_ROOT/usr/local/bin/奇"
+    if [ -f "$FROM_PREFIX/bin/qipkg" ]; then
+        cp "$FROM_PREFIX/bin/qipkg" "$PKG_ROOT/usr/local/bin/qipkg"
+        chmod 755 "$PKG_ROOT/usr/local/bin/qipkg"
+        HAS_QIPKG=true
+    fi
+
+    cp -R "$FROM_PREFIX/lib/qi/." "$PKG_ROOT/usr/local/lib/qi/"
+    bundle_homebrew_dylibs "$PKG_ROOT/usr/local/bin/qi" "$PKG_ROOT/usr/local/lib/qi"
+
+    [ -f "$PKG_ROOT/usr/local/lib/qi/libqi_runtime_gui.a" ] && HAS_GUI=true
+    [ -f "$PKG_ROOT/usr/local/lib/qi/libqi_runtime_wasm.a" ] && HAS_WASM=true
+else
+    print_info "从源码构建 release 版本..."
+    (cd "$QI_DIR" && cargo build --release --bin qi)
+    (cd "$QI_DIR/qi-runtime" && cargo build --release)
+    if [ "$INCLUDE_GUI" = true ]; then
+        (cd "$QI_DIR/qi-runtime" && cargo build --release --features gui --target-dir target/gui)
+    fi
+    if rustup target list --installed | grep -q '^wasm32-wasip1$'; then
+        (cd "$QI_DIR/qi-runtime/wasm" && cargo build --release --target wasm32-wasip1)
+    fi
+
+    cp "$QI_DIR/target/release/qi" "$PKG_ROOT/usr/local/bin/qi"
+    ln -sf qi "$PKG_ROOT/usr/local/bin/奇"
+    cp "$QI_DIR/qi-runtime/target/release/libqi_runtime.a" "$PKG_ROOT/usr/local/lib/qi/libqi_runtime.a"
+    if [ "$INCLUDE_GUI" = true ] && [ -f "$QI_DIR/qi-runtime/target/gui/release/libqi_runtime.a" ]; then
+        cp "$QI_DIR/qi-runtime/target/gui/release/libqi_runtime.a" "$PKG_ROOT/usr/local/lib/qi/libqi_runtime_gui.a"
+        HAS_GUI=true
+    fi
+    if [ -f "$QI_DIR/qi-runtime/wasm/target/wasm32-wasip1/release/libqi_runtime_wasm.a" ]; then
+        cp "$QI_DIR/qi-runtime/wasm/target/wasm32-wasip1/release/libqi_runtime_wasm.a" "$PKG_ROOT/usr/local/lib/qi/libqi_runtime_wasm.a"
+        HAS_WASM=true
+    fi
+    bundle_homebrew_dylibs "$PKG_ROOT/usr/local/bin/qi" "$PKG_ROOT/usr/local/lib/qi"
 fi
 
-print_success "编译完成"
-echo ""
-
-# 创建临时目录结构
-print_info "创建 PKG 目录结构..."
-PKG_ROOT="$SCRIPT_DIR/pkg-root"
-PKG_SCRIPTS="$SCRIPT_DIR/pkg-scripts"
-
-rm -rf "$PKG_ROOT" "$PKG_SCRIPTS"
-mkdir -p "$PKG_ROOT/usr/local/bin"
-mkdir -p "$PKG_ROOT/usr/local/lib/qi"
-mkdir -p "$PKG_SCRIPTS"
-
-# 复制文件到 PKG 根目录
-cp "$WORKSPACE_DIR/$QI_BINARY" "$PKG_ROOT/usr/local/bin/qi"
-bundle_homebrew_dylibs "$PKG_ROOT/usr/local/bin/qi" "$PKG_ROOT/usr/local/lib/qi"
-cp "$WORKSPACE_DIR/$QI_LIB" "$PKG_ROOT/usr/local/lib/qi/libqi_runtime.a"
-
-# 创建中文别名软链接
-print_info "创建中文命令别名 '奇'..."
-ln -sf qi "$PKG_ROOT/usr/local/bin/奇"
-
-# 复制 GUI 库（如果存在）
-if [ "$HAS_GUI" = true ]; then
-    cp "$WORKSPACE_DIR/$QI_GUI_LIB" "$PKG_ROOT/usr/local/lib/qi/libqi_gui.a"
-    print_info "已复制 GUI 库"
-fi
-
-# 设置权限
 chmod 755 "$PKG_ROOT/usr/local/bin/qi"
-chmod 644 "$PKG_ROOT/usr/local/lib/qi/libqi_runtime.a"
-if [ "$HAS_GUI" = true ]; then
-    chmod 644 "$PKG_ROOT/usr/local/lib/qi/libqi_gui.a"
-fi
+chmod 644 "$PKG_ROOT/usr/local/lib/qi/"*.a 2>/dev/null || true
+chmod 755 "$PKG_ROOT/usr/local/lib/qi/"*.dylib 2>/dev/null || true
 
-print_success "目录结构创建完成"
-echo ""
-
-# 创建 postinstall 脚本（安装后执行）
-print_info "创建安装后脚本..."
+# 安装后脚本
 cat > "$PKG_SCRIPTS/postinstall" << 'POSTINSTALL_EOF'
 #!/bin/bash
-# PKG 安装后脚本
-
-# 确保权限正确
 chmod 755 /usr/local/bin/qi
-chmod 644 /usr/local/lib/qi/libqi_runtime.a
-
-# 显示成功消息
-echo ""
-echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-echo "✓ 奇语言编译器安装成功！"
-echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-echo ""
-echo "使用方法:"
-echo "  qi 运行 <文件.qi>       - 运行奇语言程序"
-echo "  qi 编译 <文件.qi>       - 编译奇语言程序"
-echo "  qi --帮助               - 查看帮助"
-echo ""
-echo "或使用中文命令:"
-echo "  奇 运行 <文件.qi>       - 运行奇语言程序"
-echo "  奇 编译 <文件.qi>       - 编译奇语言程序"
-echo ""
-echo "请打开新的终端窗口以使用 qi 或 奇 命令"
-echo ""
-
+[ -f /usr/local/bin/qipkg ] && chmod 755 /usr/local/bin/qipkg
+chmod 644 /usr/local/lib/qi/*.a 2>/dev/null || true
+chmod 755 /usr/local/lib/qi/*.dylib 2>/dev/null || true
 exit 0
 POSTINSTALL_EOF
-
 chmod +x "$PKG_SCRIPTS/postinstall"
 
-print_success "安装后脚本创建完成"
-echo ""
-
-# 生成 PKG 包
-print_info "生成 PKG 包..."
-
-PKG_IDENTIFIER="com.qilang.qi-compiler"
-# 根据是否包含 GUI 库添加后缀
-if [ "$HAS_GUI" = true ]; then
-    PKG_NAME="qi-installer-${VERSION}.pkg"
-else
-    PKG_NAME="qi-installer-${VERSION}-nogui.pkg"
-fi
-PKG_PATH="$SCRIPT_DIR/$PKG_NAME"
-
-# 使用 pkgbuild 创建组件包
-COMPONENT_PKG="$SCRIPT_DIR/qi-component.pkg"
+PKG_IDENTIFIER="org.qilang.qi-compiler"
+COMPONENT_PKG="$WORK_DIR/qi-component.pkg"
 
 pkgbuild --root "$PKG_ROOT" \
     --identifier "$PKG_IDENTIFIER" \
-    --version "$VERSION" \
+    --version "$PKG_NUMERIC_VERSION" \
     --scripts "$PKG_SCRIPTS" \
     --install-location "/" \
     "$COMPONENT_PKG"
 
-# 创建 Distribution XML（用于自定义安装界面）
-DISTRIBUTION_XML="$SCRIPT_DIR/distribution.xml"
-cat > "$DISTRIBUTION_XML" << DIST_EOF
-<?xml version="1.0" encoding="utf-8"?>
-<installer-gui-script minSpecVersion="1">
-    <title>奇语言编译器 Qi Compiler</title>
-    <welcome file="welcome.html"/>
-    <license file="license.txt"/>
-    <conclusion file="conclusion.html"/>
-    <pkg-ref id="$PKG_IDENTIFIER"/>
-    <options customize="never" require-scripts="false" hostArchitectures="arm64,x86_64"/>
-    <choices-outline>
-        <line choice="default">
-            <line choice="$PKG_IDENTIFIER"/>
-        </line>
-    </choices-outline>
-    <choice id="default"/>
-    <choice id="$PKG_IDENTIFIER" visible="false">
-        <pkg-ref id="$PKG_IDENTIFIER"/>
-    </choice>
-    <pkg-ref id="$PKG_IDENTIFIER" version="$VERSION" onConclusion="none">qi-component.pkg</pkg-ref>
-</installer-gui-script>
-DIST_EOF
-
-# 创建欢迎页面
+# 资源页
+EXTRA_ITEMS=""
 if [ "$HAS_GUI" = true ]; then
-cat > "$SCRIPT_DIR/welcome.html" << 'WELCOME_EOF'
-<!DOCTYPE html>
-<html>
-<head>
-    <meta charset="utf-8">
-    <style>
-        body { font-family: -apple-system, sans-serif; font-size: 13px; }
-        h1 { color: #333; }
-    </style>
-</head>
-<body>
-    <h1>欢迎安装奇语言编译器（完整版）</h1>
-    <p>奇语言（Qi Language）是一个 100% 中文关键字的编程语言。</p>
-    <p>此安装程序将安装以下组件：</p>
-    <ul>
-        <li>qi 编译器（/usr/local/bin/qi）</li>
-        <li>奇 命令别名（/usr/local/bin/奇）</li>
-        <li>运行时库（/usr/local/lib/qi/libqi_runtime.a）</li>
-        <li>GUI 库（/usr/local/lib/qi/libqi_gui.a）</li>
-    </ul>
-    <p>安装后，您可以在终端中使用 <code>qi</code> 或 <code>奇</code> 命令，包括图形化功能。</p>
-</body>
-</html>
-WELCOME_EOF
-else
-cat > "$SCRIPT_DIR/welcome.html" << 'WELCOME_EOF'
-<!DOCTYPE html>
-<html>
-<head>
-    <meta charset="utf-8">
-    <style>
-        body { font-family: -apple-system, sans-serif; font-size: 13px; }
-        h1 { color: #333; }
-    </style>
-</head>
-<body>
-    <h1>欢迎安装奇语言编译器（精简版）</h1>
-    <p>奇语言（Qi Language）是一个 100% 中文关键字的编程语言。</p>
-    <p>此安装程序将安装以下组件：</p>
-    <ul>
-        <li>qi 编译器（/usr/local/bin/qi）</li>
-        <li>奇 命令别名（/usr/local/bin/奇）</li>
-        <li>运行时库（/usr/local/lib/qi/libqi_runtime.a）</li>
-    </ul>
-    <p><strong>注意：</strong>此版本不包含 GUI 库，图形化功能将不可用。</p>
-    <p>安装后，您可以在终端中使用 <code>qi</code> 或 <code>奇</code> 命令。</p>
-</body>
-</html>
-WELCOME_EOF
+    EXTRA_ITEMS="${EXTRA_ITEMS}<li>GUI 运行时库（/usr/local/lib/qi/libqi_runtime_gui.a）</li>"
+fi
+if [ "$HAS_WASM" = true ]; then
+    EXTRA_ITEMS="${EXTRA_ITEMS}<li>WebAssembly 运行时库（/usr/local/lib/qi/libqi_runtime_wasm.a）</li>"
+fi
+if [ "$HAS_QIPKG" = true ]; then
+    EXTRA_ITEMS="${EXTRA_ITEMS}<li>包管理器（/usr/local/bin/qipkg）</li>"
 fi
 
-# 创建许可证文件
-cat > "$SCRIPT_DIR/license.txt" << 'LICENSE_EOF'
-奇语言编译器许可证
-
-版权所有 (c) 2024 奇语言项目
-
-允许任何人免费使用此软件。
-
-此软件按"原样"提供，不提供任何明示或暗示的保证。
-LICENSE_EOF
-
-# 创建结束页面
-cat > "$SCRIPT_DIR/conclusion.html" << 'CONCLUSION_EOF'
+cat > "$RESOURCES_DIR/welcome.html" << WELCOME_EOF
 <!DOCTYPE html>
 <html>
 <head>
     <meta charset="utf-8">
     <style>
-        body { font-family: -apple-system, sans-serif; font-size: 13px; }
-        h1 { color: #28a745; }
-        code { background: #f5f5f5; padding: 2px 6px; border-radius: 3px; }
+        body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; font-size: 13px; line-height: 1.6; }
+        h1 { font-size: 18px; }
+        code { background: #f2f2f2; padding: 2px 5px; border-radius: 3px; }
     </style>
 </head>
 <body>
-    <h1>✓ 安装成功！</h1>
-    <p>奇语言编译器已成功安装到您的系统。</p>
-    <h2>快速开始：</h2>
-    <p>打开终端，输入以下命令查看版本：</p>
-    <pre><code>qi --version</code></pre>
-    <p>运行示例程序：</p>
-    <pre><code>qi 运行 示例.qi
-# 或使用中文命令
-奇 运行 示例.qi</code></pre>
-    <p>查看帮助：</p>
-    <pre><code>qi --帮助</code></pre>
-    <h2>更多信息：</h2>
-    <p>访问官方文档了解更多内容。</p>
+    <h1>欢迎安装奇语编译器（Qi ${VERSION}）</h1>
+    <p>奇语（Qi）是 100% 中文关键字的编译型编程语言，编译到原生机器码与 WebAssembly。</p>
+    <p>此安装程序将安装以下组件：</p>
+    <ul>
+        <li><code>qi</code> 编译器（/usr/local/bin/qi）与中文别名 <code>奇</code>（/usr/local/bin/奇）</li>
+        <li>原生运行时库（/usr/local/lib/qi/libqi_runtime.a）</li>
+        ${EXTRA_ITEMS}
+    </ul>
+    <p>安装完成后即可在终端直接使用 <code>qi</code> 或 <code>奇</code> 命令。</p>
+</body>
+</html>
+WELCOME_EOF
+
+if [ -f "$QI_DIR/LICENSE" ]; then
+    cp "$QI_DIR/LICENSE" "$RESOURCES_DIR/license.txt"
+else
+    cat > "$RESOURCES_DIR/license.txt" << 'LICENSE_EOF'
+MITNC-1.0 License (https://github.com/the-shop/mitnc)
+
+Copyright (c) 2026 qilang-project
+LICENSE_EOF
+fi
+
+cat > "$RESOURCES_DIR/conclusion.html" << 'CONCLUSION_EOF'
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <style>
+        body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; font-size: 13px; line-height: 1.6; }
+        h1 { font-size: 18px; color: #2d7a4f; }
+        pre { background: #f5f5f5; padding: 10px 12px; border-radius: 6px; font-size: 12px; }
+    </style>
+</head>
+<body>
+    <h1>安装完成</h1>
+    <p>奇语编译器已安装到 <code>/usr/local/bin/qi</code>（中文别名 <code>奇</code>）。</p>
+    <p>打开终端快速验证：</p>
+    <pre>qi --version
+qi new 我的应用 &amp;&amp; cd 我的应用
+qi run 主程序.qi</pre>
+    <p>官方文档与教程：<a href="https://qilang.org/">https://qilang.org/</a></p>
 </body>
 </html>
 CONCLUSION_EOF
 
-# 使用 productbuild 创建最终的分发包（带自定义界面）
+DISTRIBUTION_XML="$WORK_DIR/distribution.xml"
+cat > "$DISTRIBUTION_XML" << DIST_EOF
+<?xml version="1.0" encoding="utf-8"?>
+<installer-gui-script minSpecVersion="2">
+    <title>奇语编译器 Qi ${VERSION}</title>
+    <welcome file="welcome.html"/>
+    <license file="license.txt"/>
+    <conclusion file="conclusion.html"/>
+    <pkg-ref id="${PKG_IDENTIFIER}"/>
+    <options customize="never" require-scripts="false" hostArchitectures="${HOST_ARCH}"/>
+    <choices-outline>
+        <line choice="default">
+            <line choice="${PKG_IDENTIFIER}"/>
+        </line>
+    </choices-outline>
+    <choice id="default"/>
+    <choice id="${PKG_IDENTIFIER}" visible="false">
+        <pkg-ref id="${PKG_IDENTIFIER}"/>
+    </choice>
+    <pkg-ref id="${PKG_IDENTIFIER}" version="${PKG_NUMERIC_VERSION}" onConclusion="none">qi-component.pkg</pkg-ref>
+</installer-gui-script>
+DIST_EOF
+
+mkdir -p "$(dirname "$OUTPUT_PATH")"
 productbuild --distribution "$DISTRIBUTION_XML" \
-    --package-path "$SCRIPT_DIR" \
-    --resources "$SCRIPT_DIR" \
-    "$PKG_PATH"
+    --package-path "$WORK_DIR" \
+    --resources "$RESOURCES_DIR" \
+    "$OUTPUT_PATH"
 
-# 清理临时文件
-rm -rf "$PKG_ROOT" "$PKG_SCRIPTS" "$COMPONENT_PKG" "$DISTRIBUTION_XML"
-rm -f "$SCRIPT_DIR/welcome.html" "$SCRIPT_DIR/license.txt" "$SCRIPT_DIR/conclusion.html"
-
-if [ -f "$PKG_PATH" ]; then
-    PKG_SIZE=$(ls -lh "$PKG_PATH" | awk '{print $5}')
-    print_success "PKG 包创建成功！"
-    echo ""
-    print_info "  文件名: $PKG_NAME"
-    print_info "  大小:   $PKG_SIZE"
-    print_info "  路径:   $PKG_PATH"
-    echo ""
-    print_info "=================================================="
-    print_success "打包完成！"
-    print_info "=================================================="
-    echo ""
-    print_info "用户可以双击 .pkg 文件进行图形化安装"
-    print_info "或使用命令行安装: sudo installer -pkg $PKG_NAME -target /"
-else
-    print_error "创建 PKG 包失败"
-    exit 1
-fi
+PKG_SIZE=$(ls -lh "$OUTPUT_PATH" | awk '{print $5}')
+print_success "macOS PKG 生成成功: $OUTPUT_PATH ($PKG_SIZE)"
