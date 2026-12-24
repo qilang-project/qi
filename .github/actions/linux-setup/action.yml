@@ -5,6 +5,9 @@ inputs:
   cache:
     description: Name of this job's cargo cache
     required: true
+  llvm:
+    description: Set to false for jobs that do not build the compiler
+    default: 'true'
 
 runs:
   using: composite
@@ -12,13 +15,14 @@ runs:
     # apt 装 LLVM 要 1~3 分钟，所以装一次、裁剪后缓存。改了下面的安装步骤就把 v1 加一。
     - name: Restore LLVM 23
       id: llvm
+      if: inputs.llvm == 'true'
       uses: actions/cache@v4
       with:
         path: ~/llvm-23
         key: llvm-23-ubuntu-22.04-v1
 
     - name: Install LLVM 23
-      if: steps.llvm.outputs.cache-hit != 'true'
+      if: inputs.llvm == 'true' && steps.llvm.outputs.cache-hit != 'true'
       shell: bash
       run: |
         wget -q https://apt.llvm.org/llvm.sh
@@ -40,6 +44,7 @@ runs:
         du -sh ~/llvm-23
 
     - name: Use LLVM 23 and lld
+      if: inputs.llvm == 'true'
       shell: bash
       run: |
         dpkg -s libzstd-dev libxml2-dev >/dev/null 2>&1 || { sudo apt-get update -q; sudo apt-get install -y -q libzstd-dev libxml2-dev; }
