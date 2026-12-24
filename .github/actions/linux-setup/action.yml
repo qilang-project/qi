@@ -1,0 +1,76 @@
+name: Linux setup
+description: LLVM 23, lld and cargo caches for the fast CI jobs
+
+inputs:
+  cache:
+    description: Name of this job's cargo cache
+    required: true
+  llvm:
+    description: Set to false for jobs that do not build the compiler
+    default: 'true'
+
+runs:
+  using: composite
+  steps:
+    # apt 装 LLVM 要 1~3 分钟，所以装一次、裁剪后缓存。改了下面的安装步骤就把 key 里的 v 加一。
+    - name: Restore LLVM 23
+      id: llvm
+      if: inputs.llvm == 'true'
+      uses: actions/cache@v4
+      with:
+        path: ~/llvm-23
+        key: llvm-23-ubuntu-22.04-v2
+
+    - name: Install LLVM 23
+      if: inputs.llvm == 'true' && steps.llvm.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        wget -q https://apt.llvm.org/llvm.sh
+        for i in 1 2 3; do sudo timeout 900 bash llvm.sh 23 && break; [ $i = 3 ] && exit 1; sleep 20; done
+        sudo apt-get install -y libpolly-23-dev
+        rm llvm.sh
+        mkdir -p ~/llvm-23/bin
+        cd /usr/lib/llvm-23
+        cp -L bin/{clang,clang++,lld,llvm-config,llvm-ar,llvm-nm,llvm-dwarfdump} ~/llvm-23/bin/
+        cp -rL include ~/llvm-23/
+        cp -a lib ~/llvm-23/
+        # 指向 /usr/lib/x86_64-linux-gnu 的软链换成真文件，目录搬走后才能用
+        find ~/llvm-23/lib -type l | while read -r link; do
+          file=$(readlink -f "/usr/lib/llvm-23/lib/${link#"$HOME"/llvm-23/lib/}") || continue
+          case "$file" in /usr/lib/llvm-23/*) ;; *) rm "$link"; [ -e "$file" ] && cp -r "$file" "$link" ;; esac
+        done
+        rm -rf ~/llvm-23/lib/python* ~/llvm-23/lib/liblldb* ~/llvm-23/lib/libclang[A-Z]*.a ~/llvm-23/lib/liblld*.a
+        ln -sf lld ~/llvm-23/bin/ld.lld
+        # 这些工具用到的动态库也要带上，裸机器上没有
+        ldd ~/llvm-23/bin/* | awk '$3 ~ /^\// {print $3}' | sort -u \
+          | grep -vE '/lib(c|m|dl|rt|pthread|gcc_s|stdc\+\+)\.so' | while read -r so; do cp -nL "$so" ~/llvm-23/lib/; done
+        du -sh ~/llvm-23
+
+    - name: Use LLVM 23 and lld
+      if: inputs.llvm == 'true'
+      shell: bash
+      run: |
+        dpkg -s libzstd-dev libxml2-dev >/dev/null 2>&1 || { sudo apt-get update -q; sudo apt-get install -y -q libzstd-dev libxml2-dev; }
+        # 测试要链接几百个小程序，每个都带 100 MB 的运行时归档，GNU ld 每次约 1 秒
+        sudo ln -sf ~/llvm-23/bin/ld.lld /usr/bin/ld
+        echo "$HOME/llvm-23/lib" | sudo tee /etc/ld.so.conf.d/llvm-23.conf >/dev/null
+        sudo ldconfig
+        ~/llvm-23/bin/clang --version
+        ld --version
+        echo "$HOME/llvm-23/bin" >> "$GITHUB_PATH"
+        echo "LLVM_SYS_231_PREFIX=$HOME/llvm-23" >> "$GITHUB_ENV"
+
+    # Cargo.lock 不入库，跟着缓存走，否则依赖每天都可能变、每次都重编。
+    - name: Restore cargo
+      uses: actions/cache@v4
+      with:
+        path: |
+          ~/.cargo/registry
+          Cargo.lock
+          target
+          qi-runtime/Cargo.lock
+          qi-runtime/target
+          qi-runtime/wasm/Cargo.lock
+          qi-runtime/wasm/target
+        key: ${{ inputs.cache }}-v1-${{ hashFiles('**/Cargo.toml') }}
+        restore-keys: ${{ inputs.cache }}-v1-

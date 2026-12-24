@@ -68,6 +68,12 @@ where
     Some(TLS_RESP_HANDLE)
 }
 
+/// 借用线程本地响应缓冲。
+pub(crate) fn with_tls_resp<R>(f: impl FnOnce(&[u8]) -> R) -> R {
+    // SAFETY: 本线程独有；读取期间不会再序列化响应。
+    TLS_RESP_BUF.with(|cell| f(unsafe { &*cell.get() }))
+}
+
 /// 把线程本地响应缓冲追加到调用方发送缓冲。
 #[allow(dead_code)]
 pub(crate) fn append_tls_resp_to(dst: &mut Vec<u8>) {
@@ -112,6 +118,9 @@ pub(crate) fn register_bytes(data: Vec<u8>) -> i64 {
 
 /// 内部 API：克隆字节池中指定句柄的数据
 pub(crate) fn clone_bytes(handle: i64) -> Option<Vec<u8>> {
+    if handle == TLS_REQ_HANDLE || handle == TLS_RESP_HANDLE {
+        return with_bytes(handle, |b| b.to_vec());
+    }
     pool().get(&handle).map(|v| v.clone())
 }
 
@@ -122,6 +131,10 @@ where
 {
     if handle == TLS_REQ_HANDLE {
         return with_tls_req(f);
+    }
+    // 处理函数在进程内又调了一次应用（测试、子请求）时，拿到的就是这个句柄
+    if handle == TLS_RESP_HANDLE {
+        return Some(with_tls_resp(f));
     }
     if handle == 0 {
         return Some(f(&[]));
@@ -218,6 +231,9 @@ pub extern "C" fn qi_bytes_to_string(handle: i64) -> *mut c_char {
 pub extern "C" fn qi_bytes_length(handle: i64) -> i64 {
     if handle == TLS_REQ_HANDLE {
         return with_tls_req(|s| s.len() as i64).unwrap_or(0);
+    }
+    if handle == TLS_RESP_HANDLE {
+        return with_tls_resp(|s| s.len() as i64);
     }
     if handle == 0 {
         return 0;

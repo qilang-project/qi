@@ -7,6 +7,7 @@
 fn main() {
     println!("cargo:rerun-if-changed=src/parser/");
     emit_qi_stdlib_table();
+    emit_version();
 
     // Process LALRPOP grammar
     // Note: This may report shift/reduce conflicts which are benign
@@ -29,6 +30,39 @@ fn main() {
         println!("cargo:rustc-link-lib=framework=CoreFoundation");
         println!("cargo:rustc-link-lib=framework=SystemConfiguration");
     }
+}
+
+/// `QI_VERSION` = 包版本 + 提交号，如 `2026.12.24-3 (8fab1fc)`。
+///
+/// 本地构建和正式发布的包版本号常常一样，只看版本号分不出装的到底是哪一个。
+/// 编译器源码有没提交的改动时带 `+改动`。不在 git 里（源码包）就只有版本号。
+fn emit_version() {
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git").args(args).output().ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+    let mut version = std::env::var("CARGO_PKG_VERSION").unwrap();
+    if let Some(commit) = git(&["rev-parse", "--short=7", "HEAD"]) {
+        let sources = ["src", "stdlib", "build.rs", "Cargo.toml"];
+        for path in sources {
+            println!("cargo:rerun-if-changed={path}");
+        }
+        // 换分支 / 提交时重跑（worktree 里 HEAD 不在 .git/HEAD，问 git 要真实路径）
+        for name in ["HEAD", "logs/HEAD"] {
+            if let Some(p) = git(&["rev-parse", "--git-path", name]) {
+                if std::path::Path::new(&p).exists() {
+                    println!("cargo:rerun-if-changed={p}");
+                }
+            }
+        }
+        let mut args = vec!["status", "--porcelain", "--untracked-files=no", "--"];
+        args.extend(sources);
+        let dirty = git(&args).is_some_and(|s| !s.is_empty());
+        version = format!("{version} ({commit}{})", if dirty { "+改动" } else { "" });
+    }
+    println!("cargo:rustc-env=QI_VERSION={version}");
 }
 
 /// 把 `stdlib/*.qi` 嵌进二进制。

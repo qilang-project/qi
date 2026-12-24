@@ -109,7 +109,7 @@ check-llvm:
 	       exit 1 ;; \
 	  esac
 
-.PHONY: help build runtime runtime-gui test integration typecheck rc run pkg stdlib regress build-cache ffi-link bindgen examples debuginfo fuzz grpc gui-smoke gui-archive check lint-strict ci install \
+.PHONY: help build runtime runtime-gui test test-runtime integration typecheck rc run pkg stdlib regress build-cache ffi-link bindgen examples debuginfo fuzz grpc gui-smoke gui-archive check lint-strict ci install \
         release push-release clean version check-llvm
 
 help:
@@ -143,6 +143,10 @@ $(RUNTIME_GUI_LIB):
 # (本地 make ci 撞到过一次，重跑三次又都过 —— 这种 flake 最费时间)。
 test:
 	cargo test --release --lib -- --test-threads=1
+
+# 运行时不是 workspace 成员，上面那条测不到它。
+test-runtime:
+	cd qi-runtime && cargo test --release --lib
 
 # tests/*.rs 全部集成测试。`make test` 只跑 --lib，这些以前没有任何门禁跑过。
 # diff_fuzz 是 #[ignore]，仍归 make fuzz。
@@ -312,7 +316,7 @@ lint-strict:
 # 那两个 job 用浮动 @stable，装不到 1.92.0，fmt-check 的守卫直接 exit 1。
 # 发布路径由 `make release` 单独带一道 fmt-check（那是本机跑，有 1.92.0）。
 # 本地提交前想全查一遍：make fmt-check ci
-ci: check-llvm check naming test integration typecheck rc run pkg stdlib regress build-cache ffi-link bindgen examples debuginfo fuzz grpc wasm
+ci: check-llvm check naming test test-runtime integration typecheck rc run pkg stdlib regress build-cache ffi-link bindgen examples debuginfo fuzz grpc wasm
 
 install: build $(RUNTIME_LIB)
 	QI_PREFIX=$(PREFIX) bash scripts/同步本地构建.sh --跳过构建

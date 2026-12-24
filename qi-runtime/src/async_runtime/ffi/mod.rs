@@ -33,6 +33,28 @@ static RUNTIME_INIT: OnceLock<()> = OnceLock::new();
 /// sync IO 仍会 pin 一个 worker（这是 qi 同步代码的固有限制，要语言级 async/await 才能解开）。
 pub(crate) static GLOBAL_TOKIO: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
 
+/// 跑 Qi 代码的线程该有多大的栈。
+///
+/// 每个 `启动 处理连接` 都跑在 tokio 的 blocking 线程上（spawn_blocking）。
+/// Qi 编译出来的代码栈帧偏大（上下文 结构体按值层层传递 + 中间件闭包链 +
+/// parse/序列化），tokio 默认 2MB 线程栈在 keep-alive 深调用链下会顶到栈
+/// 守护页 → SIGBUS（崩溃栈落在 parse_http_request/cstring_from_bytes 只是
+/// 恰好在那里越过 guard page，实际是整条请求处理链爆栈）。
+///
+/// 实测：2MB 默认在 wrk 压测 ~13 万请求后必崩；4MB 对简单 handler 稳定，但
+/// qi-todo-web 这类深链 handler（路由→鉴权→DB→模板，逐层按值传上下文 + 拼接链）
+/// 在 8MB 下 wrk -c10 ~30 万请求后仍会顶到栈守护页 → SIGBUS（崩栈落在
+/// parse_http_request/cstring_from_bytes 只是恰好越界处）。实测 16MB 起对
+/// qi-todo-web 稳定（wrk -t2 -c10 70 万请求 0 错误存活）。取 16MB 默认，
+/// 可用 QI_ASYNC_STACK 覆盖。
+pub(crate) fn qi_stack_size() -> usize {
+    std::env::var("QI_ASYNC_STACK")
+        .ok()
+        .and_then(|s| s.parse::<usize>().ok())
+        .filter(|n| *n >= 1024 * 1024)
+        .unwrap_or(16 * 1024 * 1024)
+}
+
 pub(crate) fn global_async_runtime() -> &'static tokio::runtime::Runtime {
     GLOBAL_TOKIO.get_or_init(|| {
         let workers = std::env::var("QI_ASYNC_WORKERS")
@@ -51,28 +73,11 @@ pub(crate) fn global_async_runtime() -> &'static tokio::runtime::Runtime {
                 workers, max_blocking
             );
         }
-        // 每个 `启动 处理连接` 都跑在 tokio 的 blocking 线程上（spawn_blocking）。
-        // Qi 编译出来的代码栈帧偏大（上下文 结构体按值层层传递 + 中间件闭包链 +
-        // parse/序列化），tokio 默认 2MB 线程栈在 keep-alive 深调用链下会顶到栈
-        // 守护页 → SIGBUS（崩溃栈落在 parse_http_request/cstring_from_bytes 只是
-        // 恰好在那里越过 guard page，实际是整条请求处理链爆栈）。
-        //
-        // 实测：2MB 默认在 wrk 压测 ~13 万请求后必崩；4MB 对简单 handler 稳定，但
-        // qi-todo-web 这类深链 handler（路由→鉴权→DB→模板，逐层按值传上下文 + 拼接链）
-        // 在 8MB 下 wrk -c10 ~30 万请求后仍会顶到栈守护页 → SIGBUS（崩栈落在
-        // parse_http_request/cstring_from_bytes 只是恰好越界处）。实测 16MB 起对
-        // qi-todo-web 稳定（wrk -t2 -c10 70 万请求 0 错误存活）。取 16MB 默认，
-        // 可用 QI_ASYNC_STACK 覆盖。
-        let stack_size = std::env::var("QI_ASYNC_STACK")
-            .ok()
-            .and_then(|s| s.parse::<usize>().ok())
-            .filter(|n| *n >= 1024 * 1024)
-            .unwrap_or(16 * 1024 * 1024);
         tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .worker_threads(workers)
             .max_blocking_threads(max_blocking)
-            .thread_stack_size(stack_size)
+            .thread_stack_size(qi_stack_size())
             .thread_name("qi-tokio")
             .build()
             .expect("failed to start tokio runtime")

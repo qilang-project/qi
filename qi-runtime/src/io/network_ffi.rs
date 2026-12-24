@@ -74,6 +74,18 @@ fn next_handle() -> i64 {
     CONN_HANDLE_COUNTER.fetch_add(1, Ordering::Relaxed) + 1
 }
 
+/// 把一条已建立的连接放进池里，返回句柄
+pub(super) fn insert_conn(conn: Arc<Mutex<TcpConnection>>) -> i64 {
+    let handle = next_handle();
+    get_conn_pool().insert(handle, conn);
+    handle
+}
+
+/// 按句柄取监听器
+pub(super) fn get_listener(handle: i64) -> Option<Arc<TcpListener>> {
+    get_server_pool().get(&handle).map(|e| e.value().clone())
+}
+
 /// 克隆TCP连接的流（保留原连接在池中）
 pub(crate) fn clone_tcp_stream(handle: i64) -> Option<std::net::TcpStream> {
     let arc = get_conn(handle)?;
@@ -364,7 +376,7 @@ fn get_server_pool() -> &'static DashMap<i64, Arc<TcpListener>> {
 /// 创建 TCP 服务器监听指定端口
 /// 返回服务器句柄（>0 成功，<0 失败）
 #[no_mangle]
-pub extern "C" fn qi_network_tcp_listen(host: *const c_char, port: u16, _backlog: i32) -> i64 {
+pub extern "C" fn qi_network_tcp_listen(host: *const c_char, port: u16, backlog: i32) -> i64 {
     if host.is_null() {
         return -1;
     }
@@ -378,6 +390,14 @@ pub extern "C" fn qi_network_tcp_listen(host: *const c_char, port: u16, _backlog
                 // 登记 listener 的 raw socket —— SIGINT 时 handler 会 shutdown 它，
                 // 让任何阻塞在 accept() 上的线程立即返回 -1。
                 let raw_fd = raw_socket_fd(&listener);
+                // std 的 bind 固定用 128 的等待队列。要更长的就再 listen 一次改掉
+                // （只调大；内核还会按 somaxconn 封顶）
+                #[cfg(unix)]
+                if backlog > 128 {
+                    libc::listen(raw_fd, backlog);
+                }
+                #[cfg(not(unix))]
+                let _ = backlog;
                 crate::stdlib::signal_ffi::qi_signal_register_listener_fd(raw_fd);
 
                 let handle = next_handle();
@@ -1095,12 +1115,32 @@ pub(crate) fn dechunk_request(req: &[u8]) -> Option<Vec<u8>> {
 /// 支持 Content-Length、无 body（GET/HEAD）、以及 Transfer-Encoding: chunked。
 #[inline]
 pub(crate) fn parse_http_frame(bytes: &[u8]) -> Option<(usize, bool)> {
+    parse_http_frame_info(bytes).map(|f| (f.len, f.keep_alive))
+}
+
+/// 一条完整 HTTP/1.1 请求的边界信息
+pub(crate) struct HttpFrame {
+    pub len: usize,
+    pub keep_alive: bool,
+    /// 带 `Upgrade` 头（WebSocket 等）
+    pub upgrade: bool,
+}
+
+pub(crate) fn parse_http_frame_info(bytes: &[u8]) -> Option<HttpFrame> {
     let header_end = find_header_end(bytes)?;
     let headers = &bytes[..header_end];
 
     let mut content_length: Option<usize> = None;
     let mut is_chunked = false;
     let mut keep_alive = true;
+    let mut upgrade = false;
+    let frame = |len, keep_alive, upgrade| {
+        Some(HttpFrame {
+            len,
+            keep_alive,
+            upgrade,
+        })
+    };
 
     // 跳过请求行，逐行扫 header（一次遍历同时解析 Content-Length / Connection / Transfer-Encoding）
     let mut i = match headers.iter().position(|&b| b == b'\n') {
@@ -1164,6 +1204,9 @@ pub(crate) fn parse_http_frame(bytes: &[u8]) -> Option<(usize, bool)> {
                 {
                     is_chunked = true;
                 }
+                b'u' if line.len() > 8 && line[..8].eq_ignore_ascii_case(b"upgrade:") => {
+                    upgrade = true;
+                }
                 _ => {}
             }
         }
@@ -1187,22 +1230,22 @@ pub(crate) fn parse_http_frame(bytes: &[u8]) -> Option<(usize, bool)> {
                     b'a'..=b'f' => (b - b'a' + 10) as usize,
                     b'A'..=b'F' => (b - b'A' + 10) as usize,
                     b';' | b' ' | b'\t' => break,
-                    _ => return Some((bytes.len(), false)),
+                    _ => return frame(bytes.len(), false, upgrade),
                 };
                 sz = sz.checked_mul(16)?.checked_add(d)?;
                 got = true;
             }
             if !got {
-                return Some((bytes.len(), false));
+                return frame(bytes.len(), false, upgrade);
             }
             pos += rel + 2;
             if sz == 0 {
                 // 跳过尾部 trailers 直到空行 \r\n
                 if bytes.get(pos..pos + 2) == Some(b"\r\n") {
-                    return Some((pos + 2, keep_alive));
+                    return frame(pos + 2, keep_alive, upgrade);
                 }
                 let end_rel = find_header_end(&bytes[pos..])?;
-                return Some((pos + end_rel + 4, keep_alive));
+                return frame(pos + end_rel + 4, keep_alive, upgrade);
             }
             let next = pos.checked_add(sz)?.checked_add(2)?;
             if bytes.len() < next {
@@ -1213,12 +1256,12 @@ pub(crate) fn parse_http_frame(bytes: &[u8]) -> Option<(usize, bool)> {
     } else if let Some(cl) = content_length {
         let total = body_start.checked_add(cl)?;
         if bytes.len() >= total {
-            Some((total, keep_alive))
+            frame(total, keep_alive, upgrade)
         } else {
             None
         }
     } else {
-        Some((body_start, keep_alive))
+        frame(body_start, keep_alive, upgrade)
     }
 }
 

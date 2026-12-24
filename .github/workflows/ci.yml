@@ -1,338 +1,123 @@
+# PR 和 main 的快速检查，目标 2 分钟以内。Windows、macOS、GUI 和优化构建的全套
+# 测试在 full.yml，发布时才跑。
 name: CI
 
 on:
   push:
-    branches: [main, master, develop, "feat-*", "ci/**"]
+    branches: [main]
   pull_request:
-    branches: [main, master]
+    branches: [main]
+
+# 同一分支推了新提交，旧的就不用跑了
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  # 沿用 release 目录（Makefile 和测试脚本都认它），但不做优化：这里要的是编得快
+  CARGO_PROFILE_RELEASE_OPT_LEVEL: 0
+  CARGO_PROFILE_RELEASE_LTO: "off"
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 256
+  CARGO_PROFILE_RELEASE_STRIP: none
 
 jobs:
-  test:
-    name: Build + Test (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-22.04, macos-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
-
+  unit:
+    name: Compiler unit tests
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache cargo
-        uses: actions/cache@v4
+      - uses: ./.github/actions/linux-setup
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          cache: unit
+      - run: make naming test
 
-      # inkwell needs LLVM 23. macOS ships clang; on Linux install via apt.
-      - name: Install LLVM 23 (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y cmake build-essential lsb-release wget software-properties-common gnupg libssl-dev libsqlite3-dev pkg-config
-          wget https://apt.llvm.org/llvm.sh
-          chmod +x llvm.sh
-          for i in 1 2 3; do sudo timeout 900 ./llvm.sh 23 && break; [ $i = 3 ] && exit 1; sleep 20; done
-          sudo apt-get install -y libpolly-23-dev libzstd-dev libxml2-dev
-          echo "LLVM_SYS_231_PREFIX=/usr/lib/llvm-23" >> $GITHUB_ENV
-          # qi 生成的是不透明指针(ptr) IR；装 clang-17 专供编译 .ll（独立工具，与构建 qi 用的 LLVM 23 无关），
-          # 把 `clang` 指向它。
-          for i in 1 2 3; do sudo timeout 900 ./llvm.sh 17 && break; [ $i = 3 ] && exit 1; sleep 20; done
-          sudo update-alternatives --install /usr/bin/clang clang /usr/bin/clang-17 200
-
-      - name: Install LLVM 23 (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          brew install llvm@23
-          echo "LLVM_SYS_231_PREFIX=$(brew --prefix llvm@23)" >> $GITHUB_ENV
-
-      # 被测依赖：qi-runtime 提供示例链接用的归档（独立仓）。
-      # 克隆到 ../ 是因为 qi-runtime 自己按 ../qi-gui 找 GUI 的 manifest；
-      # Makefile 的 RUNTIME_DIR 默认就是 ../qi-runtime，本地和这里一致。
-      #
-      # **runtime 用 main 不钉 tag**：这是 CI 不是发布，要的就是「最新的
-      # 编译器配最新的运行时」能不能一起跑。钉 tag 的话，运行时刚加的符号
-      # 在 CI 里根本测不到 —— 发布那条路才需要可复现（见 release.yml）。
-      # qi-runtime 与 qi-gui 已在仓内，仅克隆独立的 qi-grpc 生态仓供 gRPC 互通验收。
-      - name: Clone qi-grpc
-        run: |
-          git clone --depth 1 https://github.com/qilang-project/qi-grpc.git ../qi-grpc
-
-      # tests/stdlib 的套件都导入 `测试` 包；没有它会整套跳过。
-      - name: Clone qi-test
-        run: |
-          git clone --depth 1 https://github.com/qilang-project/qi-test.git ../qi-test
-
-      # gRPC 互通验收要 Go（对照客户端/服务端走 protoc 生成的静态桩，
-      # 桩已入库所以不用装 protoc）。没有 Go 时 跑验收.sh 会自己跳过 Go 那半边。
-      - name: Setup Go
-        uses: actions/setup-go@v5
+  runtime:
+    name: Runtime unit tests
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/linux-setup
         with:
-          go-version: '1.24'
+          cache: runtime
+          llvm: false
+      - run: make test-runtime
 
-      # gRPC 反射验收要它；没装时 跑验收.sh 会静默跳过那一节。
-      - name: Install grpcurl
-        run: |
-          GOTOOLCHAIN=auto go install github.com/fullstorydev/grpcurl/cmd/grpcurl@v1.9.4
-          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+  integration:
+    name: Integration tests
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/linux-setup
+        with:
+          cache: integration
+      - run: make -j2 build runtime
+      - run: make integration
 
-      # WebAssembly 目标回归的三样前置（只在 Linux 装：省 macOS 的 brew 时间；
-      # 没装的机器上 tests/wasm/断言.sh 自己 SKIP）。wasm 运行时归档由 qi-runtime/wasm
-      # 用 #[path] 复用主运行时源码编出来，所以要在克隆完 qi-runtime 之后建。
-      - name: WebAssembly 前置（Linux）
-        if: runner.os == 'Linux'
+  # main 的合并规则认的是这个名字，所以三个测试 job 在这里汇总。改名要同时改规则。
+  tests:
+    name: Unit + integration tests
+    needs: [unit, runtime, integration]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: test "${{ needs.unit.result }} ${{ needs.runtime.result }} ${{ needs.integration.result }}" = "success success success"
+
+  suites:
+    name: Language suites
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/linux-setup
+        with:
+          cache: suites
+      - run: git clone -q --depth 1 https://github.com/qilang-project/qi-test.git ../qi-test
+      - run: make -j2 build runtime
+      - run: >-
+          make -j4 --output-sync=target QI_STDLIB_REQUIRE=1
+          regress typecheck rc run pkg stdlib build-cache ffi-link bindgen examples debuginfo
+
+  wasm-grpc:
+    name: Wasm + gRPC + fuzz
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/linux-setup
+        with:
+          cache: wasm-grpc
+      - name: Tools
         run: |
           rustup target add wasm32-wasip1
-          curl -sSf https://wasmtime.dev/install.sh | bash
-          echo "$HOME/.wasmtime/bin" >> "$GITHUB_PATH"
-          (cd qi-runtime/wasm && cargo build --release --target wasm32-wasip1)
-
-      # 构建 + 单测 + codegen 回归 + 示例冒烟，全部走 Makefile ——
-      # 和本地 make ci 是同一条路径，避免两边各写一份逐渐漂移
-      # （之前示例冒烟一直挂在「找不到 qi-runtime 归档」，就是 CI 这边把
-      #  归档放在了编译器找不到的位置，本地却没这个问题）。
-      - name: make ci
-        run: make ci QI_STDLIB_REQUIRE=1
-
-  build-windows:
-    name: Build + Test (windows-latest)
-    runs-on: windows-latest
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache cargo
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: windows-cargo-${{ hashFiles('**/Cargo.lock') }}
-
-      # LLVM 23 的 Windows 静态库走 conda-forge（llvmdev：MSVC 编、带 llvm-config.exe）。
-      # 以前用的 PLC-lang 包只出到 21.1.7；官方 clang+llvm msvc 包有两个死穴：
-      # 内嵌 rpmalloc（与 ucrt 的 malloc/free LNK2005 冲突）+ 部分 target 库链接不全
-      # （LLVMInitializeMips* LNK2019）。choco 的官方安装器则缺 llvm-config/静态库。
-      - name: Install LLVM 23 (Windows, conda-forge)
-        uses: mamba-org/setup-micromamba@v2
-        with:
-          environment-name: llvm
-          create-args: >-
-            llvmdev=23.1.6 clang=23.1.6 llvm-tools=23.1.6 zlib zstd zstd-static libxml2-devel
-          init-shell: none
-          cache-environment: true
-
-      - name: Point llvm-sys at conda LLVM
-        shell: pwsh
-        run: |
-          $prefix = Join-Path $env:MAMBA_ROOT_PREFIX "envs\llvm\Library"
-          & "$prefix\bin\llvm-config.exe" --version
-          # conda 的 LLVM 按动态 zstd 编的，llvm-config --system-libs 报 zstd.dll.lib。
-          # 照办的话 qi.exe 运行时离不开 conda 的 zstd.dll，发出去的包用户一跑就缺 DLL。
-          # zlib 同理（llvm-config 报 z.lib，是 zlib.dll 的导入库）。把静态库顶到这两个名字上，直接编进 qi.exe。
-          # （xml2.lib 是 libxml2 的导入库，但只有 LLVMWindowsManifest 用它，inkwell 不碰，
-          #  链接器不会为没引用到的符号记 DLL 依赖 —— 下面 Check 那步会兜底。）
-          Copy-Item "$prefix\lib\zstd_static.lib" "$prefix\lib\zstd.dll.lib" -Force
-          Copy-Item "$prefix\lib\zlibstatic.lib" "$prefix\lib\z.lib" -Force
-          echo "LLVM_SYS_231_PREFIX=$prefix" | Out-File -FilePath $env:GITHUB_ENV -Append
-          # 链接与验收要用到同一套 LLVM 的 clang / llvm-lib / llvm-dwarfdump。
-          # 放到 PATH **最前面**：runner 自带的 clang 版本不定，dwarfdump 更是可能没有。
-          echo "$prefix\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
-
-      - name: Build (release)
-        run: cargo build --release --verbose
-
-      # qi.exe 只许依赖系统 DLL。conda 环境里的 DLL（zstd / libxml2 / LLVM）用户机器上没有。
-      - name: Check qi.exe has no conda DLL dependencies
-        shell: pwsh
-        run: |
-          $deps = & llvm-readobj --coff-imports target\release\qi.exe | Select-String '^\s*Name: ' | ForEach-Object { ($_ -split ':\s*',2)[1].Trim() }
-          $deps
-          $bad = $deps | Where-Object { $_ -match '(?i)zstd|xml2|iconv|zlib|LLVM|clang|lzma' }
-          if ($bad) { Write-Error "qi.exe 依赖了 conda 环境里的 DLL：$($bad -join ', ')"; exit 1 }
-
-      - name: Library unit tests
-        run: cargo test --release --lib --verbose
-
-      # ── 以下三套（FFI 链接 / C 回调 / DWARF 调试信息）此前只在 mac+Linux 跑过 ──
-      # 它们都要**真链出可执行文件再跑**，所以 Windows 上得先有 qi-runtime 归档
-      # （MSVC 下叫 qi_runtime.lib，不是 libqi_runtime.a）。
-      #
-      # 用 shell: bash（windows runner 自带 git-bash）复用同一份 .sh 脚本 ——
-      # 与其给 Windows 另写一份 PowerShell 断言，不如让脚本里带平台分支，
-      # 三个平台的契约就只有一处定义。
-
-      # qi-runtime 是独立仓；跟 Build + Test job 一样用 main（CI 要的是
-      # 「最新编译器 + 最新运行时」，钉 tag 是发布那条路的事）。
-      # qi-gui 必须同级 clone：runtime 的 gui feature 声明了 optional path 依赖，
-      # cargo 即使不启用该 feature 也要读它的 manifest。
-      - name: Build qi-runtime
-        shell: bash
-        run: |
-          cargo build --release --manifest-path qi-runtime/Cargo.toml
-          # 归档路径要给 qi.exe（原生程序）读，必须是 Windows 形式的路径：
-          # MSYS 只转换命令行参数，**不转环境变量**，传 /d/a/... 过去它认不出。
-          echo "QI_RUNTIME_LIB=$(cygpath -w "$PWD/qi-runtime/target/release/qi_runtime.lib")" >> "$GITHUB_ENV"
-
-      # 侦察：工具链有什么、qi 在 Windows 上到底产出什么。**永不失败**，
-      # 它的产物是给人读的日志，不是断言。
-      - name: 侦察 Windows 工具链与产物
-        shell: bash
-        continue-on-error: true
-        run: bash tests/侦察Windows.sh target/release/qi.exe
-
-      # 三套都是硬门禁（排错阶段挂过 continue-on-error，现已撤掉）。
-      # DWARF 那套在 Windows 上会跳过「调试器端到端」一节 ——
-      # 产物是 DWARF-in-COFF，Windows 调试器走 PDB/CodeView，脚本会打印理由。
-      #
-      # ⚠ 漂移风险：mac/Linux 走 `make ci`，Windows 是这里逐条列。
-      # 往 `make ci` 加第四套验收时，**记得也往下面加一步**，否则 Windows
-      # 会静默少跑一套 —— Windows 包此前一个 .qi 都编不出来，正是因为
-      # Windows job 只有 cargo build + 库单测，端到端一条都没跑。
-      - name: FFI 链接控制
-        shell: bash
-        run: bash tests/ffi链接/断言.sh target/release/qi.exe
-
-      - name: codegen 回归（含 C 回调）
-        shell: bash
-        run: bash tests/codegen回归/断言.sh target/release/qi.exe
-
-      - name: DWARF 调试信息
-        shell: bash
-        run: bash tests/调试信息/断言.sh target/release/qi.exe
-
-      # GUI 版运行时（qi_runtime_gui.lib 在发布包里就是这份）+ 真开窗冒烟。
-      # Windows runner 有桌面会话，winit 能建窗。GUI 程序要的 Win32 导入库
-      # 清单在 qi/src/runtime_archive.rs，少一个就是这里 LNK2019。
-      - name: GUI 冒烟
-        shell: bash
-        run: |
-          cargo build --release --features gui --manifest-path qi-runtime/Cargo.toml --target-dir qi-runtime/target/gui
-          export QI_RUNTIME_GUI_LIB="$(cygpath -w "$PWD/qi-runtime/target/gui/release/qi_runtime.lib")"
-          QI_GUI_REQUIRE=1 QI_GUI_SHOT_DIR="$PWD/gui-shots" bash tests/gui自动化/断言.sh target/release/qi.exe
-
-      - name: 上传截图
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: gui-shots-windows
-          path: gui-shots
-          if-no-files-found: ignore
-
-  # GUI 端到端：GUI 版运行时归档 + 真开窗 + QI_GUI_SCRIPT 回放截图。
-  #
-  # 为什么单独一个 job：发布包以前从不编 gui，用户的 GUI 程序报「GUI 库未安装」，
-  # 而 make ci 全绿 —— make ci 跑在无头机器上，GUI 冒烟只会 SKIP。这里显示环境
-  # 是备好的（Linux 套 xvfb-run），QI_GUI_REQUIRE=1 让「起不来窗口」直接算失败，
-  # 链到桩（应用创建 返回 0）也算。
-  #
-  # make gui-smoke 先跑 gui-archive：发布包布局下命令行程序链普通版（Linux 上
-  # 不依赖 libasound）、GUI 程序链 GUI 版。
-  gui-smoke:
-    name: GUI 冒烟 (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-22.04, macos-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache cargo
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-gui-cargo-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-gui-cargo-
-
-      # 比 Build + Test 多几样：libasound2-dev（编 GUI 版运行时，alsa-sys 走
-      # pkg-config）、xvfb（虚拟显示）、libxkbcommon-x11-0（winit 在 X11 上运行时
-      # dlopen 它，桌面系统都有，精简的 runner 上没有 —— 缺了是 panic 不是报错）、
-      # 一款小的 CJK 字体（不装也能画，只是字是方块）
-      - name: Install LLVM 23 + GUI 依赖 (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y cmake build-essential lsb-release wget software-properties-common gnupg libssl-dev libsqlite3-dev pkg-config \
-            libasound2-dev xvfb libxkbcommon-x11-0 fonts-wqy-microhei
-          wget https://apt.llvm.org/llvm.sh
-          chmod +x llvm.sh
-          for i in 1 2 3; do sudo timeout 900 ./llvm.sh 23 && break; [ $i = 3 ] && exit 1; sleep 20; done
-          sudo apt-get install -y libpolly-23-dev libzstd-dev libxml2-dev
-          echo "LLVM_SYS_231_PREFIX=/usr/lib/llvm-23" >> $GITHUB_ENV
-          for i in 1 2 3; do sudo timeout 900 ./llvm.sh 17 && break; [ $i = 3 ] && exit 1; sleep 20; done
-          sudo update-alternatives --install /usr/bin/clang clang /usr/bin/clang-17 200
-
-      - name: Install LLVM 23 (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          brew install llvm@23
-          echo "LLVM_SYS_231_PREFIX=$(brew --prefix llvm@23)" >> $GITHUB_ENV
-
-      - name: 构建编译器 + 两份运行时归档
-        run: make build runtime runtime-gui
-
-      - name: GUI 冒烟 (Linux, xvfb)
-        if: runner.os == 'Linux'
+          mkdir -p ~/tools
+          curl -sSfL https://github.com/bytecodealliance/wasmtime/releases/download/v39.0.1/wasmtime-v39.0.1-x86_64-linux.tar.xz | tar xJ -C ~/tools --strip-components 1
+          curl -sSfL https://github.com/fullstorydev/grpcurl/releases/download/v1.9.3/grpcurl_1.9.3_linux_x86_64.tar.gz | tar xz -C ~/tools grpcurl
+          echo "$HOME/tools" >> "$GITHUB_PATH"
+          git clone -q --depth 1 https://github.com/qilang-project/qi-grpc.git ../qi-grpc
+      - run: make -j2 build runtime
+      # 要优化：不优化的代码栈用得多，会撑爆 wasm 默认的 64 KB 栈
+      - run: cd qi-runtime/wasm && cargo build --release --target wasm32-wasip1
         env:
-          QI_GUI_SHOT_DIR: ${{ github.workspace }}/gui-shots
-        run: xvfb-run -a -s "-screen 0 1280x800x24" make gui-smoke QI_GUI_REQUIRE=1
-
-      - name: GUI 冒烟 (macOS)
-        if: runner.os == 'macOS'
-        env:
-          QI_GUI_SHOT_DIR: ${{ github.workspace }}/gui-shots
-        run: make gui-smoke QI_GUI_REQUIRE=1
-
-      - name: 上传截图
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: gui-shots-${{ matrix.os }}
-          path: gui-shots
-          if-no-files-found: ignore
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: z
+      - run: make -j3 --output-sync=target wasm grpc fuzz
 
   clippy:
     name: Clippy (lib)
     runs-on: ubuntu-22.04
-    timeout-minutes: 45
-    continue-on-error: true
+    timeout-minutes: 30
+    continue-on-error: true  # 只报告，不阻塞
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/linux-setup
         with:
-          components: clippy
-      - name: Install LLVM 23
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y cmake build-essential lsb-release wget software-properties-common gnupg libssl-dev libsqlite3-dev pkg-config
-          wget https://apt.llvm.org/llvm.sh
-          chmod +x llvm.sh
-          for i in 1 2 3; do sudo timeout 900 ./llvm.sh 23 && break; [ $i = 3 ] && exit 1; sleep 20; done
-          sudo apt-get install -y libpolly-23-dev libzstd-dev libxml2-dev
-          echo "LLVM_SYS_231_PREFIX=/usr/lib/llvm-23" >> $GITHUB_ENV
-      - run: cargo clippy --lib  # 报告不阻塞：既有 ~600 lint 债务(多为 FFI 裸指针等故意模式)，待逐步清理后再收紧回 -D warnings
+          cache: clippy
+      - run: cargo clippy --lib
 
   # 格式检查**只在这一处**跑。Build + Test 那边用浮动 @stable，
   # 曾经也跑一遍(make check 里)，结果 stable 一升级就跟这儿的钉死版本
