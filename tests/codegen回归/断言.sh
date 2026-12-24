@@ -355,6 +355,19 @@ else
     failed=$((failed+1))
 fi
 
+# ── 字典并发写没加锁（120）：必须报「致命错误」并中止，不能静默崩溃或丢数据。
+#    加了锁的正确写法不许误报，见正向用例 112。
+total=$((total+1))
+race_out=$(run_limited "$QI" run "$HERE/120_字典并发写_进程中止.qi" 2>&1)
+race_rc=$?
+if [ $race_rc -ne 0 ] && echo "$race_out" | grep -q "致命错误: 多个任务同时修改同一个字典"; then
+    echo "PASS 120_字典并发写_进程中止.qi"
+    passed=$((passed+1))
+else
+    echo "FAIL 120_字典并发写_进程中止.qi (rc=$race_rc 输出: $(echo "$race_out" | head -3 | tr '\n' ' '))"
+    failed=$((failed+1))
+fi
+
 # ── 类型错误的诊断格式（80 复用）：用户代码里的普通错误，不能顶着「代码生成错误」
 # 的帽子、也不能劝人去开 issue —— 初学者会以为编译器坏了。行首是
 # 「错误：文件:行:列」，误报逃生口只说一行。
