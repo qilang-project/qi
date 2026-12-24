@@ -109,6 +109,8 @@ pub mod stdlib {
     pub mod os_ffi;
     #[path = "../../../src/stdlib/path_ffi.rs"]
     pub mod path_ffi;
+    #[path = "../../../src/stdlib/process_args_ffi.rs"]
+    pub mod process_args_ffi;
     #[path = "../../../src/stdlib/random_ffi.rs"]
     pub mod random_ffi;
     #[path = "../../../src/stdlib/reflect_ffi.rs"]

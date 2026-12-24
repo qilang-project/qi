@@ -1120,6 +1120,9 @@ impl Cli {
             println!();
         }
 
+        // Look for the runner first: no point compiling what cannot be run.
+        let wasm_runner = find_wasm_runner(&config)?;
+
         // Step 1: Compile the file
         let compiler = crate::QiCompiler::with_config(config.clone());
 
@@ -1170,10 +1173,13 @@ impl Cli {
                     .await
             }
             crate::config::CompilationTarget::Wasm => {
-                // For WebAssembly, we need a different approach
-                return Err(CliError::Compilation(crate::CompilerError::Codegen(
-                    "WebAssembly 运行暂未实现".to_string(),
-                )));
+                // Links to a temporary module; the object file is removed there.
+                return match &wasm_runner {
+                    Some(runner) => {
+                        runner.link_and_run(&compile_result.executable_path, &args, verbose_after)
+                    }
+                    None => unreachable!("wasm runner is resolved before compiling"),
+                };
             }
         };
 
@@ -1198,189 +1204,6 @@ impl Cli {
         run_result
     }
 
-    async fn run_macos_executable(
-        &self,
-        llvm_ir_path: &std::path::Path,
-        args: &[String],
-        config: crate::config::CompilerConfig,
-    ) -> Result<(), CliError> {
-        use std::process::Command;
-
-        if config.verbose {
-            eprintln!("DEBUG: run_macos_executable called");
-        }
-
-        // Generate executable path in current directory
-        let executable_name = llvm_ir_path
-            .file_stem()
-            .ok_or_else(|| {
-                CliError::Compilation(crate::CompilerError::Codegen("无效的文件名".to_string()))
-            })?
-            .to_string_lossy()
-            .to_string();
-
-        let temp_executable = std::env::current_dir()?.join(format!("{}.exec", executable_name));
-
-        if config.verbose {
-            eprintln!("DEBUG: temp_executable = {:?}", temp_executable);
-        }
-
-        if config.verbose {
-            println!("正在编译 LLVM IR 到可执行文件...");
-            println!("  集成 Qi Runtime 支持...");
-        }
-
-        // Compile LLVM IR to object file
-        if config.verbose {
-            eprintln!("DEBUG: Compiling IR to object file");
-        }
-        let output = Command::new("clang")
-            .arg("-c")
-            .arg("-x")
-            .arg("ir")
-            .arg(llvm_ir_path)
-            .arg("-o")
-            .arg(&temp_executable.with_extension("o"))
-            .output()
-            .map_err(|e| CliError::Io(e))?;
-
-        if config.verbose {
-            eprintln!(
-                "DEBUG: clang -c finished, success={}",
-                output.status.success()
-            );
-        }
-
-        if !output.status.success() {
-            let error = String::from_utf8_lossy(&output.stderr);
-            return Err(CliError::Compilation(crate::CompilerError::Codegen(
-                format!("LLVM IR 编译失败: {}", error),
-            )));
-        }
-
-        // Link with Qi compiler library (which contains runtime + async symbols)
-        if config.verbose {
-            eprintln!("DEBUG: Getting compiler library path");
-        }
-        let compiler_lib_path = self.get_compiler_library_path()?;
-        if config.verbose {
-            eprintln!("DEBUG: compiler_lib_path = {:?}", compiler_lib_path);
-        }
-
-        if config.verbose {
-            println!(
-                "  链接 Qi Compiler 库 (包含运行时和异步符号): {:?}",
-                compiler_lib_path
-            );
-        }
-
-        // Link the static library - let linker pull only needed symbols
-        if config.verbose {
-            eprintln!("DEBUG: Linking with clang");
-        }
-        let mut link_command = Command::new("clang");
-        link_command
-            .arg(&temp_executable.with_extension("o"))
-            .arg(&compiler_lib_path);
-
-        // Add macOS frameworks required by reqwest and GUI
-        #[cfg(target_os = "macos")]
-        {
-            link_command
-                .arg("-framework")
-                .arg("AudioUnit")
-                .arg("-framework")
-                .arg("AudioToolbox")
-                .arg("-framework")
-                .arg("CoreAudio")
-                .arg("-framework")
-                .arg("Security")
-                .arg("-framework")
-                .arg("CoreFoundation")
-                .arg("-framework")
-                .arg("SystemConfiguration")
-                .arg("-framework")
-                .arg("Cocoa")
-                .arg("-framework")
-                .arg("QuartzCore")
-                .arg("-framework")
-                .arg("Carbon")
-                .arg("-framework")
-                .arg("CoreGraphics")
-                .arg("-framework")
-                .arg("CoreVideo")
-                .arg("-framework")
-                .arg("AppKit");
-        }
-
-        link_command.arg("-o").arg(&temp_executable);
-
-        eprintln!("DEBUG: Link command: {:?}", link_command);
-
-        let cmd_str = format!("{:?}", link_command);
-        let output = link_command.output().map_err(|e| CliError::Io(e))?;
-
-        if config.verbose {
-            eprintln!(
-                "DEBUG: clang link finished, success={}",
-                output.status.success()
-            );
-        }
-
-        if !output.status.success() {
-            let error = String::from_utf8_lossy(&output.stderr);
-            eprintln!("链接命令: {}", cmd_str);
-            return Err(CliError::Compilation(crate::CompilerError::Codegen(
-                format!("链接失败: {}", error),
-            )));
-        }
-
-        if config.verbose {
-            println!("正在运行可执行文件...");
-        }
-
-        // Run the executable
-        if config.verbose {
-            eprintln!("DEBUG: About to run executable: {:?}", temp_executable);
-        }
-        let mut cmd = Command::new(&temp_executable);
-        for arg in args {
-            cmd.arg(arg);
-        }
-
-        if config.verbose {
-            eprintln!("DEBUG: Calling cmd.output()");
-        }
-        let output = cmd.output().map_err(|e| CliError::Io(e))?;
-
-        if config.verbose {
-            eprintln!(
-                "DEBUG: executable finished, success={}",
-                output.status.success()
-            );
-        }
-
-        // Print stdout
-        if !output.stdout.is_empty() {
-            print!("{}", String::from_utf8_lossy(&output.stdout));
-        }
-
-        // Print stderr
-        if !output.stderr.is_empty() {
-            eprint!("{}", String::from_utf8_lossy(&output.stderr));
-        }
-
-        // 清临时文件 —— 成败都清：程序崩了也不该在源码旁边留一个可执行文件
-        let _ = std::fs::remove_file(&temp_executable.with_extension("o"));
-        let _ = std::fs::remove_file(&temp_executable);
-
-        if !output.status.success() {
-            return Err(program_failure(output.status));
-        }
-
-        Ok(())
-    }
-
     async fn run_executable(
         &self,
         executable_path: &std::path::Path,
@@ -1398,20 +1221,11 @@ impl Cli {
             cmd.arg(arg);
         }
 
-        let output = cmd.output().map_err(|e| CliError::Io(e))?;
-
-        // Print stdout
-        if !output.stdout.is_empty() {
-            print!("{}", String::from_utf8_lossy(&output.stdout));
-        }
-
-        // Print stderr
-        if !output.stderr.is_empty() {
-            eprint!("{}", String::from_utf8_lossy(&output.stderr));
-        }
-
-        if !output.status.success() {
-            return Err(program_failure(output.status));
+        // Inherit stdio: programs must be able to read input, and their output has to
+        // appear as they produce it (servers and interactive programs never exit).
+        let status = cmd.status().map_err(CliError::Io)?;
+        if !status.success() {
+            return Err(program_failure(status));
         }
 
         Ok(())
@@ -1621,7 +1435,12 @@ impl Cli {
                     if Self::file_declares_optional_deps(f)
                         && Self::is_missing_optional_dep_error(&msg)
                     {
-                        println!("  ↷ 套件跳过（缺少可选依赖）\n");
+                        println!("  ↷ 套件跳过（缺少可选依赖）");
+                        // Name the missing package; a bare "skipped" hides why nothing ran.
+                        if let Some(reason) = msg.lines().find(|l| !l.trim().is_empty()) {
+                            println!("    原因：{}", reason.trim());
+                        }
+                        println!();
                         skip_count += 1;
                         continue;
                     }
@@ -1666,6 +1485,11 @@ impl Cli {
             println!("测试套件: {}/{} 通过", sum_val - fail_count, sum_val);
         }
         if fail_count > 0 {
+            std::process::exit(1);
+        }
+        // Every suite was skipped, so nothing was verified: do not report success.
+        if ran == 0 {
+            eprintln!("错误：全部 {} 个套件都被跳过，没有运行任何测试。请先安装上面缺少的依赖（qi 包 安装）。", skip_count);
             std::process::exit(1);
         }
         Ok(())
@@ -2167,48 +1991,13 @@ impl Cli {
             return Ok(());
         }
 
-        // Step 2: Compile and run
-        if config.verbose {
-            println!("🛠️  正在编译...");
-        }
-
-        let compiler = crate::QiCompiler::with_config(config.clone());
-        let compile_result = compiler.compile(file.clone())?;
-
-        if config.verbose {
-            println!("  ✓ 编译完成，耗时: {}ms", compile_result.duration_ms);
-        }
-
-        // Handle warnings
-        for warning in &compile_result.warnings {
-            eprintln!("⚠️  警告: {}", warning);
-        }
-
         println!();
         println!("🚀 启动程序...");
         println!("📝 运行参数: {:?}", args);
         println!("{}", "─".repeat(40));
 
-        // Step 3: Run the program
-        match config.target_platform {
-            crate::config::CompilationTarget::MacOS => {
-                self.run_macos_executable(&compile_result.executable_path, &args, config)
-                    .await?;
-            }
-            crate::config::CompilationTarget::Linux => {
-                self.run_executable(&compile_result.executable_path, &args, config)
-                    .await?;
-            }
-            crate::config::CompilationTarget::Windows => {
-                self.run_executable(&compile_result.executable_path, &args, config)
-                    .await?;
-            }
-            crate::config::CompilationTarget::Wasm => {
-                return Err(CliError::Compilation(crate::CompilerError::Codegen(
-                    "WebAssembly 运行暂未实现".to_string(),
-                )));
-            }
-        }
+        // Step 2: Compile, run and clean up exactly like `qi run`
+        self.run_file(file, args, config).await?;
 
         println!("{}", "─".repeat(40));
         println!("✅ 程序运行完成");
@@ -2565,7 +2354,7 @@ impl CliError {
 }
 
 /// 程序退出状态 → 人话。信号按名字和中文解释说出来。
-fn program_failure(status: std::process::ExitStatus) -> CliError {
+pub(super) fn program_failure(status: std::process::ExitStatus) -> CliError {
     if let Some(code) = status.code() {
         return CliError::ProgramExit {
             message: format!("程序退出码 {}", code),
@@ -2610,6 +2399,16 @@ fn program_failure(status: std::process::ExitStatus) -> CliError {
 // 前两样 rustup 的 wasm32-wasip1 目标自带（不需要 wasi-sdk、不需要 brew 装 lld），
 // 第三样在 qi-runtime/wasm 里 `cargo build --release --target wasm32-wasip1` 出来。
 // 每一样都能用环境变量指定：QI_WASM_LD / QI_WASM_SYSROOT / QI_WASM_RUNTIME_LIB。
+
+/// The program that will run the module, or `None` for native targets.
+fn find_wasm_runner(
+    config: &crate::config::CompilerConfig,
+) -> Result<Option<super::wasm_run::WasmRunner>, CliError> {
+    match config.target_platform {
+        crate::config::CompilationTarget::Wasm => super::wasm_run::WasmRunner::find().map(Some),
+        _ => Ok(None),
+    }
+}
 
 fn run_capture_output(cmd: &str, args: &[&str]) -> Option<String> {
     let out = std::process::Command::new(cmd).args(args).output().ok()?;
@@ -2756,7 +2555,11 @@ fn find_wasm_runtime() -> Result<std::path::PathBuf, CliError> {
     )))
 }
 
-fn link_wasm(obj: &std::path::Path, out: &std::path::Path, verbose: bool) -> Result<(), CliError> {
+pub(super) fn link_wasm(
+    obj: &std::path::Path,
+    out: &std::path::Path,
+    verbose: bool,
+) -> Result<(), CliError> {
     let sysroot = find_wasm_sysroot()?;
     let ld = find_wasm_ld()?;
     let rt = find_wasm_runtime()?;

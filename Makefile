@@ -10,6 +10,12 @@
 #   make runtime          构建 qi-runtime 归档（独立 cargo 项目，容易漏）
 #   make runtime-gui      构建 GUI 版 qi-runtime 归档（--features gui，独立 target 目录）
 #   make test             库单测
+#   make integration      tests/*.rs 集成测试（含标准库 奇语/FFI 对拍）
+#   make typecheck        类型检查红码 + 绿码
+#   make rc               引用计数回归
+#   make run              `qi run` / `check-run` 的输入输出、退出码、清理
+#   make pkg              `qi 包` 端到端（本机假注册中心，要 python3）
+#   make stdlib           纯奇语标准库套件（要 qi-test 仓）
 #   make regress          codegen 回归
 #   make build-cache      构建缓存（命中/失配/QI_NO_CACHE/警告重放）
 #   make ffi-link         FFI 链接控制（--库路径 / 直链 .a / macOS framework）
@@ -20,7 +26,7 @@
 #   make grpc             gRPC 全套互通验收（要 qi-grpc 仓）
 #   make gui-smoke        GUI 冒烟（要显示环境 + GUI 版运行时，不进 ci；CI 里是单独的 job）
 #   make gui-archive      运行时归档选择（CLI 程序链普通版、GUI 程序链 GUI 版，不开窗）
-#   make ci               CI 跑的全部（= check test regress build-cache ffi-link bindgen examples debuginfo fuzz grpc）
+#   make ci               CI 跑的全部（= check naming test integration typecheck rc run pkg stdlib regress build-cache ffi-link bindgen examples debuginfo fuzz grpc wasm）
 #   make install          装到 /usr/local（同步编译器 + 运行时归档）
 #   make release V=2026.07.29-2   全量门禁 → 改版本号 → 提交 → 打 tag
 #   make push-release V=…         推 tag（触发 Release workflow）
@@ -103,7 +109,7 @@ check-llvm:
 	       exit 1 ;; \
 	  esac
 
-.PHONY: help build runtime runtime-gui test regress build-cache ffi-link bindgen examples debuginfo fuzz grpc gui-smoke gui-archive check lint-strict ci install \
+.PHONY: help build runtime runtime-gui test integration typecheck rc run pkg stdlib regress build-cache ffi-link bindgen examples debuginfo fuzz grpc gui-smoke gui-archive check lint-strict ci install \
         release push-release clean version check-llvm
 
 help:
@@ -137,6 +143,41 @@ $(RUNTIME_GUI_LIB):
 # (本地 make ci 撞到过一次，重跑三次又都过 —— 这种 flake 最费时间)。
 test:
 	cargo test --release --lib -- --test-threads=1
+
+# tests/*.rs 全部集成测试。`make test` 只跑 --lib，这些以前没有任何门禁跑过。
+# diff_fuzz 是 #[ignore]，仍归 make fuzz。
+integration: build $(RUNTIME_LIB)
+	QI_RUNTIME_LIB=$(RUNTIME_LIB) cargo test --release --test '*'
+
+# 红码（坏程序必须报错）与绿码（合法程序零误报）互为合同，必须一起跑。
+typecheck: build $(RUNTIME_LIB)
+	QI_RUNTIME_LIB=$(RUNTIME_LIB) bash tests/类型检查红码/断言.sh $(QI)
+	QI_RUNTIME_LIB=$(RUNTIME_LIB) bash tests/类型检查绿码/断言.sh $(QI)
+
+rc: build $(RUNTIME_LIB)
+	QI_RUNTIME_LIB=$(RUNTIME_LIB) bash tests/rc回归/断言.sh $(QI)
+
+run: build $(RUNTIME_LIB)
+	QI_RUNTIME_LIB=$(RUNTIME_LIB) bash tests/运行/断言.sh $(QI)
+
+pkg: build $(RUNTIME_LIB)
+	QI_RUNTIME_LIB=$(RUNTIME_LIB) bash tests/包管理/断言.sh $(QI)
+
+# 纯奇语标准库套件要 `测试` 包（独立仓 qi-test）。QI_PACKAGES_PATH 按包名找目录，
+# 而仓目录叫 qi-test，所以在 target 里放一个名为 测试 的软链。
+# 本地没有 qi-test 就跳过；CI 设 QI_STDLIB_REQUIRE=1，缺了直接算失败。
+QI_TEST_DIR ?= $(firstword $(wildcard $(CURDIR)/../packages/qi-test $(CURDIR)/../qi-test) $(CURDIR)/../qi-test)
+QI_STDLIB_REQUIRE ?= 0
+STDLIB_PACKAGES := $(TARGET_DIR)/stdlib-test-packages
+stdlib: build $(RUNTIME_LIB)
+	@if [ -f "$(QI_TEST_DIR)/qi.toml" ]; then \
+	  mkdir -p "$(STDLIB_PACKAGES)" && ln -sfn "$(QI_TEST_DIR)" "$(STDLIB_PACKAGES)/测试" && \
+	  QI_PACKAGES_PATH="$(STDLIB_PACKAGES)" QI_RUNTIME_LIB=$(RUNTIME_LIB) $(QI) test tests/stdlib; \
+	elif [ "$(QI_STDLIB_REQUIRE)" = 1 ]; then \
+	  echo "没有 $(QI_TEST_DIR)，标准库套件无法运行"; exit 1; \
+	else \
+	  echo "没有 $(QI_TEST_DIR)，跳过标准库套件"; \
+	fi
 
 regress: build $(RUNTIME_LIB)
 	QI_RUNTIME_LIB=$(RUNTIME_LIB) bash tests/codegen回归/断言.sh $(QI)
@@ -196,6 +237,7 @@ wasm: build $(RUNTIME_LIB)
 	QI_RUNTIME_LIB=$(RUNTIME_LIB) QI_WASM_RUNTIME_LIB=$(WASM_RUNTIME_LIB) bash tests/wasm/断言.sh $(QI)
 	QI_RUNTIME_LIB=$(RUNTIME_LIB) QI_WASM_RUNTIME_LIB=$(WASM_RUNTIME_LIB) bash tests/wasm/http断言.sh $(QI)
 	QI_RUNTIME_LIB=$(RUNTIME_LIB) QI_WASM_RUNTIME_LIB=$(WASM_RUNTIME_LIB) bash tests/wasm/llm断言.sh $(QI)
+	QI_RUNTIME_LIB=$(RUNTIME_LIB) QI_WASM_RUNTIME_LIB=$(WASM_RUNTIME_LIB) bash tests/wasm/运行断言.sh $(QI)
 
 GRPC_DIR ?= $(firstword $(wildcard $(CURDIR)/../packages/qi-grpc $(CURDIR)/../qi-grpc) $(CURDIR)/../qi-grpc)
 grpc: build $(RUNTIME_LIB)
@@ -270,7 +312,7 @@ lint-strict:
 # 那两个 job 用浮动 @stable，装不到 1.92.0，fmt-check 的守卫直接 exit 1。
 # 发布路径由 `make release` 单独带一道 fmt-check（那是本机跑，有 1.92.0）。
 # 本地提交前想全查一遍：make fmt-check ci
-ci: check-llvm check naming test regress build-cache ffi-link bindgen examples debuginfo fuzz grpc wasm
+ci: check-llvm check naming test integration typecheck rc run pkg stdlib regress build-cache ffi-link bindgen examples debuginfo fuzz grpc wasm
 
 install: build $(RUNTIME_LIB)
 	QI_PREFIX=$(PREFIX) bash scripts/同步本地构建.sh --跳过构建

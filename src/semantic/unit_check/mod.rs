@@ -58,8 +58,9 @@
 //! # 沉默清单（已知取舍，2026-07 波2 召回提升后修订）
 //!
 //! 1. 模块限定调用 miss 不报（注册表可能不全），且不查元数；
-//! 2. 值接收者方法：**本单元声明的方法查元数**（2026-07 起）；特性默认方法/
-//!    嵌入方法/内建通用方法（s.长度() 等）仍沉默；返回未知时下游沉默；
+//! 2. 值接收者方法：**本单元声明的方法查元数**（2026-07 起）；数组/字典/字符串/
+//!    普通结构体上**不存在的方法**会报（member_rules.rs，方法表与 codegen 一致）；
+//!    特性方法/嵌入/泛型/重名结构体仍沉默；返回未知时下游沉默；
 //! 3. 注册表返回 整数/ptr/数组 → 未知（句柄语义）；
 //! 4. 非字面量来源（含非字面量变量）的家族错配放行（句柄惯用法）；
 //! 5. 闭包/匹配/异步块的值类型未知；间接调用（函数值）不查元数与类型；
@@ -88,6 +89,7 @@ use std::sync::OnceLock;
 // 表达式层（推断/调用/成员访问）拆在子模块（同一检查器的另一半 impl，
 // 子模块可直接访问本模块私有状态）——单文件 <1000 行约束。
 mod expr;
+mod member_rules;
 mod return_paths;
 mod rules;
 
@@ -357,6 +359,12 @@ pub struct UnitChecker {
     struct_first_pkg: HashMap<String, Option<String>>,
     /// 枚举名 → 变体名集合
     enum_table: HashMap<String, HashSet<String>>,
+    /// Enum name → variants in declaration order.
+    enum_variants: HashMap<String, Vec<String>>,
+    /// Enum names declared more than once with different variants (e.g. in two packages).
+    ambiguous_enums: HashSet<String>,
+    /// Every method name declared by any trait; default methods are not in `type_methods`.
+    trait_methods: HashSet<String>,
     /// 变体名 → 所属枚举名（裸变体构造/引用；首见优先，重名不覆盖）
     variant_owner: HashMap<String, String>,
     /// (枚举名, 变体名) → 载荷元数（`圆(浮点数)` → 1；无载荷 → 0）
@@ -474,6 +482,9 @@ impl UnitChecker {
             struct_ambiguous: HashSet::new(),
             struct_first_pkg: HashMap::new(),
             enum_table: HashMap::new(),
+            enum_variants: HashMap::new(),
+            ambiguous_enums: HashSet::new(),
+            trait_methods: HashSet::new(),
             variant_owner: HashMap::new(),
             variant_arity: HashMap::new(),
             variant_payload: HashMap::new(),
@@ -598,9 +609,18 @@ impl UnitChecker {
                 self.enum_type_params
                     .insert(e.name.clone(), e.type_params.clone());
                 self.enum_table.insert(e.name.clone(), variant_set);
+                let variants: Vec<String> = e.variants.iter().map(|v| v.name.clone()).collect();
+                if let Some(previous) = self.enum_variants.insert(e.name.clone(), variants.clone())
+                {
+                    if previous != variants {
+                        self.ambiguous_enums.insert(e.name.clone());
+                    }
+                }
             }
             AstNode::TraitDecl(t) => {
                 self.trait_set.insert(t.name.clone());
+                self.trait_methods
+                    .extend(t.methods.iter().map(|m| m.name.clone()));
             }
             AstNode::UnionDecl(u) => {
                 self.union_set.insert(u.name.clone());

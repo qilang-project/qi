@@ -150,7 +150,7 @@ pub fn render_diagnostic_line(
 }
 
 /// 在当前目录底下的文件显示相对路径（`e1.qi:3:15`），否则原样。
-fn display_path(path: &str) -> String {
+pub(crate) fn display_path(path: &str) -> String {
     let Ok(cwd) = std::env::current_dir() else {
         return path.to_string();
     };

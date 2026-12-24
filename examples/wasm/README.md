@@ -1,7 +1,9 @@
 # Qi → WebAssembly
 
 ```bash
-qi --target wasm compile 程序.qi -o 程序.wasm
+qi --target wasm run 程序.qi                    # 编译并运行（wasmtime 或 Node 18+）
+
+qi --target wasm compile 程序.qi -o 程序.wasm   # 只编译
 wasmtime run 程序.wasm
 ```
 

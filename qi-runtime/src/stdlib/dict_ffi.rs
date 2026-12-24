@@ -17,7 +17,7 @@ use std::borrow::Borrow;
 use std::ffi::{c_void, CStr};
 use std::hash::{BuildHasher, Hash, Hasher};
 use std::os::raw::c_char;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{fence, AtomicI64, AtomicU64, Ordering};
 
 use super::qi_str::{rc_cstr_as_str, rc_cstr_from_str, IMMORTAL_RC, QI_STR_MAGIC};
 use super::rc_obj::{
@@ -130,6 +130,108 @@ struct QiDict {
     storage: DictStorage,
     val_is_rc: bool,
     val_dtor: Option<ValDtor>,
+    version: AccessVersion,
+}
+
+/// Detects unsynchronized concurrent access, like Go's "concurrent map writes" check.
+///
+/// Odd means a write is in progress; every finished write leaves a new even value.
+/// - Writers claim the dictionary with a CAS before touching it, so overlapping writers
+///   are always caught before they can corrupt the table.
+/// - Readers only compare the version before and after, which keeps reads cheap. That makes
+///   read/write detection best effort: a racing read is reported after it has happened.
+struct AccessVersion(AtomicU64);
+
+impl AccessVersion {
+    const fn new() -> Self {
+        Self(AtomicU64::new(0))
+    }
+
+    /// Claims write access; returns the version to pass to `end_write`, or `None` on a race.
+    #[inline(always)]
+    fn try_begin_write(&self) -> Option<u64> {
+        let v = self.0.load(Ordering::Relaxed);
+        if v & 1 != 0 {
+            return None;
+        }
+        self.0
+            .compare_exchange(v, v.wrapping_add(1), Ordering::Acquire, Ordering::Relaxed)
+            .ok()
+    }
+
+    #[inline(always)]
+    fn end_write(&self, begun: u64) {
+        self.0.store(begun.wrapping_add(2), Ordering::Release);
+    }
+
+    /// Returns the current version, or `None` while a write is in progress.
+    #[inline(always)]
+    fn try_begin_read(&self) -> Option<u64> {
+        let v = self.0.load(Ordering::Acquire);
+        (v & 1 == 0).then_some(v)
+    }
+
+    /// True if no write started since `begun`.
+    #[inline(always)]
+    fn read_is_valid(&self, begun: u64) -> bool {
+        fence(Ordering::Acquire);
+        self.0.load(Ordering::Relaxed) == begun
+    }
+}
+
+/// Reports a dictionary race and aborts. Not a catchable `抛出`: inside a goroutine that would
+/// only be recorded, and the program would carry on with missing data.
+#[cold]
+#[inline(never)]
+fn fatal_concurrent_access(message: &str) -> ! {
+    eprintln!("[qi] 致命错误: {}", message);
+    eprintln!("  提示：用 `标准库.同步` 的 创建锁/加锁/解锁 保护这个字典，或用通道把修改交给一个任务来做。");
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let backtrace_off = std::env::var("QI_BACKTRACE")
+            .is_ok_and(|v| v == "0" || v.eq_ignore_ascii_case("false"));
+        if !backtrace_off {
+            let bt = super::backtrace_ffi::capture_demangled_backtrace();
+            if !bt.trim().is_empty() {
+                eprintln!("[qi] 调用栈（已还原中文符号）:\n{}", bt);
+            }
+        }
+    }
+    std::process::abort();
+}
+
+/// Runs `f` with exclusive write access to the dictionary, aborting on a race.
+///
+/// # Safety
+/// `p` must point to a live `QiDict`.
+#[inline(always)]
+unsafe fn with_write<R>(p: *mut u8, f: impl FnOnce(&mut QiDict) -> R) -> R {
+    // Claim through a raw field pointer: no `&mut QiDict` may exist before the claim succeeds.
+    let version = std::ptr::addr_of!((*(p as *const QiDict)).version);
+    let Some(begun) = (*version).try_begin_write() else {
+        fatal_concurrent_access("多个任务同时修改同一个字典");
+    };
+    let result = f(&mut *(p as *mut QiDict));
+    (*version).end_write(begun);
+    result
+}
+
+/// Runs the read `f`, aborting if a write overlapped it.
+///
+/// # Safety
+/// `p` must point to a live `QiDict`.
+#[inline(always)]
+unsafe fn with_read<R>(p: *const u8, f: impl FnOnce(&QiDict) -> R) -> R {
+    const RACE: &str = "一个任务正在修改字典，另一个任务同时在读它";
+    let version = std::ptr::addr_of!((*(p as *const QiDict)).version);
+    let Some(begun) = (*version).try_begin_read() else {
+        fatal_concurrent_access(RACE);
+    };
+    let result = f(&*(p as *const QiDict));
+    if !(*version).read_is_valid(begun) {
+        fatal_concurrent_access(RACE);
+    }
+    result
 }
 
 impl QiDict {
@@ -299,6 +401,7 @@ pub extern "C" fn qi_dict_new(key_is_str: i64, val_is_rc: i64, val_dtor: *const 
             storage,
             val_is_rc: val_is_rc != 0,
             val_dtor: dtor,
+            version: AccessVersion::new(),
         },
     });
     diag_obj_alloc();
@@ -345,14 +448,15 @@ pub extern "C" fn qi_dict_set(p: *mut u8, key: i64, val: i64) {
         return;
     }
     unsafe {
-        let dict = &mut *(p as *mut QiDict);
-        dict.retain_val(val);
-        let old = match &mut dict.storage {
-            DictStorage::Str(map) => dict_set_str(map, read_key_str(key), val),
-            DictStorage::Int(map) => map.insert(key, val),
-        };
+        let old = with_write(p, |dict| {
+            dict.retain_val(val);
+            match &mut dict.storage {
+                DictStorage::Str(map) => dict_set_str(map, read_key_str(key), val),
+                DictStorage::Int(map) => map.insert(key, val),
+            }
+        });
         if let Some(prev) = old {
-            dict.release_val(prev);
+            (*(p as *const QiDict)).release_val(prev);
         }
     }
 }
@@ -365,14 +469,15 @@ pub extern "C" fn qi_dict_set_rc_str(p: *mut u8, key: i64, val: i64) {
         return;
     }
     unsafe {
-        let dict = &mut *(p as *mut QiDict);
-        dict.retain_val(val);
-        let old = match &mut dict.storage {
-            DictStorage::Str(map) => dict_set_str(map, read_key_rc_str(key), val),
-            DictStorage::Int(map) => map.insert(key, val),
-        };
+        let old = with_write(p, |dict| {
+            dict.retain_val(val);
+            match &mut dict.storage {
+                DictStorage::Str(map) => dict_set_str(map, read_key_rc_str(key), val),
+                DictStorage::Int(map) => map.insert(key, val),
+            }
+        });
         if let Some(prev) = old {
-            dict.release_val(prev);
+            (*(p as *const QiDict)).release_val(prev);
         }
     }
 }
@@ -384,11 +489,10 @@ pub extern "C" fn qi_dict_get(p: *const u8, key: i64, default_val: i64) -> i64 {
         return default_val;
     }
     unsafe {
-        let dict = &*(p as *const QiDict);
-        match &dict.storage {
+        with_read(p, |dict| match &dict.storage {
             DictStorage::Str(map) => map.get(read_key_str(key)).copied().unwrap_or(default_val),
             DictStorage::Int(map) => map.get(&key).copied().unwrap_or(default_val),
-        }
+        })
     }
 }
 
@@ -399,14 +503,13 @@ pub extern "C" fn qi_dict_get_rc_str(p: *const u8, key: i64, default_val: i64) -
         return default_val;
     }
     unsafe {
-        let dict = &*(p as *const QiDict);
-        match &dict.storage {
+        with_read(p, |dict| match &dict.storage {
             DictStorage::Str(map) => map
                 .get(read_key_rc_str(key))
                 .copied()
                 .unwrap_or(default_val),
             DictStorage::Int(map) => map.get(&key).copied().unwrap_or(default_val),
-        }
+        })
     }
 }
 
@@ -439,11 +542,10 @@ pub extern "C" fn qi_dict_has(p: *const u8, key: i64) -> i64 {
         return 0;
     }
     unsafe {
-        let dict = &*(p as *const QiDict);
-        let found = match &dict.storage {
+        let found = with_read(p, |dict| match &dict.storage {
             DictStorage::Str(map) => map.contains_key(read_key_str(key)),
             DictStorage::Int(map) => map.contains_key(&key),
-        };
+        });
         i64::from(found)
     }
 }
@@ -455,13 +557,12 @@ pub extern "C" fn qi_dict_remove(p: *mut u8, key: i64) -> i64 {
         return 0;
     }
     unsafe {
-        let dict = &mut *(p as *mut QiDict);
-        let removed = match &mut dict.storage {
+        let removed = with_write(p, |dict| match &mut dict.storage {
             DictStorage::Str(map) => map.remove(read_key_str(key)),
             DictStorage::Int(map) => map.remove(&key),
-        };
+        });
         if let Some(old) = removed {
-            dict.release_val(old);
+            (*(p as *const QiDict)).release_val(old);
             1
         } else {
             0
@@ -476,11 +577,10 @@ pub extern "C" fn qi_dict_len(p: *const u8) -> i64 {
         return 0;
     }
     unsafe {
-        let dict = &*(p as *const QiDict);
-        match &dict.storage {
+        with_read(p, |dict| match &dict.storage {
             DictStorage::Str(map) => map.len() as i64,
             DictStorage::Int(map) => map.len() as i64,
-        }
+        })
     }
 }
 
@@ -491,8 +591,7 @@ pub extern "C" fn qi_dict_clear(p: *mut u8) {
         return;
     }
     unsafe {
-        let dict = &mut *(p as *mut QiDict);
-        dict.clear_entries();
+        with_write(p, |dict| dict.clear_entries());
     }
 }
 
@@ -506,20 +605,20 @@ pub extern "C" fn qi_dict_keys(p: *const u8) -> *mut u8 {
         let slots = arr as *mut i64;
         *slots = n as i64;
         if !p.is_null() && n > 0 {
-            let dict = &*(p as *const QiDict);
-            match &dict.storage {
+            // `take(n)`: a racing insert must not write past the array before it is reported.
+            with_read(p, |dict| match &dict.storage {
                 DictStorage::Str(map) => {
-                    for (i, k) in map.keys().enumerate() {
+                    for (i, k) in map.keys().take(n).enumerate() {
                         let s = rc_cstr_from_str(k.as_str());
                         *slots.add(i + 1) = s as usize as i64;
                     }
                 }
                 DictStorage::Int(map) => {
-                    for (i, k) in map.keys().enumerate() {
+                    for (i, k) in map.keys().take(n).enumerate() {
                         *slots.add(i + 1) = *k;
                     }
                 }
-            }
+            });
         }
     }
     arr
@@ -535,24 +634,23 @@ pub extern "C" fn qi_dict_values(p: *const u8) -> *mut u8 {
         let slots = arr as *mut i64;
         *slots = n as i64;
         if !p.is_null() && n > 0 {
-            let dict = &*(p as *const QiDict);
             let mut idx = 1usize;
-            match &dict.storage {
+            with_read(p, |dict| match &dict.storage {
                 DictStorage::Str(map) => {
-                    for &v in map.values() {
+                    for &v in map.values().take(n) {
                         dict.retain_val(v);
                         *slots.add(idx) = v;
                         idx += 1;
                     }
                 }
                 DictStorage::Int(map) => {
-                    for &v in map.values() {
+                    for &v in map.values().take(n) {
                         dict.retain_val(v);
                         *slots.add(idx) = v;
                         idx += 1;
                     }
                 }
-            }
+            });
         }
     }
     arr
@@ -567,6 +665,24 @@ mod tests {
 
     extern "C" fn test_str_dtor(p: *mut u8) {
         rc_cstr_release(p as *mut c_char);
+    }
+
+    #[test]
+    fn access_version_detects_overlapping_access() {
+        let v = AccessVersion::new();
+        let read = v.try_begin_read().unwrap();
+        assert!(v.read_is_valid(read));
+
+        let write = v.try_begin_write().unwrap();
+        assert!(v.try_begin_write().is_none(), "second writer must lose");
+        assert!(v.try_begin_read().is_none(), "read during a write");
+        assert!(!v.read_is_valid(read), "write started during the read");
+        v.end_write(write);
+
+        // A write that began and finished inside the read is still noticed.
+        assert!(!v.read_is_valid(read));
+        assert!(v.try_begin_read().is_some());
+        assert!(v.try_begin_write().is_some());
     }
 
     #[test]

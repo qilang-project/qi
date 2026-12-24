@@ -109,7 +109,7 @@ Prebuilt archives for macOS (arm64), Linux (x64 / arm64), and Windows (x64) are 
 
 | Command | Alias | Purpose |
 | --- | --- | --- |
-| `qi run <file>` | `qi 运行` | Compile and execute a Qi program |
+| `qi run <file>` | `qi 运行` | Compile and execute a Qi program (supports `--target wasm`; needs wasmtime or Node 18+) |
 | `qi compile <file> -o <out>` | `qi 编译` | Build a native executable (or `--target wasm`) |
 | `qi check <file>` | `qi 检查` | Run lexer, parser, and static type checker |
 | `qi test [path]` | `qi 测试` | Run `*_测试.qi` / `*_测.qi` / `*_集成测.qi` suites |

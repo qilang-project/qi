@@ -316,7 +316,9 @@ set -- \
   "80_漏写返回_必须报错.qi::走到结尾没有 \`返回\`" \
   "81_匹配臂漏返回_必须报错.qi::函数 \`名字\` 声明返回 字符串" \
   "82_方法漏返回_必须报错.qi::方法 \`首个大于\` 声明返回 整数" \
-  "84_整数与字符串比较_必须报错.qi::不能比较 整数 和 字符串"
+  "84_整数与字符串比较_必须报错.qi::不能比较 整数 和 字符串" \
+  "87_字典长度加括号_必须报错.qi::是属性，不是方法" \
+  "121_代码生成错误带位置_必须报错.qi::121_代码生成错误带位置_必须报错.qi:6:5 数组的 添加 要 1 个参数"
 
 for one in "$@"; do
     case_file=${one%%::*}
@@ -351,6 +353,19 @@ if [ $crash_rc -ne 0 ] && echo "$crash_out" | grep -q "未捕获的异常: 下�
     passed=$((passed+1))
 else
     echo "FAIL 64_未捕获越界_进程中止.qi (rc=$crash_rc 输出: $(echo "$crash_out" | tr '\n' ' '))"
+    failed=$((failed+1))
+fi
+
+# ── 字典并发写没加锁（120）：必须报「致命错误」并中止，不能静默崩溃或丢数据。
+#    加了锁的正确写法不许误报，见正向用例 112。
+total=$((total+1))
+race_out=$(run_limited "$QI" run "$HERE/120_字典并发写_进程中止.qi" 2>&1)
+race_rc=$?
+if [ $race_rc -ne 0 ] && echo "$race_out" | grep -q "致命错误: 多个任务同时修改同一个字典"; then
+    echo "PASS 120_字典并发写_进程中止.qi"
+    passed=$((passed+1))
+else
+    echo "FAIL 120_字典并发写_进程中止.qi (rc=$race_rc 输出: $(echo "$race_out" | head -3 | tr '\n' ' '))"
     failed=$((failed+1))
 fi
 

@@ -57,8 +57,8 @@ make runtime-gui
 qi run examples/tour/01_你好奇语.qi
 奇 运行 examples/tour/01_你好奇语.qi
 
-# Run pure-Qi stdlib unit tests (uses qi-test via workspace qi工作区.toml)
-QI_RUNTIME_LIB="$PWD/qi-runtime/target/release/libqi_runtime.a" ./target/release/qi test tests/stdlib
+# Run pure-Qi stdlib unit tests (needs qi-test at ../packages/qi-test or ../qi-test)
+make stdlib
 
 # Run Rust/Qi byte-for-byte stdlib parity tests
 QI_RUNTIME_LIB="$PWD/qi-runtime/target/release/libqi_runtime.a" cargo test --release --test qi_stdlib

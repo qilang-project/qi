@@ -17,6 +17,26 @@ impl<'ctx> CodegenBackend<'ctx> {
         node: &AstNode,
         func: FunctionValue<'ctx>,
     ) -> Result<(), String> {
+        let result = self.emit_stmt_inner(node, func);
+        // Remember where the innermost failing statement is, so the plain-string error can be
+        // reported with a location. A success clears it: that error was recovered from.
+        let mut site = self.error_site.borrow_mut();
+        if result.is_ok() {
+            *site = None;
+        } else if site.is_none() {
+            let span = match node {
+                AstNode::MatchExpr(m) => Some(m.span),
+                other => super::debug_info::stmt_span(other),
+            };
+            if let (Some(file), Some(span)) = (self.current_file.clone(), span) {
+                *site = Some((file, span));
+            }
+        }
+        drop(site);
+        result
+    }
+
+    fn emit_stmt_inner(&mut self, node: &AstNode, func: FunctionValue<'ctx>) -> Result<(), String> {
         // 调试信息：一条语句生成的所有指令共用这个位置 —— 断点/单步的根基。
         // 无调试信息时是空操作。见 调试信息.rs。
         self.dbg_stmt(node);
