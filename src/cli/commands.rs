@@ -1121,6 +1121,7 @@ impl Cli {
         }
 
         // Look for the runner first: no point compiling what cannot be run.
+        ensure_runnable(&config)?;
         let wasm_runner = find_wasm_runner(&config)?;
 
         // Step 1: Compile the file
@@ -1398,6 +1399,7 @@ impl Cli {
         verbose: bool,
         config: crate::config::CompilerConfig,
     ) -> Result<(), CliError> {
+        ensure_runnable(&config)?;
         // 过滤 / 详细 通过环境变量传给测试进程（测试框架读 QI_TEST_FILTER / QI_TEST_VERBOSE）
         if let Some(ref f) = filter {
             std::env::set_var("QI_TEST_FILTER", f);
@@ -1795,6 +1797,7 @@ impl Cli {
         lldb: bool,
         config: crate::config::CompilerConfig,
     ) -> Result<(), CliError> {
+        ensure_runnable(&config)?;
         if flamegraph.is_some() {
             profile = true;
         }
@@ -2409,6 +2412,12 @@ pub(super) fn program_failure(status: std::process::ExitStatus) -> CliError {
 // 前两样 rustup 的 wasm32-wasip1 目标自带（不需要 wasi-sdk、不需要 brew 装 lld），
 // 第三样在 qi-runtime/wasm 里 `cargo build --release --target wasm32-wasip1` 出来。
 // 每一样都能用环境变量指定：QI_WASM_LD / QI_WASM_SYSROOT / QI_WASM_RUNTIME_LIB。
+
+/// Fails if programs built for the configured target cannot run on this machine.
+fn ensure_runnable(config: &crate::config::CompilerConfig) -> Result<(), CliError> {
+    crate::cross_target::ensure_runnable(config)
+        .map_err(|message| crate::CompilerError::Diagnosed(message).into())
+}
 
 /// The program that will run the module, or `None` for native targets.
 fn find_wasm_runner(
