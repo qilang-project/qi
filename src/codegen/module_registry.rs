@@ -1314,6 +1314,13 @@ impl ModuleRegistry {
             "i32",
         ));
 
+        io_module.add_function(ModuleFunction::new(
+            "读取行",
+            "qi_io_read_stdin_line",
+            vec![],
+            "字符串",
+        ));
+
         // 文件操作函数
         io_module.add_function(ModuleFunction::new(
             "读取文件",
@@ -4559,28 +4566,28 @@ impl ModuleRegistry {
             "启动服务器",
             "qi_mcp_start_server",
             vec!["整数".to_string()], // 服务器ID
-            "整数",                   // 返回状态 (FFI返回i32)
+            "i32",                    // 返回状态 (FFI返回i32)
         ));
 
         mcp_module.add_function(ModuleFunction::new(
             "停止服务器",
             "qi_mcp_stop_server",
             vec!["整数".to_string()], // 服务器ID
-            "整数",                   // 返回状态 (FFI返回i32)
+            "i32",                    // 返回状态 (FFI返回i32)
         ));
 
         mcp_module.add_function(ModuleFunction::new(
             "是否运行中",
             "qi_mcp_is_running",
             vec!["整数".to_string()], // 服务器ID
-            "整数",                   // 返回1或0 (FFI返回i32)
+            "i32",                    // 返回1或0 (FFI返回i32)
         ));
 
         mcp_module.add_function(ModuleFunction::new(
             "销毁服务器",
             "qi_mcp_destroy_server",
             vec!["整数".to_string()], // 服务器ID
-            "整数",                   // 返回状态 (FFI返回i32)
+            "i32",                    // 返回状态 (FFI返回i32)
         ));
 
         mcp_module.add_function(ModuleFunction::new(
@@ -4599,7 +4606,7 @@ impl ModuleRegistry {
                 "字符串".to_string(),
                 "字符串".to_string(),
             ], // 服务器ID, 工具名, 描述
-            "整数", // 返回状态 (FFI返回i32)
+            "i32", // 返回状态 (FFI返回i32)
         ));
 
         mcp_module.add_function(ModuleFunction::new(
@@ -4631,7 +4638,7 @@ impl ModuleRegistry {
                 "字符串".to_string(),
                 "整数".to_string(),
             ], // 服务器ID, URI, 名称, 描述, 类型
-            "整数", // 返回状态 (FFI返回i32)
+            "i32", // 返回状态 (FFI返回i32)
         ));
 
         mcp_module.add_function(ModuleFunction::new(
@@ -4651,7 +4658,7 @@ impl ModuleRegistry {
                 "字符串".to_string(),
                 "字符串".to_string(),
             ], // 服务器ID, 名称, 描述, 模板
-            "整数", // 返回状态 (FFI返回i32)
+            "i32", // 返回状态 (FFI返回i32)
         ));
 
         mcp_module.add_function(ModuleFunction::new(
@@ -4685,7 +4692,7 @@ impl ModuleRegistry {
                 "整数".to_string(),
             ],
             // 服务器ID, 工具名, 参数名, 参数类型, 参数描述, 是否必需
-            "整数", // 返回状态 (FFI返回i32)
+            "i32", // 返回状态 (FFI返回i32)
         ));
 
         // 设置工具回调
@@ -4697,7 +4704,7 @@ impl ModuleRegistry {
                 "字符串".to_string(),
                 "字符串".to_string(),
             ], // 服务器ID, 工具名, 回调ID
-            "整数", // 返回状态 (FFI返回i32)
+            "i32", // 返回状态 (FFI返回i32)
         ));
 
         // 设置工具回调闭包对象指针 (Qi 闭包对象版本)
@@ -4705,7 +4712,7 @@ impl ModuleRegistry {
             "设置工具回调指针",
             "qi_mcp_set_tool_callback_ptr",
             vec!["整数".to_string(), "字符串".to_string(), "指针".to_string()], // 服务器ID, 工具名, Qi闭包对象指针
-            "整数", // 返回状态 (FFI返回i32)
+            "i32", // 返回状态 (FFI返回i32)
         ));
 
         // 设置工具原始 inputSchema (完整 JSON Schema 字符串)
@@ -4717,7 +4724,7 @@ impl ModuleRegistry {
                 "字符串".to_string(),
                 "字符串".to_string(),
             ], // 服务器ID, 工具名, inputSchema JSON
-            "整数", // 返回状态 (FFI返回i32)
+            "i32", // 返回状态 (FFI返回i32)
         ));
 
         // stdio JSON-RPC 2.0 服务器主循环 (阻塞直到 stdin EOF)
@@ -4725,7 +4732,7 @@ impl ModuleRegistry {
             "运行stdio",
             "qi_mcp_serve_stdio",
             vec!["整数".to_string()], // 服务器ID
-            "整数",                   // 返回状态
+            "i32",                    // 返回状态
         ));
 
         // Streamable HTTP 传输主循环 (阻塞)
@@ -4733,7 +4740,7 @@ impl ModuleRegistry {
             "运行HTTP",
             "qi_mcp_serve_http",
             vec!["整数".to_string(), "字符串".to_string(), "整数".to_string()], // 服务器ID, 主机, 端口
-            "整数",                                                             // 返回状态
+            "i32",                                                              // 返回状态
         ));
 
         // 资源内容管理
@@ -4745,7 +4752,7 @@ impl ModuleRegistry {
                 "字符串".to_string(),
                 "字符串".to_string(),
             ], // 服务器ID, URI, 内容
-            "整数", // 返回状态 (FFI返回i32)
+            "i32", // 返回状态 (FFI返回i32)
         ));
 
         mcp_module.add_function(ModuleFunction::new(
@@ -4756,7 +4763,7 @@ impl ModuleRegistry {
                 "字符串".to_string(),
                 "字符串".to_string(),
             ], // 服务器ID, URI, JSON内容
-            "整数", // 返回状态 (FFI返回i32)
+            "i32", // 返回状态 (FFI返回i32)
         ));
 
         mcp_module.add_function(ModuleFunction::new(
@@ -4786,21 +4793,21 @@ impl ModuleRegistry {
             "通知工具变更",
             "qi_mcp_notify_tools_changed",
             vec!["整数".to_string()], // 服务器ID
-            "整数",                   // 返回状态
+            "i32",                    // 返回状态
         ));
 
         mcp_module.add_function(ModuleFunction::new(
             "通知资源变更",
             "qi_mcp_notify_resources_changed",
             vec!["整数".to_string()], // 服务器ID
-            "整数",                   // 返回状态
+            "i32",                    // 返回状态
         ));
 
         mcp_module.add_function(ModuleFunction::new(
             "通知提示变更",
             "qi_mcp_notify_prompts_changed",
             vec!["整数".to_string()], // 服务器ID
-            "整数",                   // 返回状态
+            "i32",                    // 返回状态
         ));
 
         mcp_module.add_function(ModuleFunction::new(
@@ -4811,7 +4818,7 @@ impl ModuleRegistry {
                 "字符串".to_string(),
                 "字符串".to_string(),
             ], // 服务器ID, 级别, 消息
-            "整数", // 返回状态
+            "i32", // 返回状态
         ));
 
         mcp_module.add_function(ModuleFunction::new(
@@ -4823,7 +4830,7 @@ impl ModuleRegistry {
                 "整数".to_string(),
                 "整数".to_string(),
             ], // 服务器ID, token, progress, total
-            "整数", // 返回状态
+            "i32", // 返回状态
         ));
 
         // Register module with various names

@@ -62,11 +62,12 @@ fn override_dir() -> Option<PathBuf> {
 /// 取模块的 qi 源码。没有 qi 实现（或被 QI_STDLIB_FFI 挡下）返回 None，
 /// 调用方据此落回 FFI 注册表。
 pub fn source(name: &str) -> Option<String> {
-    if forced_to_ffi(name) {
+    let canonical = if name == "MCP" { "MCP服务器" } else { name };
+    if forced_to_ffi(name) || (canonical != name && forced_to_ffi(canonical)) {
         return None;
     }
     if let Some(dir) = override_dir() {
-        let p = dir.join(format!("{}.qi", name));
+        let p = dir.join(format!("{}.qi", canonical));
         if p.is_file() {
             // 覆盖目录读不出来是配置错误，不该静默退回内置版本装作没事 ——
             // 那会让人对着改过的源码百思不得其解。
@@ -80,7 +81,7 @@ pub fn source(name: &str) -> Option<String> {
     }
     BUILTIN_SOURCES
         .iter()
-        .find(|(n, _)| *n == name)
+        .find(|(n, _)| *n == canonical)
         .map(|(_, src)| (*src).to_string())
 }
 

@@ -4,7 +4,7 @@
 
 ```text
 qi/
-├── stdlib/                      # 纯奇语自举层（11 个模块，编译期 include_str! 嵌入）
+├── stdlib/                      # 纯奇语自举层（13 个模块，编译期 include_str! 嵌入）
 │   ├── 大模型.qi                 # OpenAI / Anthropic 对话、流式、工具调用与嵌入封装
 │   ├── 时间.qi                   # 日期时间日历运算、加减月年与本地墙钟转换
 │   ├── 事件流.qi                 # SSE (Server-Sent Events) 逐帧解析与封装
@@ -15,7 +15,9 @@ qi/
 │   ├── 定时.qi                   # 标准 5 段 Cron 表达式解析、匹配与下次触发计算
 │   ├── 多段表单.qi               # multipart/form-data 二进制安全解析
 │   ├── 配置.qi                   # INI 配置文件读写（TOML 读写回落至 Rust FFI）
-│   └── 测试.qi                   # 内置基础断言与测试输出
+│   ├── 测试.qi                   # 内置基础断言与测试输出
+│   ├── MCP服务器.qi              # JSON-RPC 2.0 派发、工具/资源/提示管理、stdio/HTTP 与 P2 通知
+│   └── MCP客户端.qi              # JSON-RPC 响应解包、自动分页与高层 MCP 协议（底层传输回落 Rust）
 ├── qi-runtime/src/
 │   ├── stdlib/                  # 原生标准库模块（数据、并发、加密、数据库、GUI、AI 等）
 │   └── io/                      # 原生 I/O 与网络协议（TCP/UDP、HTTP/1.1、HTTP/2、TLS、WS、gRPC）
@@ -29,7 +31,7 @@ qi/
 
 ## 完整模块导航（共 54 个内置模块）
 
-### 1. 纯奇语自举模块（`stdlib/`，11 个）
+### 1. 纯奇语自举模块（`stdlib/`，13 个）
 
 | 模块 | 源码 | 说明 |
 | --- | --- | --- |
@@ -44,6 +46,8 @@ qi/
 | `多段表单` | [`stdlib/多段表单.qi`](多段表单.qi) | `multipart/form-data` 二进制安全表单与文件上传解析 |
 | `配置`（INI） | [`stdlib/配置.qi`](配置.qi) | INI 配置文件读写（TOML 读写回落 `qi-runtime/src/stdlib/config_ffi.rs`） |
 | `测试` | [`stdlib/测试.qi`](测试.qi) | 内置基础测试断言与结果输出 |
+| `MCP服务器` | [`stdlib/MCP服务器.qi`](MCP服务器.qi) | 完整 MCP 服务端（工具/资源/提示管理、JSON-RPC 2.0 派发、stdio/Streamable HTTP、P2 通知） |
+| `MCP客户端`（高层） | [`stdlib/MCP客户端.qi`](MCP客户端.qi) | JSON-RPC 解包、游标自动分页与高层 MCP 协议（底层 stdio/HTTPS 传输回落 `mcp_client_ffi.rs`） |
 
 ### 2. 核心类型、容器与数学
 
@@ -107,8 +111,8 @@ qi/
 | 模块 | 实现位置 | 说明 |
 | --- | --- | --- |
 | `大模型`（底层） | [`qi-runtime/src/stdlib/llm_ffi.rs`](../qi-runtime/src/stdlib/llm_ffi.rs) | 流式 HTTP 传输、磁带录制/回放与 Wasm 宿主桥接 |
-| `MCP服务器` | [`qi-runtime/src/stdlib/mcp_ffi.rs`](../qi-runtime/src/stdlib/mcp_ffi.rs) | Model Context Protocol 服务端（stdio / HTTP） |
-| `MCP客户端` | [`qi-runtime/src/stdlib/mcp_client_ffi.rs`](../qi-runtime/src/stdlib/mcp_client_ffi.rs) | MCP 客户端（支持本地 stdio 与远程 HTTPS TLS） |
+| `MCP服务器`（参考 FFI） | [`stdlib/MCP服务器.qi`](MCP服务器.qi) + [`qi-runtime/src/stdlib/mcp_ffi.rs`](../qi-runtime/src/stdlib/mcp_ffi.rs) | Model Context Protocol 服务端（纯奇语主实现，保留 FFI 供 `QI_STDLIB_FFI=MCP服务器` 对拍） |
+| `MCP客户端`（底层传输） | [`stdlib/MCP客户端.qi`](MCP客户端.qi) + [`qi-runtime/src/stdlib/mcp_client_ffi.rs`](../qi-runtime/src/stdlib/mcp_client_ffi.rs) | MCP 客户端（高层协议与自动分页已迁纯奇语，stdio/HTTPS 传输与双向回调保留 Rust） |
 | `工具控制` | [`qi-runtime/src/stdlib/llm_ffi.rs`](../qi-runtime/src/stdlib/llm_ffi.rs) | Agent 工具并发派发与预算/超时控制 |
 | `向量` | [`qi-runtime/src/stdlib/vector_ffi.rs`](../qi-runtime/src/stdlib/vector_ffi.rs) | 浮点向量点积、余弦相似度与归一化 |
 | `向量索引` | [`qi-runtime/src/stdlib/vindex_ffi.rs`](../qi-runtime/src/stdlib/vindex_ffi.rs) | 内存近邻向量检索索引 |
@@ -125,8 +129,8 @@ qi/
 
 ### 后续演进方向
 
-1. **已完成（第一梯队纯逻辑自举，11 个 `stdlib/*.qi`）**：`大模型`（高层）、`时间`（日历）、`事件流`、`路径`（词法）、`CSV`、`JWT`、`日志`、`定时`、`多段表单`、`配置`（INI）、`测试`
-2. **中优先级（拆分高层协议到奇语，底层传输留 Rust）**：`大模型`（继续拆分 `llm_ffi.rs` 非传输逻辑）、`MCP服务器` / `MCP客户端`、`词法索引`、`YAML`
+1. **已完成（纯奇语自举，13 个 `stdlib/*.qi`）**：`大模型`（高层）、`时间`（日历）、`事件流`、`路径`（词法）、`CSV`、`JWT`、`日志`、`定时`、`多段表单`、`配置`（INI）、`测试`、`MCP服务器`、`MCP客户端`（高层协议与分页）
+2. **中优先级（拆分高层协议到奇语，底层传输留 Rust）**：`大模型`（继续拆分 `llm_ffi.rs` 非传输逻辑）、`词法索引`、`YAML`
 3. **长期保留在 Rust（`qi-runtime`）**：
    - 操作系统与运行时句柄（`输入输出`、`操作系统`、`环境`、`进程`、`子进程`、`信号`、`内存`、`同步`、`取消`、`插件`）
    - 密码学与压缩（`加密`、`TLS`、`压缩`）

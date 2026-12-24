@@ -249,6 +249,20 @@ pub extern "C" fn qi_io_delete_dir(path: *const c_char) -> i64 {
     }
 }
 
+/// Read one line from stdin (retains trailing '\n' so callers can distinguish
+/// an empty line `"\n"` from EOF `""`). Returns an RC-managed Qi string.
+#[no_mangle]
+pub extern "C" fn qi_io_read_stdin_line() -> *mut c_char {
+    use std::io::BufRead;
+    let stdin = std::io::stdin();
+    let mut lock = stdin.lock();
+    let mut line = String::new();
+    match lock.read_line(&mut line) {
+        Ok(0) | Err(_) => crate::stdlib::qi_str::rc_cstr_from_str(""),
+        Ok(_) => crate::stdlib::qi_str::rc_cstr_from_string(line),
+    }
+}
+
 /// 释放字符串内存（委托 rc_cstr_release：非 RC 指针一次性警告后静默泄漏，不崩溃）
 #[no_mangle]
 pub extern "C" fn qi_io_free_string(s: *mut c_char) {

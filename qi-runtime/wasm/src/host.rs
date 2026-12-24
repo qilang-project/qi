@@ -104,6 +104,18 @@ pub unsafe extern "C" fn qi_io_eprintln(s: *const c_char) -> c_int {
 }
 
 #[no_mangle]
+pub extern "C" fn qi_io_read_stdin_line() -> *mut c_char {
+    use std::io::BufRead;
+    let stdin = std::io::stdin();
+    let mut lock = stdin.lock();
+    let mut line = String::new();
+    match lock.read_line(&mut line) {
+        Ok(0) | Err(_) => crate::stdlib::qi_str::rc_cstr_from_str(""),
+        Ok(_) => crate::stdlib::qi_str::rc_cstr_from_string(line),
+    }
+}
+
+#[no_mangle]
 pub extern "C" fn qi_runtime_print_int(value: i64) -> c_int {
     write_out(&value.to_string(), false)
 }

@@ -170,6 +170,11 @@ fn logger_qi_matches_ffi_byte_for_byte() {
     compare("日志");
 }
 
+#[test]
+fn mcp_server_qi_matches_ffi_byte_for_byte() {
+    compare("MCP服务器");
+}
+
 /// 加月 / 加年 是**故意**跟 Rust 版不一样的：那边是 `+ 月数*30天` 和
 /// `+ 年数*365天`，压根不是日历运算。这个测试钉住新行为，免得哪天有人
 /// 「修」回去对齐 FFI。

@@ -11,7 +11,7 @@ qi/
 ├── Cargo.toml             # Workspace root (excludes qi-runtime, qi-runtime/wasm)
 ├── Makefile               # Unified build / test / runtime / wasm / CI entry
 ├── src/                   # qi-compiler (lexer, LALRPOP parser, semantic, inkwell LLVM 23 codegen, CLI, MCP)
-├── stdlib/                # Pure-Qi stdlib modules (11 modules, embedded via build.rs include_str!)
+├── stdlib/                # Pure-Qi stdlib modules (13 modules, embedded via build.rs include_str!)
 ├── qi-runtime/            # Static native runtime archive (libqi_runtime.a, + --features gui)
 │   └── wasm/              # wasm32-wasip1 runtime archive (reuses ../src/stdlib via #[path])
 ├── qi-gui/                # Cross-platform desktop GUI (winit + softbuffer + egui + rodio)
@@ -79,7 +79,7 @@ cargo clippy --workspace
 5. **Runtime** (`qi-runtime/`): Static archive linked into output executables (zero runtime dependencies).
 
 ### Two-Tier Standard Library (54 Built-in Modules)
-- **Pure-Qi layer (`stdlib/*.qi`, 11 modules)**: Embedded at compile time via `build.rs` → `src/qi_stdlib.rs` (`大模型`, `时间`, `事件流`, `路径`, `CSV`, `JWT`, `日志`, `定时`, `多段表单`, `配置`, `测试`).
+- **Pure-Qi layer (`stdlib/*.qi`, 13 modules)**: Embedded at compile time via `build.rs` → `src/qi_stdlib.rs` (`大模型`, `时间`, `事件流`, `路径`, `CSV`, `JWT`, `日志`, `定时`, `多段表单`, `配置`, `测试`, `MCP服务器`, `MCP客户端`).
 - **Rust native layer (`qi-runtime/src/{stdlib,io}/`)**: Registered in `src/codegen/module_registry.rs`.
 - **Per-function dispatch**: Functions present in `stdlib/<M>.qi` override FFI; unimplemented functions in hybrid modules (`时间`, `路径`, `配置`) fall back to FFI automatically.
 - **Dev & parity switches**:
