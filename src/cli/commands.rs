@@ -894,10 +894,19 @@ impl Cli {
                 }
             }
 
-            // Clean up intermediate .o files unless explicitly requested via QI_KEEP_OBJ=1
-            if std::env::var("QI_KEEP_OBJ").ok().as_deref() != Some("1") {
+            // Clean up intermediate source-dir .o only when emitting to an explicit -o path
+            // without debug-symbol preservation (`-d` or `QI_KEEP_OBJ=1`).
+            // Keep default in-place .o files (required by macOS N_OSO debug map and Windows
+            // DWARF-in-COFF) and never remove cached parallel-codegen partition objects under
+            // `$QI_CACHE_DIR/parts/`.
+            let keep_obj =
+                std::env::var("QI_KEEP_OBJ").ok().as_deref() == Some("1") || config.debug_symbols;
+            if output.is_some() && !keep_obj {
+                let primary_obj = file.with_extension("o");
                 for obj in &result.object_paths {
-                    let _ = std::fs::remove_file(obj);
+                    if obj == &primary_obj {
+                        let _ = std::fs::remove_file(obj);
+                    }
                 }
             }
         }

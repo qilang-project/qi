@@ -240,25 +240,6 @@ jobs:
           draft: false
           prerelease: false
           generate_release_notes: true
-          body: |
-            ## 更新亮点（2026.12.23-1）
-
-            ### 1. 工具链大仓统一与目录规范化
-
-            - 合并 `qi-runtime`、`qi-gui`、`qi-lsp`、`qi-tools`、`qi-vscode`、`qi-installer`、`qi-tree-sitter`、`skills/` 至 `qilang-project/qi` 单仓统一维护与发版
-            - 根目录规范化为 `stdlib/`、`examples/`（`tour`/`basic`/`stdlib`/`concurrency`/`gui`/`wasm`/`advanced`）、`benchmarks/`，新增中英双语 README 与品牌图标资源
-            - 全仓库统一协议为 **MITNC-1.0**
-
-            ### 2. 第一梯队标准库纯奇语自举 + `qi-test` 单元测试
-
-            - `stdlib/` 新增 8 个纯奇语实现模块（连同原有 `大模型`/`时间`/`事件流` 共 11 个）：`测试`、`路径`（词法运算）、`CSV`、`JWT`（HS256/384/512）、`日志`、`定时`（Cron）、`多段表单`、`配置`（INI）
-            - `标准库.加密` 新增 `HMAC_SHA384` / `HMAC_SHA512`（原生与 Wasm 共用）
-            - 新增 `tests/stdlib/` 8 套 `qi-test` 单元测试（134 条断言）及 `tests/qi_stdlib.rs` Rust/Qi 逐字节对拍回归（12/12 通过）
-
-            ### 3. 全中文命令行 `奇` 与运行时稳定性修复
-
-            - 安装脚本、Homebrew Formula、发布归档统一提供 `奇 -> qi` 命令别名，支持 `奇 运行` / `奇 编译` / `奇 测试` / `奇 包 安装` 全中文 CLI
-            - 修复 `qi-runtime` HTTP/2 与分块上传（RFC 9112/9113）边界问题：无 `Host` 时回退 `:authority`、多条 cookie 合并、断流中止、上传体大小限流（413）
           files: artifacts/*
 
   # 往 microsoft/winget-pkgs 提这一版的更新 PR。
