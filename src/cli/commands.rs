@@ -137,8 +137,7 @@ pub enum Commands {
 {options}
 ")]
     Compile {
-        /// 源文件路径 | Source file paths
-        #[arg(required = true)]
+        /// 源文件路径（省略时自动读取当前目录 qi.toml 的入口）| Source file paths (defaults to qi.toml entry)
         files: Vec<PathBuf>,
 
         /// 输出文件路径 | Output file path
@@ -161,8 +160,7 @@ pub enum Commands {
     /// 只检查语法，不产出可执行 | Check syntax only
     #[command(visible_aliases = &["检查"])]
     Check {
-        /// 源文件路径 | Source file paths
-        #[arg(required = true)]
+        /// 源文件路径（省略时自动读取当前目录 qi.toml 的入口）| Source file paths (defaults to qi.toml entry)
         files: Vec<PathBuf>,
     },
 
@@ -191,9 +189,8 @@ pub enum Commands {
 {options}
 ")]
     Run {
-        /// 源文件路径 | Source file path
-        #[arg(required = true)]
-        file: PathBuf,
+        /// 源文件路径（省略时自动读取当前目录 qi.toml 的入口）| Source file path (defaults to qi.toml entry)
+        file: Option<PathBuf>,
 
         /// 运行参数 | Runtime arguments
         #[arg(trailing_var_arg = true)]
@@ -207,9 +204,8 @@ pub enum Commands {
     /// 以调试模式编译运行 | Compile and run with debug info
     #[command(visible_aliases = &["调试"])]
     Debug {
-        /// 源文件路径 | Source file path
-        #[arg(required = true)]
-        file: PathBuf,
+        /// 源文件路径（省略时自动读取当前目录 qi.toml 的入口）| Source file path (defaults to qi.toml entry)
+        file: Option<PathBuf>,
 
         /// 运行参数 | Runtime arguments
         #[arg(trailing_var_arg = true)]
@@ -247,9 +243,8 @@ pub enum Commands {
     /// 先查语法再运行 | Check syntax, then run
     #[command(visible_aliases = &["检查运行"])]
     CheckRun {
-        /// 源文件路径 | Source file path
-        #[arg(required = true)]
-        file: PathBuf,
+        /// 源文件路径（省略时自动读取当前目录 qi.toml 的入口）| Source file path (defaults to qi.toml entry)
+        file: Option<PathBuf>,
 
         /// 运行参数 | Runtime arguments
         #[arg(trailing_var_arg = true)]
@@ -345,9 +340,8 @@ pub enum Commands {
 {options}
 ")]
     Doctor {
-        /// 源文件路径 | Source file path
-        #[arg(required = true)]
-        file: PathBuf,
+        /// 源文件路径（省略时自动读取当前目录 qi.toml 的入口）| Source file path (defaults to qi.toml entry)
+        file: Option<PathBuf>,
 
         /// 运行参数（透传给被诊断程序）| Runtime args passed to the program
         #[arg(trailing_var_arg = true)]
@@ -429,9 +423,8 @@ pub enum Commands {
     /// 监听源码变更并自动重编重启（热重载开发模式）| Watch .qi files and auto-rebuild/restart
     #[command(visible_aliases = &["监听"])]
     Watch {
-        /// 入口 .qi 文件路径 | Entry .qi file
-        #[arg(required = true)]
-        file: PathBuf,
+        /// 入口 .qi 文件路径（省略时自动读取当前目录 qi.toml 的入口）| Entry .qi file (defaults to qi.toml entry)
+        file: Option<PathBuf>,
 
         /// 透传给程序的运行参数 | Runtime args
         #[arg(trailing_var_arg = true)]
@@ -600,7 +593,7 @@ impl Cli {
         match command {
             Some(Commands::Compile {
                 files,
-                output,
+                mut output,
                 library,
                 header,
                 help: _,
@@ -613,6 +606,28 @@ impl Cli {
                 {
                     config.optimization_level = crate::config::OptimizationLevel::Standard;
                 }
+                let files = if files.is_empty() {
+                    let proj = resolve_project_entry_from_cwd()?;
+                    if output.is_none() && library.is_none() {
+                        if let Some(bin_name) = proj.bin_name {
+                            let target_dir = PathBuf::from("target");
+                            let _ = std::fs::create_dir_all(&target_dir);
+                            let fname = match config.target_platform {
+                                crate::config::CompilationTarget::Wasm => {
+                                    format!("{}.wasm", bin_name)
+                                }
+                                crate::config::CompilationTarget::Windows => {
+                                    format!("{}.exe", bin_name)
+                                }
+                                _ => bin_name,
+                            };
+                            output = Some(target_dir.join(fname));
+                        }
+                    }
+                    vec![proj.entry]
+                } else {
+                    files
+                };
                 if let Some(ref lib) = library {
                     match crate::config::LibraryKind::parse(lib) {
                         Some(k) => config.library_kind = Some(k),
@@ -635,7 +650,10 @@ impl Cli {
                 file,
                 args,
                 help: _,
-            }) => self.run_file(file, args, config).await,
+            }) => {
+                let (file, args) = resolve_optional_file_and_args(file, args)?;
+                self.run_file(file, args, config).await
+            }
             Some(Commands::Debug {
                 file,
                 args,
@@ -647,6 +665,7 @@ impl Cli {
                 debug_addr,
                 lldb,
             }) => {
+                let (file, args) = resolve_optional_file_and_args(file, args)?;
                 self.debug_file(
                     file,
                     args,
@@ -665,8 +684,18 @@ impl Cli {
                 file,
                 args,
                 check_only,
-            }) => self.check_run_file(file, args, check_only, config).await,
-            Some(Commands::Check { files }) => self.check_files(files, config).await,
+            }) => {
+                let (file, args) = resolve_optional_file_and_args(file, args)?;
+                self.check_run_file(file, args, check_only, config).await
+            }
+            Some(Commands::Check { files }) => {
+                let files = if files.is_empty() {
+                    vec![resolve_project_entry_from_cwd()?.entry]
+                } else {
+                    files
+                };
+                self.check_files(files, config).await
+            }
             Some(Commands::Format { files, inplace }) => {
                 self.format_files(files, inplace, config).await
             }
@@ -707,6 +736,7 @@ impl Cli {
                 json,
                 help: _,
             }) => {
+                let (file, args) = resolve_optional_file_and_args(file, args)?;
                 self.doctor_file(
                     file, args, cpu, leak, flamegraph, folded, mem_prof, timeout, json, config,
                 )
@@ -729,7 +759,10 @@ impl Cli {
                 args,
                 interval_ms,
                 once,
-            }) => crate::cli::dev_tools::cmd_watch(file, args, interval_ms, once, config),
+            }) => {
+                let (file, args) = resolve_optional_file_and_args(file, args)?;
+                crate::cli::dev_tools::cmd_watch(file, args, interval_ms, once, config)
+            }
             Some(Commands::Doc {
                 path,
                 output,
@@ -2832,4 +2865,94 @@ fn find_qi_lldb_script() -> Option<PathBuf> {
         return Some(rel);
     }
     None
+}
+
+struct ProjectEntry {
+    entry: PathBuf,
+    bin_name: Option<String>,
+}
+
+/// 从当前目录的 `qi.toml`（或默认 `主程序.qi` / `main.qi`）解析项目入口与默认产物名。
+fn resolve_project_entry_from_cwd() -> Result<ProjectEntry, CliError> {
+    if let Some(resolved) =
+        crate::package::ResolvedPackageManifest::load_dir(std::path::Path::new("."))
+            .map_err(|e| CliError::Compilation(crate::CompilerError::Codegen(e)))?
+    {
+        let manifest = resolved.manifest;
+        let pkg_name = manifest.package.as_ref().and_then(|p| p.name.clone());
+        let declared_entry = manifest
+            .package
+            .as_ref()
+            .and_then(|p| p.entry.clone())
+            .or_else(|| manifest.source.as_ref().and_then(|s| s.entry.clone()));
+        if let Some(rel) = declared_entry {
+            let entry = PathBuf::from(&rel);
+            if entry.is_file() {
+                return Ok(ProjectEntry {
+                    entry,
+                    bin_name: pkg_name,
+                });
+            }
+            return Err(CliError::Compilation(crate::CompilerError::Codegen(
+                format!("qi.toml 中声明的入口文件不存在: {}", rel),
+            )));
+        }
+        // 未显式声明 入口 时按常见习惯探测
+        for cand in ["主程序.qi", "main.qi"] {
+            let p = PathBuf::from(cand);
+            if p.is_file() {
+                return Ok(ProjectEntry {
+                    entry: p,
+                    bin_name: pkg_name,
+                });
+            }
+        }
+        if let Some(ref name) = pkg_name {
+            let p = PathBuf::from(format!("{}.qi", name));
+            if p.is_file() {
+                return Ok(ProjectEntry {
+                    entry: p,
+                    bin_name: pkg_name,
+                });
+            }
+        }
+        return Err(CliError::Compilation(crate::CompilerError::Codegen(
+            "当前目录存在 qi.toml，但未找到入口文件。请在 [包] 下设置 `入口 = \"主程序.qi\"`，或显式传入 .qi 文件路径。".to_string(),
+        )));
+    }
+
+    for cand in ["主程序.qi", "main.qi"] {
+        let p = PathBuf::from(cand);
+        if p.is_file() {
+            return Ok(ProjectEntry {
+                entry: p,
+                bin_name: None,
+            });
+        }
+    }
+
+    Err(CliError::Compilation(crate::CompilerError::Codegen(
+        "未指定源文件，且当前目录没有 qi.toml 或 主程序.qi。请传入 .qi 文件，或运行 `qi new <项目名>` 创建项目。".to_string(),
+    )))
+}
+
+fn resolve_optional_file_and_args(
+    file: Option<PathBuf>,
+    mut args: Vec<String>,
+) -> Result<(PathBuf, Vec<String>), CliError> {
+    match file {
+        None => Ok((resolve_project_entry_from_cwd()?.entry, args)),
+        Some(f) => {
+            let looks_like_qi = f.extension().and_then(|e| e.to_str()) == Some("qi");
+            if f.exists() || looks_like_qi {
+                Ok((f, args))
+            } else if PathBuf::from("qi.toml").is_file() {
+                // 在项目目录运行 `qi run -- --flag` 或 `qi run 子命令` 时，首参透传给程序
+                args.insert(0, f.to_string_lossy().into_owned());
+                Ok((resolve_project_entry_from_cwd()?.entry, args))
+            } else {
+                Ok((f, args))
+            }
+        }
+    }
 }

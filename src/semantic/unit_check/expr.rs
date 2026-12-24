@@ -858,6 +858,15 @@ impl UnitChecker {
         span: crate::lexer::Span,
     ) -> Inferred {
         let n = arg_nodes.len();
+        // 显式导入的用户包（非标准库别名）优先于同名标准库裸名回退（如 `导入 CLI;`）
+        if !self.mod_alias.contains_key(receiver) && self.opaque_aliases.contains(receiver) {
+            if let Some(overloads) = self.fn_table.get(method) {
+                if overloads.len() == 1 && overloads[0].type_params.is_empty() {
+                    return overloads[0].ret.clone();
+                }
+            }
+            return None;
+        }
         let reg = stdlib_registry();
         // ① 标准库：别名 → 模块名；或裸模块名直用（无需导入，镜像 codegen）
         let module = self
@@ -950,7 +959,7 @@ impl UnitChecker {
                 }
             }
             Some(TypeNode::CustomType(nm)) => {
-                if let Some(info) = self.struct_table.get(&nm) {
+                if let Some(info) = self.lookup_struct_info(&nm).cloned() {
                     // 字段集封闭（无嵌入、非泛型）时才做字段名检查
                     if let Some(f) = info.field.iter().find(|f| f.name == fa.field) {
                         let t = f.type_annotation.clone();
@@ -1008,7 +1017,7 @@ impl UnitChecker {
             })
             .collect();
 
-        let info = match self.struct_table.get(&sl.struct_name) {
+        let info = match self.lookup_struct_info(&sl.struct_name) {
             Some(i) => i,
             None => {
                 // 导入符号/联合体/类型参数/内建泛型包装 → 沉默；其余报未定义

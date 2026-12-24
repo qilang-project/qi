@@ -289,7 +289,8 @@ fn is_known_struct_name(
     struct_table: &HashMap<String, StructInfo>,
     type_params: &HashSet<String>,
 ) -> bool {
-    !type_params.contains(nm) && struct_table.contains_key(nm)
+    let bare = nm.rsplit('.').next().unwrap_or(nm);
+    !type_params.contains(nm) && (struct_table.contains_key(nm) || struct_table.contains_key(bare))
 }
 
 /// 两个**已知**类型是否可放行（宽容矩阵）：任一侧家族为沉默 → 放行；
@@ -335,6 +336,7 @@ impl FnSig {
 }
 
 /// 结构体信息（字段名/类型检查所需的最小集）。
+#[derive(Clone)]
 struct StructInfo {
     field: Vec<StructField>,
     type_params: Vec<String>,
@@ -347,6 +349,12 @@ pub struct UnitChecker {
     // ===== 全局（跨文件）符号，声明收集 pass 填充 =====
     fn_table: HashMap<String, Vec<FnSig>>,
     struct_table: HashMap<String, StructInfo>,
+    /// 按 (声明包名, 结构体名) 索引，用于 `包名.结构体` / `别名.结构体` 精确消歧。
+    struct_by_pkg: HashMap<(Option<String>, String), StructInfo>,
+    /// 同名结构体出现在多个不同包中时的裸名集合。
+    struct_ambiguous: HashSet<String>,
+    /// 记录裸结构体名首次归属的包（用于检测跨包同名）。
+    struct_first_pkg: HashMap<String, Option<String>>,
     /// 枚举名 → 变体名集合
     enum_table: HashMap<String, HashSet<String>>,
     /// 变体名 → 所属枚举名（裸变体构造/引用；首见优先，重名不覆盖）
@@ -369,8 +377,12 @@ pub struct UnitChecker {
     pkg_names: HashSet<String>,
 
     // ===== 当前 Program 的导入环境（每个文件重建） =====
+    /// 当前正在检查的文件声明的包名
+    current_pkg: Option<String>,
     /// 标准库别名：别名/模块名 → 注册表中文模块名
     mod_alias: HashMap<String, String>,
+    /// 非标准库导入的包别名映射：别名/末段名 → 模块全路径
+    pkg_aliases: HashMap<String, String>,
     /// 非标准库导入（用户包/qi_packages 子模块）的别名与全路径——不透明，成员访问沉默
     opaque_aliases: HashSet<String>,
     /// destructure 导入的裸符号（`导入 Web::{行集, 查询器}`）——类型未知，调用沉默
@@ -458,6 +470,9 @@ impl UnitChecker {
         Self {
             fn_table: HashMap::new(),
             struct_table: HashMap::new(),
+            struct_by_pkg: HashMap::new(),
+            struct_ambiguous: HashSet::new(),
+            struct_first_pkg: HashMap::new(),
             enum_table: HashMap::new(),
             variant_owner: HashMap::new(),
             variant_arity: HashMap::new(),
@@ -469,7 +484,9 @@ impl UnitChecker {
             type_methods: HashMap::new(),
             global_var: HashMap::new(),
             pkg_names: HashSet::new(),
+            current_pkg: None,
             mod_alias: HashMap::new(),
+            pkg_aliases: HashMap::new(),
             opaque_aliases: HashSet::new(),
             imported_syms: HashSet::new(),
             scope: Vec::new(),
@@ -506,12 +523,13 @@ impl UnitChecker {
         if let Some(pkg) = &p.package_name {
             self.pkg_names.insert(pkg.clone());
         }
+        let pkg_opt = p.package_name.clone();
         for stmt in &p.statements {
-            self.collect_decl_node(stmt);
+            self.collect_decl_node(stmt, pkg_opt.as_deref());
         }
     }
 
-    fn collect_decl_node(&mut self, node: &AstNode) {
+    fn collect_decl_node(&mut self, node: &AstNode, pkg_name: Option<&str>) {
         match node {
             AstNode::FnDecl(f) => {
                 self.fn_table
@@ -519,7 +537,7 @@ impl UnitChecker {
                     .or_default()
                     .push(FnSig::from_fn_decl(f));
             }
-            AstNode::ExportFn(ef) => self.collect_decl_node(&ef.decl),
+            AstNode::ExportFn(ef) => self.collect_decl_node(&ef.decl, pkg_name),
             // 外部 C FFI：签名可信（变参用 is_variadic 标注）
             AstNode::ExternDecl(block) => {
                 for f in &block.functions {
@@ -535,14 +553,25 @@ impl UnitChecker {
                 }
             }
             AstNode::StructDecl(s) => {
-                self.struct_table.insert(
-                    s.name.clone(),
-                    StructInfo {
-                        field: s.fields.clone(),
-                        type_params: s.type_params.clone(),
-                        has_embedded: s.fields.iter().any(|f| f.is_embedded),
-                    },
-                );
+                let info = StructInfo {
+                    field: s.fields.clone(),
+                    type_params: s.type_params.clone(),
+                    has_embedded: s.fields.iter().any(|f| f.is_embedded),
+                };
+                let pkg_owned = pkg_name.map(|p| p.to_string());
+                match self.struct_first_pkg.get(&s.name) {
+                    Some(prev) if prev != &pkg_owned => {
+                        self.struct_ambiguous.insert(s.name.clone());
+                    }
+                    None => {
+                        self.struct_first_pkg
+                            .insert(s.name.clone(), pkg_owned.clone());
+                    }
+                    _ => {}
+                }
+                self.struct_by_pkg
+                    .insert((pkg_owned, s.name.clone()), info.clone());
+                self.struct_table.insert(s.name.clone(), info);
                 for m in &s.methods {
                     self.collect_methods(&s.name, m);
                 }
@@ -604,7 +633,9 @@ impl UnitChecker {
 
     fn check_program(&mut self, p: &Program) {
         // 每个文件重建导入环境（导入是文件作用域）
+        self.current_pkg = p.package_name.clone();
         self.mod_alias.clear();
+        self.pkg_aliases.clear();
         self.opaque_aliases.clear();
         self.imported_syms.clear();
         for imp in &p.imports {
@@ -625,9 +656,11 @@ impl UnitChecker {
                         self.imported_syms.insert(it.clone());
                     }
                 }
+                let full_path = imp.module_path.join(".");
                 let alias = imp.alias.clone().unwrap_or_else(|| last_seg.clone());
+                self.pkg_aliases.insert(alias.clone(), full_path.clone());
                 self.opaque_aliases.insert(alias);
-                self.opaque_aliases.insert(imp.module_path.join("."));
+                self.opaque_aliases.insert(full_path);
             }
         }
 
@@ -885,7 +918,7 @@ impl UnitChecker {
                     // 变量类型未知（如模式绑定/不透明导入）时放行明确属性名或全局已知结构体字段名
                     if matches!(rest, "长度" | "字节数" | "字数" | "为空")
                         || self
-                            .struct_table
+                            .struct_by_pkg
                             .values()
                             .any(|s| s.field.iter().any(|f| f.name == rest))
                     {
@@ -906,10 +939,74 @@ impl UnitChecker {
         None
     }
 
+    /// 按包上下文解析结构体信息（支持 `包名.结构体` / `别名.结构体` 与跨包同名消歧）。
+    fn lookup_struct_info(&self, name: &str) -> Option<&StructInfo> {
+        if let Some((qual, bare)) = name.rsplit_once('.') {
+            let mut cands: Vec<String> = Vec::new();
+            let mut push_uniq = |s: &str| {
+                if !s.is_empty() && !cands.iter().any(|x| x == s) {
+                    cands.push(s.to_string());
+                }
+            };
+            if let Some(target) = self.pkg_aliases.get(qual) {
+                push_uniq(target);
+                if let Some(last) = target.rsplit('.').next() {
+                    push_uniq(last);
+                }
+                if let Some(first) = target.split('.').next() {
+                    push_uniq(first);
+                }
+            }
+            push_uniq(qual);
+            for c in &cands {
+                if let Some(info) = self.struct_by_pkg.get(&(Some(c.clone()), bare.to_string())) {
+                    return Some(info);
+                }
+            }
+            for c in &cands {
+                let prefix = format!("{}.", c);
+                let mut matched: Option<&StructInfo> = None;
+                let mut ambiguous = false;
+                for ((pkg_opt, sname), info) in &self.struct_by_pkg {
+                    if sname == bare {
+                        if let Some(pkg) = pkg_opt {
+                            if pkg.starts_with(&prefix) {
+                                if matched.is_some() {
+                                    ambiguous = true;
+                                    break;
+                                }
+                                matched = Some(info);
+                            }
+                        }
+                    }
+                }
+                if !ambiguous {
+                    if let Some(info) = matched {
+                        return Some(info);
+                    }
+                }
+            }
+            if !self.struct_ambiguous.contains(bare) {
+                return self.struct_table.get(bare);
+            }
+            return None;
+        }
+        if let Some(info) = self
+            .struct_by_pkg
+            .get(&(self.current_pkg.clone(), name.to_string()))
+        {
+            return Some(info);
+        }
+        if self.struct_ambiguous.contains(name) {
+            return None;
+        }
+        self.struct_table.get(name)
+    }
+
     fn lookup_possessive_type_member(&self, ty: &TypeNode, member: &str) -> Option<Inferred> {
         match ty {
             TypeNode::CustomType(nm) => {
-                let info = self.struct_table.get(nm)?;
+                let info = self.lookup_struct_info(nm)?;
                 let f = info.field.iter().find(|f| f.name == member)?;
                 Some(self.resolve_type_node(&f.type_annotation))
             }

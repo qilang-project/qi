@@ -30,16 +30,25 @@ impl<'ctx> CodegenBackend<'ctx> {
         for imp in &program.imports {
             let is_stdlib = imp.module_path.first().map(|s| s.as_str()) == Some("标准库");
             if !is_stdlib {
-                // 用户包别名：`导入 Web.持久会话 作为 会话存储` → 会话存储 → "Web.持久会话"。
-                // 记下来才能让 `别名.函数()` 按**那个包**解析；否则只能退回裸名查找，
-                // 一旦别名与另一个包的模块同名（如 Harness 也有 会话存储），
-                // 就会解析到错的包或直接歧义失败。
+                // 用户包别名与命名空间导入：
+                //   `导入 Web.持久会话 作为 会话存储` → 会话存储 → "Web.持久会话"
+                //   `导入 Web;` / `导入 CLI;`         → Web → "Web" / CLI → "CLI"
+                // 记下来让 `包名.函数()` 与 `包名.类型` 都能按来源包精确消歧。
+                let pkg_name = imp.module_path.join(".");
                 if let Some(alias) = &imp.alias {
-                    let pkg_name = imp.module_path.join(".");
                     local.pkg_alias.insert(alias.clone(), pkg_name.clone());
                     self.global_pkg_alias
                         .entry(alias.clone())
                         .or_insert(pkg_name);
+                } else if imp.items.is_none() {
+                    if let Some(last) = imp.module_path.last() {
+                        if last != "." && last != ".." {
+                            local.pkg_alias.insert(last.clone(), pkg_name.clone());
+                            self.global_pkg_alias
+                                .entry(last.clone())
+                                .or_insert(pkg_name);
+                        }
+                    }
                 }
                 continue;
             }
@@ -242,6 +251,16 @@ impl<'ctx> CodegenBackend<'ctx> {
 
         // `字符串::字节长度` 会带 :: 前缀
         let method = method.trim_start_matches(':');
+
+        // 显式导入的用户包命名空间/别名（如 `导入 CLI;`、`导入 Web;`）优先于
+        // 同名标准库模块的裸名回退（例如标准库注册表里也有 `"CLI"` 作为命令行别名）。
+        // 若本文件显式导入了 `标准库.X`，`import_alias` 会包含它，不走此分支。
+        if !self.import_alias.contains_key(ident)
+            && self.symbol.pkg_alias.contains_key(ident)
+            && self.symbol.resolve_pkg_for_fn(ident, method).is_some()
+        {
+            return Ok(None);
+        }
 
         // 解析模块名：先查别名，否则直接把 ident 当模块名
         let module_name = self

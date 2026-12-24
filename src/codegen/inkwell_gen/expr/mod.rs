@@ -474,28 +474,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                         // 用户包解析拿的是原样带前缀的名字 —— 于是 `包::函数()` 永远
                         // 查不到，只有 `包.函数()` 能用。两种写法在语言里是等价的。
                         let method_name = mc.method_name.trim_start_matches(':').to_string();
-                        let has_fn = |pkg: &str| {
-                            self.symbol
-                                .fns_by_pkg
-                                .contains_key(&(pkg.to_string(), method_name.clone()))
-                        };
-                        let alias_target = self.pkg_alias.get(&id.name).cloned();
-                        let pkg_name = alias_target
-                            .clone()
-                            .filter(|pkg| has_fn(pkg))
-                            .or_else(|| {
-                                // 全名不匹配 → 试末段（Web.查询 → 查询）
-                                alias_target
-                                    .as_deref()
-                                    .and_then(|full_name| full_name.rsplit('.').next())
-                                    .filter(|last_seg| has_fn(last_seg))
-                                    .map(|last_seg| last_seg.to_string())
-                            })
-                            .or_else(|| {
-                                // `导入 界面;` 这种同项目模块不进别名表，限定名就是包名
-                                has_fn(&id.name).then(|| id.name.clone())
-                            });
-                        if let Some(pkg) = pkg_name {
+                        if let Some(pkg) = self.symbol.resolve_pkg_for_fn(&id.name, &method_name) {
                             let call = crate::parser::ast::FunctionCallExpression {
                                 module_qualifier: None,
                                 callee: method_name.clone(),

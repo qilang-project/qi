@@ -656,7 +656,66 @@ impl SymbolTable {
         }
     }
 
-    /// 按名字解析结构体索引（带包上下文）：
+    /// 按模块限定名（包名或 `作为` 别名）生成有序候选包名列表：
+    /// 1) 别名目标全路径（`Web.查询`）
+    /// 2) 目标末段（`查询`）与首段（`Web`）
+    /// 3) 限定名本身（`Web`）
+    pub fn pkg_qualifier_candidates(&self, qual: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut push_uniq = |s: &str| {
+            if !s.is_empty() && !out.iter().any(|x| x == s) {
+                out.push(s.to_string());
+            }
+        };
+        if let Some(target) = self.pkg_alias.get(qual) {
+            push_uniq(target);
+            if let Some(last) = target.rsplit('.').next() {
+                push_uniq(last);
+            }
+            if let Some(first) = target.split('.').next() {
+                push_uniq(first);
+            }
+        }
+        push_uniq(qual);
+        out
+    }
+
+    /// 按模块限定名解析用户包内的函数所在真实包名（支持精确匹配与唯一子包匹配）。
+    pub fn resolve_pkg_for_fn(&self, qual: &str, fn_name: &str) -> Option<String> {
+        let cands = self.pkg_qualifier_candidates(qual);
+        for c in &cands {
+            if self
+                .fns_by_pkg
+                .contains_key(&(c.clone(), fn_name.to_string()))
+            {
+                return Some(c.clone());
+            }
+        }
+        // 子包再导出兜底：例如 `导入 Web;` 后调 `Web.某函数`，该函数声明在 `包 Web.子模块;`
+        for c in &cands {
+            let prefix = format!("{}.", c);
+            let mut matched: Option<&String> = None;
+            let mut ambiguous = false;
+            for (pkg, name) in self.fns_by_pkg.keys() {
+                if name == fn_name && pkg.starts_with(&prefix) {
+                    if matched.is_some() {
+                        ambiguous = true;
+                        break;
+                    }
+                    matched = Some(pkg);
+                }
+            }
+            if !ambiguous {
+                if let Some(pkg) = matched {
+                    return Some(pkg.clone());
+                }
+            }
+        }
+        None
+    }
+
+    /// 按名字解析结构体索引（带包上下文；支持 `包名.结构体` / `别名.结构体` 限定名）：
+    /// 0) 若含 `.` 限定前缀，先按限定包/别名精确消歧；
     /// 1) 当前包自己声明的；
     /// 2) 当前包 destructure 导入的来源包声明的；
     /// 3) 全局唯一同名的。
@@ -664,6 +723,45 @@ impl SymbolTable {
     /// 多包同名且无法定位 → None（调用处报编译错误，见 结构体解析错误）——
     /// 宁报错不静默选错。
     pub fn struct_index(&self, name: &str) -> Option<u32> {
+        if let Some((qual, bare)) = name.rsplit_once('.') {
+            let cands = self.pkg_qualifier_candidates(qual);
+            for c in &cands {
+                if let Some(idx) = self
+                    .struct_key_idx
+                    .get(&(Some(c.clone()), bare.to_string()))
+                {
+                    return Some(*idx);
+                }
+            }
+            for c in &cands {
+                let prefix = format!("{}.", c);
+                let mut matched: Option<u32> = None;
+                let mut ambiguous = false;
+                for ((pkg_opt, sname), idx) in &self.struct_key_idx {
+                    if sname == bare {
+                        if let Some(pkg) = pkg_opt {
+                            if pkg.starts_with(&prefix) {
+                                if matched.is_some() {
+                                    ambiguous = true;
+                                    break;
+                                }
+                                matched = Some(*idx);
+                            }
+                        }
+                    }
+                }
+                if !ambiguous {
+                    if let Some(idx) = matched {
+                        return Some(idx);
+                    }
+                }
+            }
+            // 模块路径与声明包名不一致但全局唯一时放行（兼容旧代码）
+            return match self.struct_same_name.get(bare).map(|v| v.as_slice()) {
+                Some([unique]) => Some(*unique),
+                _ => None,
+            };
+        }
         let key = (self.current_pkg.clone(), name.to_string());
         if let Some(idx) = self.struct_key_idx.get(&key) {
             return Some(*idx);
@@ -738,6 +836,41 @@ impl SymbolTable {
 
     /// 按名字解析枚举索引（当前包 → 导入来源 → 全局唯一），与 结构体索引 同款。
     pub fn enum_index(&self, name: &str) -> Option<u32> {
+        if let Some((qual, bare)) = name.rsplit_once('.') {
+            let cands = self.pkg_qualifier_candidates(qual);
+            for c in &cands {
+                if let Some(idx) = self.enum_key_idx.get(&(Some(c.clone()), bare.to_string())) {
+                    return Some(*idx);
+                }
+            }
+            for c in &cands {
+                let prefix = format!("{}.", c);
+                let mut matched: Option<u32> = None;
+                let mut ambiguous = false;
+                for ((pkg_opt, ename), idx) in &self.enum_key_idx {
+                    if ename == bare {
+                        if let Some(pkg) = pkg_opt {
+                            if pkg.starts_with(&prefix) {
+                                if matched.is_some() {
+                                    ambiguous = true;
+                                    break;
+                                }
+                                matched = Some(*idx);
+                            }
+                        }
+                    }
+                }
+                if !ambiguous {
+                    if let Some(idx) = matched {
+                        return Some(idx);
+                    }
+                }
+            }
+            return match self.enum_same_name.get(bare).map(|v| v.as_slice()) {
+                Some([unique]) => Some(*unique),
+                _ => None,
+            };
+        }
         let key = (self.current_pkg.clone(), name.to_string());
         if let Some(idx) = self.enum_key_idx.get(&key) {
             return Some(*idx);
@@ -1445,24 +1578,165 @@ fn user_module_method_ret(
     qual_name: &str,
     method_name: &str,
 ) -> Option<QiType> {
-    let taken = |pkg: &str| {
-        table
-            .overload_set_in_pkg(pkg, method_name)
+    if let Some(pkg) = table.resolve_pkg_for_fn(qual_name, method_name) {
+        if let Some(ret) = table
+            .overload_set_in_pkg(&pkg, method_name)
             .and_then(|v| v.first())
             .map(|s| s.ret)
-    };
-    let alias_target = table.pkg_alias.get(qual_name).cloned();
-    if let Some(full_name) = &alias_target {
-        if let Some(t) = taken(full_name) {
-            return Some(t);
-        }
-        if let Some(last_seg) = full_name.rsplit('.').next() {
-            if let Some(t) = taken(last_seg) {
-                return Some(t);
-            }
+        {
+            return Some(ret);
         }
     }
-    taken(qual_name).or_else(|| table.lookup_fn_ret(method_name))
+    table.lookup_fn_ret(method_name)
+}
+
+/// 推断作为实参传入的函数值或闭包字面量的返回类型（供 `.映射` / `.折叠` 等高阶方法链式类型推断使用）。
+fn infer_callable_ret_type(arg: &AstNode, table: &SymbolTable) -> QiType {
+    match arg {
+        AstNode::ClosureExpr(cl) => {
+            if let Some(ref rt) = cl.return_type {
+                return resolve_type_readonly(rt, table);
+            }
+            let mut locals: HashMap<String, QiType> = HashMap::new();
+            for p in &cl.parameters {
+                let pt = p
+                    .type_annotation
+                    .as_ref()
+                    .map(|t| resolve_type_readonly(t, table))
+                    .unwrap_or(QiType::Int);
+                locals.insert(p.name.clone(), pt);
+            }
+            infer_block_return_type(&cl.body, table, &mut locals)
+        }
+        AstNode::IdentExpr(id) => {
+            if let Some(t) = table.lookup_var(&id.name) {
+                if let Some(fidx) = t.fn_value_index() {
+                    if let Some(sig) = table.fn_value_sig(fidx) {
+                        return sig.ret;
+                    }
+                }
+            }
+            table.lookup_fn_ret(&id.name).unwrap_or(QiType::Unknown)
+        }
+        _ => {
+            let t = infer_expr_type(arg, table);
+            if let Some(fidx) = t.fn_value_index() {
+                if let Some(sig) = table.fn_value_sig(fidx) {
+                    return sig.ret;
+                }
+            }
+            QiType::Unknown
+        }
+    }
+}
+
+fn resolve_type_readonly(t: &crate::parser::ast::TypeNode, table: &SymbolTable) -> QiType {
+    use crate::parser::ast::TypeNode;
+    match t {
+        TypeNode::CustomType(name)
+        | TypeNode::StructType(crate::parser::ast::StructType { name, .. }) => table
+            .lookup_type_param(name)
+            .or_else(|| table.struct_index(name).map(QiType::Struct))
+            .or_else(|| table.enum_qi_type(name))
+            .unwrap_or(QiType::Unknown),
+        TypeNode::EnumType(crate::parser::ast::EnumType { name, .. }) => {
+            table.enum_qi_type(name).unwrap_or(QiType::Unknown)
+        }
+        TypeNode::ArrayType(at) => QiType::Array(super::types::ElemType::from_scalar(
+            resolve_type_readonly(&at.element_type, table),
+        )),
+        TypeNode::DictType(dt) => QiType::dict_type(
+            super::types::ElemType::from_scalar(resolve_type_readonly(&dt.key_type, table)),
+            super::types::ElemType::from_scalar(resolve_type_readonly(&dt.value_type, table)),
+        ),
+        _ => QiType::from_annotation(t),
+    }
+}
+
+fn infer_expr_with_locals(
+    node: &AstNode,
+    table: &SymbolTable,
+    locals: &HashMap<String, QiType>,
+) -> QiType {
+    match node {
+        AstNode::IdentExpr(id) => locals
+            .get(&id.name)
+            .copied()
+            .unwrap_or_else(|| infer_expr_type(node, table)),
+        AstNode::BinaryExpr(b) => {
+            use BinaryOperator::*;
+            match b.operator {
+                Eq | Ne | Gt | Lt | Ge | Le | And | Or => QiType::Bool,
+                BitAnd | BitOr | BitXor | Shl | Shr => QiType::Int,
+                Add | Sub | Mul | Div | Mod => {
+                    let l = infer_expr_with_locals(&b.left, table, locals);
+                    let r = infer_expr_with_locals(&b.right, table, locals);
+                    if b.operator == Add && (l == QiType::String || r == QiType::String) {
+                        QiType::String
+                    } else if l == QiType::Float || r == QiType::Float {
+                        QiType::Float
+                    } else {
+                        QiType::Int
+                    }
+                }
+            }
+        }
+        AstNode::UnaryExpr(u) => infer_expr_with_locals(&u.operand, table, locals),
+        _ => infer_expr_type(node, table),
+    }
+}
+
+fn infer_block_return_type(
+    stmts: &[AstNode],
+    table: &SymbolTable,
+    locals: &mut HashMap<String, QiType>,
+) -> QiType {
+    for stmt in stmts {
+        match stmt {
+            AstNode::VarDecl(v) => {
+                let vt = v
+                    .type_annotation
+                    .as_ref()
+                    .map(|t| resolve_type_readonly(t, table))
+                    .or_else(|| {
+                        v.initializer
+                            .as_deref()
+                            .map(|e| infer_expr_with_locals(e, table, locals))
+                    })
+                    .unwrap_or(QiType::Int);
+                locals.insert(v.name.clone(), vt);
+            }
+            AstNode::ReturnStmt(r) => {
+                if let Some(ref expr) = r.value {
+                    let t = infer_expr_with_locals(expr, table, locals);
+                    if t != QiType::Unknown {
+                        return t;
+                    }
+                }
+            }
+            AstNode::IfStmt(ifs) => {
+                let t = infer_block_return_type(&ifs.then_branch, table, locals);
+                if t != QiType::Unknown {
+                    return t;
+                }
+                if let Some(ref eb) = ifs.else_branch {
+                    let t2 =
+                        infer_block_return_type(std::slice::from_ref(eb.as_ref()), table, locals);
+                    if t2 != QiType::Unknown {
+                        return t2;
+                    }
+                }
+            }
+            AstNode::BlockStmt(b) => {
+                let t = infer_block_return_type(&b.statements, table, locals);
+                if t != QiType::Unknown {
+                    return t;
+                }
+            }
+            _ => {}
+        }
+    }
+    QiType::Unknown
 }
 
 pub fn infer_expr_type(node: &AstNode, table: &SymbolTable) -> QiType {
@@ -1620,11 +1894,34 @@ pub fn infer_expr_type(node: &AstNode, table: &SymbolTable) -> QiType {
             }
             // 接收者是任意表达式（链式关键）：先定其类型，再查方法返回。
             let recv = infer_expr_type(&mc.object, table);
-            // 可增长数组的内建方法：`甲.弹出()` → 元素类型；`甲.添加(x)` → 空
+            // 可增长数组的内建方法：`甲.弹出()` → 元素类型；`甲.添加(x)` → 空；
+            // 函数式高阶方法：`甲.映射(f)` → `数组<U>`；`甲.过滤(p)` → `数组<T>`；`甲.折叠(初, f)` → `Acc`
             if let Some(elem) = recv.array_elem() {
-                match mc.method_name.as_str() {
+                match mc.method_name.trim_start_matches(':') {
                     "弹出" => return elem.scalar(),
                     "添加" => return QiType::Void,
+                    "过滤" => return QiType::Array(elem),
+                    "映射" => {
+                        if let Some(farg) = mc.arguments.first() {
+                            let r = infer_callable_ret_type(farg, table);
+                            if r != QiType::Unknown {
+                                return QiType::Array(super::types::ElemType::from_scalar(r));
+                            }
+                        }
+                        return QiType::Array(elem);
+                    }
+                    "折叠" => {
+                        if let Some(farg) = mc.arguments.get(1) {
+                            let r = infer_callable_ret_type(farg, table);
+                            if r != QiType::Unknown {
+                                return r;
+                            }
+                        }
+                        if let Some(init) = mc.arguments.first() {
+                            return infer_expr_type(init, table);
+                        }
+                        return elem.scalar();
+                    }
                     _ => {}
                 }
             }
@@ -1673,6 +1970,17 @@ pub fn infer_expr_type(node: &AstNode, table: &SymbolTable) -> QiType {
             // `变量 h = 加密.MD5哈希(x)` 不带注解时也要推出 字符串。
             if let AstNode::IdentExpr(id) = mc.object.as_ref() {
                 if table.lookup_var(&id.name).is_none() {
+                    let clean_method = mc.method_name.trim_start_matches(':');
+                    // 显式导入的用户包（如 `导入 CLI;`）优先于同名标准库裸名回退，
+                    // 与 import.rs::try_stdlib_call 的分发顺序保持严格一致。
+                    if !table.stdlib_aliases.contains_key(&id.name)
+                        && table.pkg_alias.contains_key(&id.name)
+                        && table.resolve_pkg_for_fn(&id.name, clean_method).is_some()
+                    {
+                        if let Some(t) = user_module_method_ret(table, &id.name, clean_method) {
+                            return t;
+                        }
+                    }
                     // 别名先翻成真模块名：`导入 标准库.JSON 作为 J` 之后
                     // `J.获取字符串(…)` 得能推出 字符串（HTML 洞就靠这个判类型）
                     let module = table
@@ -1692,7 +2000,7 @@ pub fn infer_expr_type(node: &AstNode, table: &SymbolTable) -> QiType {
                     //
                     // 三种写法都要试，跟 表达式.rs 的调用解析**保持一致**
                     //（两边不一致的话，推断出的类型和真正调到的函数会对不上）。
-                    if let Some(t) = user_module_method_ret(table, &id.name, &mc.method_name) {
+                    if let Some(t) = user_module_method_ret(table, &id.name, clean_method) {
                         return t;
                     }
                 }

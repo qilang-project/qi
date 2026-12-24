@@ -872,10 +872,14 @@ impl<'ctx> CodegenBackend<'ctx> {
                 if matches!(mc.object.as_ref(), AstNode::IdentExpr(id) if id.name == "未来") {
                     return false;
                 }
-                // `甲.弹出()`：槽里那份引用随值移交（槽已清空）→ OWNED
+                // `甲.弹出()` / `甲.折叠(...)`：结果所有权随返回值移交 → OWNED
                 if let Some(elem) = infer_expr_type(&mc.object, &self.symbol).array_elem() {
                     if mc.method_name == "弹出" {
                         return elem.scalar() == QiType::String;
+                    }
+                    if mc.method_name == "折叠" {
+                        return infer_expr_type(&AstNode::MethodCallExpr(mc.clone()), &self.symbol)
+                            == QiType::String;
                     }
                 }
                 // `d.获取(k, 默认)`：返回 OWNED(+1) 字符串
@@ -927,10 +931,23 @@ impl<'ctx> CodegenBackend<'ctx> {
                 ) {
                     return false;
                 }
-                // 2) 标准库分发（镜像 尝试标准库调用：接收者是非变量的裸标识符）
+                // 2) 标准库分发 / 用户包限定调用（镜像 生成表达式 与 类型检查 的分发顺序）
                 if let AstNode::IdentExpr(id) = mc.object.as_ref() {
                     if !self.var_table.contains_key(&id.name) {
                         let m = mc.method_name.trim_start_matches(':');
+                        // 2.0) 显式导入的用户包（如 `导入 CLI;` / `导入 命名空间甲;`）优先于同名标准库裸名回退
+                        if !self.import_alias.contains_key(&id.name)
+                            && self.symbol.pkg_alias.contains_key(&id.name)
+                        {
+                            if let Some(pkg) = self.symbol.resolve_pkg_for_fn(&id.name, m) {
+                                return self
+                                    .symbol
+                                    .overload_set_in_pkg(&pkg, m)
+                                    .and_then(|v| v.first())
+                                    .map(|s| s.ret == QiType::String)
+                                    .unwrap_or(false);
+                            }
+                        }
                         let module_name = self
                             .import_alias
                             .get(&id.name)
@@ -946,9 +963,9 @@ impl<'ctx> CodegenBackend<'ctx> {
                         }
                         // 3) 用户模块限定调用 别名.函数(...)（镜像分发条件）
                         if !self.global_vars.contains_key(&id.name)
-                            && self.symbol.lookup_fn_ret(&mc.method_name).is_some()
+                            && self.symbol.lookup_fn_ret(m).is_some()
                         {
-                            return self.call_owns_str(&mc.method_name);
+                            return self.call_owns_str(m);
                         }
                     }
                 }
@@ -1168,10 +1185,17 @@ impl<'ctx> CodegenBackend<'ctx> {
                 if self.enum_construct_is_boxed(&mc.object, &mc.method_name) {
                     return true;
                 }
-                // `甲.弹出()`：槽里那份引用随值移交（槽已清空）→ OWNED
+                // `甲.弹出()` / `甲.映射(f)` / `甲.过滤(p)` / `甲.折叠(初, f)` → OWNED
                 if let Some(elem) = infer_expr_type(&mc.object, &self.symbol).array_elem() {
-                    if mc.method_name == "弹出" {
-                        return is_obj_type(elem.scalar());
+                    match mc.method_name.as_str() {
+                        "弹出" => return is_obj_type(elem.scalar()),
+                        "映射" | "过滤" => return true,
+                        "折叠" => {
+                            let r =
+                                infer_expr_type(&AstNode::MethodCallExpr(mc.clone()), &self.symbol);
+                            return is_obj_type(r);
+                        }
+                        _ => {}
                     }
                 }
                 // `d.键()` / `d.值()` 返回新分配 OWNED 数组；`d.获取(k, 默认)` 返回 OWNED 值
@@ -1218,27 +1242,41 @@ impl<'ctx> CodegenBackend<'ctx> {
                 // 用户模块限定调用 别名.函数(...)（镜像 生成表达式 的分发顺序：
                 // 注册表两种 key 形式都命中不了才轮到用户函数）
                 if let AstNode::IdentExpr(id) = mc.object.as_ref() {
-                    if !self.var_table.contains_key(&id.name)
-                        && !self.global_vars.contains_key(&id.name)
-                    {
+                    if !self.var_table.contains_key(&id.name) {
                         let m = mc.method_name.trim_start_matches(':');
-                        let module_name = self
-                            .import_alias
-                            .get(&id.name)
-                            .cloned()
-                            .unwrap_or_else(|| id.name.clone());
-                        let mf = self.registry_map.get_function(&module_name, m).or_else(|| {
-                            self.registry_map
-                                .get_function(&format!("标准库.{}", module_name), m)
-                        });
-                        if let Some(mf) = mf {
-                            return matches!(
-                                registry_type_to_qi(&mf.return_type),
-                                QiType::Array(_)
-                            );
+                        // 显式导入的用户包（如 `导入 CLI;` / `导入 命名空间甲;`）优先于同名标准库裸名回退
+                        if !self.import_alias.contains_key(&id.name)
+                            && self.symbol.pkg_alias.contains_key(&id.name)
+                        {
+                            if let Some(pkg) = self.symbol.resolve_pkg_for_fn(&id.name, m) {
+                                return self
+                                    .symbol
+                                    .overload_set_in_pkg(&pkg, m)
+                                    .and_then(|v| v.first())
+                                    .map(|s| is_obj_type(s.ret))
+                                    .unwrap_or(false);
+                            }
                         }
-                        if self.symbol.lookup_fn_ret(&mc.method_name).is_some() {
-                            return self.call_owns_obj(&mc.method_name);
+                        if !self.global_vars.contains_key(&id.name) {
+                            let module_name = self
+                                .import_alias
+                                .get(&id.name)
+                                .cloned()
+                                .unwrap_or_else(|| id.name.clone());
+                            let mf =
+                                self.registry_map.get_function(&module_name, m).or_else(|| {
+                                    self.registry_map
+                                        .get_function(&format!("标准库.{}", module_name), m)
+                                });
+                            if let Some(mf) = mf {
+                                return matches!(
+                                    registry_type_to_qi(&mf.return_type),
+                                    QiType::Array(_)
+                                );
+                            }
+                            if self.symbol.lookup_fn_ret(m).is_some() {
+                                return self.call_owns_obj(m);
+                            }
                         }
                     }
                 }

@@ -21,14 +21,17 @@ use inkwell::values::{BasicValue, BasicValueEnum, PointerValue};
 use inkwell::AddressSpace;
 
 impl<'ctx> CodegenBackend<'ctx> {
-    /// 接收者是数组时的内建方法分发。不是 添加/弹出 → Ok(None)，交回调用方继续。
+    /// 接收者是数组时的内建方法分发：
+    /// - 变更方法：`添加(x)` / `弹出()`
+    /// - 函数式高阶方法：`映射(f)` / `过滤(pred)` / `折叠(初始值, f)`（不修改原数组，返回新数组/聚合值）
     pub(in crate::codegen::inkwell_gen) fn try_array_method(
         &mut self,
         recv: &AstNode,
         method: &str,
         args: &[AstNode],
     ) -> Result<Option<Option<(BasicValueEnum<'ctx>, QiType)>>, String> {
-        if method != "添加" && method != "弹出" {
+        let m = method.trim_start_matches(':');
+        if !matches!(m, "添加" | "弹出" | "映射" | "过滤" | "折叠") {
             return Ok(None);
         }
         let rt = super::super::type_check::infer_expr_type(recv, &self.symbol);
@@ -36,24 +39,556 @@ impl<'ctx> CodegenBackend<'ctx> {
             return Ok(None);
         };
         let elem_qi = elem.scalar();
-        if method == "添加" {
-            if args.len() != 1 {
-                return Err(format!(
-                    "数组的 添加 要 1 个参数（要追加的元素），这里给了 {} 个",
-                    args.len()
-                ));
+        match m {
+            "添加" => {
+                if args.len() != 1 {
+                    return Err(format!(
+                        "数组的 添加 要 1 个参数（要追加的元素），这里给了 {} 个",
+                        args.len()
+                    ));
+                }
+                self.emit_array_push(recv, elem_qi, &args[0])?;
+                Ok(Some(None))
             }
-            self.emit_array_push(recv, elem_qi, &args[0])?;
-            Ok(Some(None))
-        } else {
-            if !args.is_empty() {
-                return Err(format!(
-                    "数组的 弹出 不带参数（总是取走最后一个），这里给了 {} 个",
-                    args.len()
-                ));
+            "弹出" => {
+                if !args.is_empty() {
+                    return Err(format!(
+                        "数组的 弹出 不带参数（总是取走最后一个），这里给了 {} 个",
+                        args.len()
+                    ));
+                }
+                Ok(Some(Some(self.emit_array_pop(recv, elem_qi)?)))
             }
-            Ok(Some(Some(self.emit_array_pop(recv, elem_qi)?)))
+            "映射" => {
+                if args.len() != 1 {
+                    return Err(format!(
+                        "数组的 映射 需要 1 个函数参数 `函数(元素): 新类型`，这里给了 {} 个",
+                        args.len()
+                    ));
+                }
+                Ok(Some(Some(self.emit_array_map(recv, elem, &args[0])?)))
+            }
+            "过滤" => {
+                if args.len() != 1 {
+                    return Err(format!(
+                        "数组的 过滤 需要 1 个谓词函数参数 `函数(元素): 布尔`，这里给了 {} 个",
+                        args.len()
+                    ));
+                }
+                Ok(Some(Some(self.emit_array_filter(recv, elem, &args[0])?)))
+            }
+            "折叠" => {
+                if args.len() != 2 {
+                    return Err(format!(
+                        "数组的 折叠 需要 2 个参数 `(初始值, 函数(累计, 元素): 累计类型)`，这里给了 {} 个",
+                        args.len()
+                    ));
+                }
+                Ok(Some(Some(
+                    self.emit_array_fold(recv, elem, &args[0], &args[1])?,
+                )))
+            }
+            _ => Ok(None),
         }
+    }
+
+    /// 按运行期长度 `cap` 分配一个数组（长度为 0，头部清零），返回数组指针。
+    fn alloc_array_with_cap(
+        &mut self,
+        cap: inkwell::values::IntValue<'ctx>,
+        elem: super::super::types::ElemType,
+    ) -> Result<PointerValue<'ctx>, String> {
+        let i64t = self.ctx.i64_type();
+        let bytes = if elem == super::super::types::ElemType::Bool {
+            self.builder
+                .build_int_add(cap, i64t.const_int(8, false), "arr.bbytes")
+                .map_err(|e| e.to_string())?
+        } else {
+            let cap1 = self
+                .builder
+                .build_int_add(cap, i64t.const_int(1, false), "arr.cap1")
+                .map_err(|e| e.to_string())?;
+            self.builder
+                .build_int_mul(cap1, i64t.const_int(8, false), "arr.bytes")
+                .map_err(|e| e.to_string())?
+        };
+        let alloc_name = if self.arc_enabled() {
+            "qi_obj_alloc"
+        } else {
+            "qi_runtime_alloc"
+        };
+        let alloc = self
+            .module
+            .get_function(alloc_name)
+            .ok_or_else(|| format!("运行时函数未声明: {}", alloc_name))?;
+        let base = self
+            .builder
+            .build_call(alloc, &[bytes.into()], "arr.ho")
+            .map_err(|e| e.to_string())?
+            .try_as_basic_value()
+            .basic()
+            .ok_or_else(|| "alloc 未返回".to_string())?
+            .into_pointer_value();
+        let head = self.slot_ptr(base, i64t.into(), 0)?;
+        let st = self
+            .builder
+            .build_store(head, i64t.const_zero())
+            .map_err(|e| e.to_string())?;
+        self.tag_array_len_tbaa(st);
+        Ok(base)
+    }
+
+    /// `arr.映射(f)`：对每个元素调用 `f(elem)`，生成等长新数组 `数组<U>`。
+    fn emit_array_map(
+        &mut self,
+        recv: &AstNode,
+        elem: super::super::types::ElemType,
+        fn_arg: &AstNode,
+    ) -> Result<(BasicValueEnum<'ctx>, QiType), String> {
+        let (arr_val, arr_ty) = self
+            .emit_expr(recv)?
+            .ok_or_else(|| "映射 的数组接收者无值".to_string())?;
+        let arr_ptr = arr_val.into_pointer_value();
+        let recv_owned = self.arc_enabled() && self.expr_owns_rc(recv, arr_ty);
+
+        let (fn_val, fn_ty) = self
+            .emit_expr(fn_arg)?
+            .ok_or_else(|| "映射 的函数参数无值".to_string())?;
+        let fidx = fn_ty.fn_value_index().ok_or_else(|| {
+            format!(
+                "映射 的参数类型为 {}，期望函数值 `函数(元素): 新类型`",
+                self.symbol.type_name(fn_ty)
+            )
+        })?;
+        let sig = self
+            .symbol
+            .fn_value_sig(fidx)
+            .cloned()
+            .ok_or_else(|| "映射 函数签名缺失".to_string())?;
+        if sig.params.len() != 1 || sig.ret == QiType::Void {
+            return Err(format!(
+                "映射 需要单参且有返回值的函数，实际参数个数={}",
+                sig.params.len()
+            ));
+        }
+        let fn_ptr = fn_val.into_pointer_value();
+        let fn_owned = self.arc_enabled() && self.expr_owns_rc(fn_arg, fn_ty);
+
+        let out_elem = super::super::types::ElemType::from_scalar(sig.ret);
+        let out_ty = QiType::Array(out_elem);
+
+        let i64t = self.ctx.i64_type();
+        let head = self.slot_ptr(arr_ptr, i64t.into(), 0)?;
+        let len = self
+            .builder
+            .build_load(i64t, head, "map.len")
+            .map_err(|e| e.to_string())?
+            .into_int_value();
+        let out_ptr = self.alloc_array_with_cap(len, out_elem)?;
+
+        let func = self
+            .builder
+            .get_insert_block()
+            .and_then(|bb| bb.get_parent())
+            .ok_or_else(|| "emit_array_map 不在函数体内".to_string())?;
+        let i_slot = self
+            .builder
+            .build_alloca(i64t, "map.i")
+            .map_err(|e| e.to_string())?;
+        self.builder
+            .build_store(i_slot, i64t.const_zero())
+            .map_err(|e| e.to_string())?;
+
+        let cond_bb = self.ctx.append_basic_block(func, "map.cond");
+        let body_bb = self.ctx.append_basic_block(func, "map.body");
+        let done_bb = self.ctx.append_basic_block(func, "map.done");
+
+        self.builder
+            .build_unconditional_branch(cond_bb)
+            .map_err(|e| e.to_string())?;
+
+        self.builder.position_at_end(cond_bb);
+        let idx = self
+            .builder
+            .build_load(i64t, i_slot, "map.idx")
+            .map_err(|e| e.to_string())?
+            .into_int_value();
+        let keep = self
+            .builder
+            .build_int_compare(inkwell::IntPredicate::SLT, idx, len, "map.lt")
+            .map_err(|e| e.to_string())?;
+        self.builder
+            .build_conditional_branch(keep, body_bb, done_bb)
+            .map_err(|e| e.to_string())?;
+
+        self.builder.position_at_end(body_bb);
+        let in_slot = self.elem_slot_ptr_dyn(arr_ptr, elem, idx)?;
+        let in_val = self
+            .builder
+            .build_load(self.elem_llvm_type(elem), in_slot, "map.el")
+            .map_err(|e| e.to_string())?;
+        let (mut res_val, res_ty) = self
+            .emit_fat_call_values(fn_ptr, &sig, &[(in_val, elem.scalar())])?
+            .ok_or_else(|| "映射 回调未返回值".to_string())?;
+        res_val = self.coerce_to_type(res_val, res_ty, out_elem.scalar())?;
+        // 回调返回值本身已是 OWNED(+1)，直接移交进输出数组槽
+        let out_slot = self.elem_slot_ptr_dyn(out_ptr, out_elem, idx)?;
+        let st = self
+            .builder
+            .build_store(out_slot, res_val)
+            .map_err(|e| e.to_string())?;
+        self.tag_array_elem_tbaa(st);
+        let next = self
+            .builder
+            .build_int_add(idx, i64t.const_int(1, false), "map.next")
+            .map_err(|e| e.to_string())?;
+        // 同步更新已写入长度（防止回调中途抛异常导致未写槽被 release）
+        let out_head = self.slot_ptr(out_ptr, i64t.into(), 0)?;
+        let hst = self
+            .builder
+            .build_store(out_head, next)
+            .map_err(|e| e.to_string())?;
+        self.tag_array_len_tbaa(hst);
+        self.builder
+            .build_store(i_slot, next)
+            .map_err(|e| e.to_string())?;
+        self.builder
+            .build_unconditional_branch(cond_bb)
+            .map_err(|e| e.to_string())?;
+
+        self.builder.position_at_end(done_bb);
+        if fn_owned {
+            self.arc_release_any(fn_val, fn_ty);
+        }
+        if recv_owned {
+            self.arc_release_any(arr_val, arr_ty);
+        }
+        Ok((out_ptr.into(), out_ty))
+    }
+
+    /// `arr.过滤(pred)`：保留 `pred(elem)` 为真的元素，返回新数组 `数组<T>`。
+    fn emit_array_filter(
+        &mut self,
+        recv: &AstNode,
+        elem: super::super::types::ElemType,
+        fn_arg: &AstNode,
+    ) -> Result<(BasicValueEnum<'ctx>, QiType), String> {
+        let (arr_val, arr_ty) = self
+            .emit_expr(recv)?
+            .ok_or_else(|| "过滤 的数组接收者无值".to_string())?;
+        let arr_ptr = arr_val.into_pointer_value();
+        let recv_owned = self.arc_enabled() && self.expr_owns_rc(recv, arr_ty);
+
+        let (fn_val, fn_ty) = self
+            .emit_expr(fn_arg)?
+            .ok_or_else(|| "过滤 的函数参数无值".to_string())?;
+        let fidx = fn_ty.fn_value_index().ok_or_else(|| {
+            format!(
+                "过滤 的参数类型为 {}，期望谓词函数 `函数(元素): 布尔`",
+                self.symbol.type_name(fn_ty)
+            )
+        })?;
+        let sig = self
+            .symbol
+            .fn_value_sig(fidx)
+            .cloned()
+            .ok_or_else(|| "过滤 函数签名缺失".to_string())?;
+        if sig.params.len() != 1 || sig.ret == QiType::Void {
+            return Err(format!(
+                "过滤 需要单参返回布尔的函数，实际参数个数={}",
+                sig.params.len()
+            ));
+        }
+        let fn_ptr = fn_val.into_pointer_value();
+        let fn_owned = self.arc_enabled() && self.expr_owns_rc(fn_arg, fn_ty);
+
+        let i64t = self.ctx.i64_type();
+        let head = self.slot_ptr(arr_ptr, i64t.into(), 0)?;
+        let len = self
+            .builder
+            .build_load(i64t, head, "flt.len")
+            .map_err(|e| e.to_string())?
+            .into_int_value();
+        let out_ptr = self.alloc_array_with_cap(len, elem)?;
+
+        let func = self
+            .builder
+            .get_insert_block()
+            .and_then(|bb| bb.get_parent())
+            .ok_or_else(|| "emit_array_filter 不在函数体内".to_string())?;
+        let i_slot = self
+            .builder
+            .build_alloca(i64t, "flt.i")
+            .map_err(|e| e.to_string())?;
+        let out_len_slot = self
+            .builder
+            .build_alloca(i64t, "flt.olen")
+            .map_err(|e| e.to_string())?;
+        self.builder
+            .build_store(i_slot, i64t.const_zero())
+            .map_err(|e| e.to_string())?;
+        self.builder
+            .build_store(out_len_slot, i64t.const_zero())
+            .map_err(|e| e.to_string())?;
+
+        let cond_bb = self.ctx.append_basic_block(func, "flt.cond");
+        let body_bb = self.ctx.append_basic_block(func, "flt.body");
+        let keep_bb = self.ctx.append_basic_block(func, "flt.keep");
+        let step_bb = self.ctx.append_basic_block(func, "flt.step");
+        let done_bb = self.ctx.append_basic_block(func, "flt.done");
+
+        self.builder
+            .build_unconditional_branch(cond_bb)
+            .map_err(|e| e.to_string())?;
+
+        self.builder.position_at_end(cond_bb);
+        let idx = self
+            .builder
+            .build_load(i64t, i_slot, "flt.idx")
+            .map_err(|e| e.to_string())?
+            .into_int_value();
+        let lt = self
+            .builder
+            .build_int_compare(inkwell::IntPredicate::SLT, idx, len, "flt.lt")
+            .map_err(|e| e.to_string())?;
+        self.builder
+            .build_conditional_branch(lt, body_bb, done_bb)
+            .map_err(|e| e.to_string())?;
+
+        self.builder.position_at_end(body_bb);
+        let in_slot = self.elem_slot_ptr_dyn(arr_ptr, elem, idx)?;
+        let in_val = self
+            .builder
+            .build_load(self.elem_llvm_type(elem), in_slot, "flt.el")
+            .map_err(|e| e.to_string())?;
+        let (pred_val, _) = self
+            .emit_fat_call_values(fn_ptr, &sig, &[(in_val, elem.scalar())])?
+            .ok_or_else(|| "过滤 谓词未返回值".to_string())?;
+        let pv = pred_val.into_int_value();
+        let pred_bool = if pv.get_type().get_bit_width() == 1 {
+            pv
+        } else {
+            self.builder
+                .build_int_compare(
+                    inkwell::IntPredicate::NE,
+                    pv,
+                    pv.get_type().const_zero(),
+                    "flt.nz",
+                )
+                .map_err(|e| e.to_string())?
+        };
+        self.builder
+            .build_conditional_branch(pred_bool, keep_bb, step_bb)
+            .map_err(|e| e.to_string())?;
+
+        self.builder.position_at_end(keep_bb);
+        let elem_qi = elem.scalar();
+        if self.arc_enabled() && is_rc_type(elem_qi) && in_val.is_pointer_value() {
+            self.arc_retain_any(in_val, elem_qi);
+        }
+        let olen = self
+            .builder
+            .build_load(i64t, out_len_slot, "flt.ol")
+            .map_err(|e| e.to_string())?
+            .into_int_value();
+        let out_slot = self.elem_slot_ptr_dyn(out_ptr, elem, olen)?;
+        let st = self
+            .builder
+            .build_store(out_slot, in_val)
+            .map_err(|e| e.to_string())?;
+        self.tag_array_elem_tbaa(st);
+        let olen1 = self
+            .builder
+            .build_int_add(olen, i64t.const_int(1, false), "flt.ol1")
+            .map_err(|e| e.to_string())?;
+        self.builder
+            .build_store(out_len_slot, olen1)
+            .map_err(|e| e.to_string())?;
+        let out_head = self.slot_ptr(out_ptr, i64t.into(), 0)?;
+        let hst = self
+            .builder
+            .build_store(out_head, olen1)
+            .map_err(|e| e.to_string())?;
+        self.tag_array_len_tbaa(hst);
+        self.builder
+            .build_unconditional_branch(step_bb)
+            .map_err(|e| e.to_string())?;
+
+        self.builder.position_at_end(step_bb);
+        let next = self
+            .builder
+            .build_int_add(idx, i64t.const_int(1, false), "flt.next")
+            .map_err(|e| e.to_string())?;
+        self.builder
+            .build_store(i_slot, next)
+            .map_err(|e| e.to_string())?;
+        self.builder
+            .build_unconditional_branch(cond_bb)
+            .map_err(|e| e.to_string())?;
+
+        self.builder.position_at_end(done_bb);
+        if fn_owned {
+            self.arc_release_any(fn_val, fn_ty);
+        }
+        if recv_owned {
+            self.arc_release_any(arr_val, arr_ty);
+        }
+        Ok((out_ptr.into(), QiType::Array(elem)))
+    }
+
+    /// `arr.折叠(初始值, f)`：左折叠，依次计算 `acc = f(acc, elem)` 并返回最终累计值。
+    fn emit_array_fold(
+        &mut self,
+        recv: &AstNode,
+        elem: super::super::types::ElemType,
+        init_arg: &AstNode,
+        fn_arg: &AstNode,
+    ) -> Result<(BasicValueEnum<'ctx>, QiType), String> {
+        let (arr_val, arr_ty) = self
+            .emit_expr(recv)?
+            .ok_or_else(|| "折叠 的数组接收者无值".to_string())?;
+        let arr_ptr = arr_val.into_pointer_value();
+        let recv_owned = self.arc_enabled() && self.expr_owns_rc(recv, arr_ty);
+
+        let (mut init_val, init_ty) = self
+            .emit_expr(init_arg)?
+            .ok_or_else(|| "折叠 的初始值无值".to_string())?;
+
+        let (fn_val, fn_ty) = self
+            .emit_expr(fn_arg)?
+            .ok_or_else(|| "折叠 的函数参数无值".to_string())?;
+        let fidx = fn_ty.fn_value_index().ok_or_else(|| {
+            format!(
+                "折叠 的第二个参数类型为 {}，期望函数值 `函数(累计, 元素): 累计类型`",
+                self.symbol.type_name(fn_ty)
+            )
+        })?;
+        let sig = self
+            .symbol
+            .fn_value_sig(fidx)
+            .cloned()
+            .ok_or_else(|| "折叠 函数签名缺失".to_string())?;
+        if sig.params.len() != 2 || sig.ret == QiType::Void {
+            return Err(format!(
+                "折叠 需要双参且有返回值的函数 `函数(累计, 元素): 累计类型`，实际参数个数={}",
+                sig.params.len()
+            ));
+        }
+        let fn_ptr = fn_val.into_pointer_value();
+        let fn_owned = self.arc_enabled() && self.expr_owns_rc(fn_arg, fn_ty);
+
+        let acc_ty = if sig.ret != QiType::Unknown {
+            sig.ret
+        } else {
+            init_ty
+        };
+        init_val = self.coerce_to_type(init_val, init_ty, acc_ty)?;
+        let acc_llvm = self
+            .llvm_basic_type(acc_ty)
+            .ok_or_else(|| "折叠 累计类型不可为空".to_string())?;
+
+        // acc_slot 始终持有 OWNED(+1) 引用，便于每轮统一释放旧值、最终移交调用方
+        if self.arc_enabled()
+            && is_rc_type(acc_ty)
+            && init_val.is_pointer_value()
+            && !self.expr_owns_rc(init_arg, init_ty)
+        {
+            self.arc_retain_any(init_val, acc_ty);
+        }
+
+        let i64t = self.ctx.i64_type();
+        let head = self.slot_ptr(arr_ptr, i64t.into(), 0)?;
+        let len = self
+            .builder
+            .build_load(i64t, head, "fld.len")
+            .map_err(|e| e.to_string())?
+            .into_int_value();
+
+        let func = self
+            .builder
+            .get_insert_block()
+            .and_then(|bb| bb.get_parent())
+            .ok_or_else(|| "emit_array_fold 不在函数体内".to_string())?;
+        let i_slot = self
+            .builder
+            .build_alloca(i64t, "fld.i")
+            .map_err(|e| e.to_string())?;
+        let acc_slot = self
+            .builder
+            .build_alloca(acc_llvm, "fld.acc")
+            .map_err(|e| e.to_string())?;
+        self.builder
+            .build_store(i_slot, i64t.const_zero())
+            .map_err(|e| e.to_string())?;
+        self.builder
+            .build_store(acc_slot, init_val)
+            .map_err(|e| e.to_string())?;
+
+        let cond_bb = self.ctx.append_basic_block(func, "fld.cond");
+        let body_bb = self.ctx.append_basic_block(func, "fld.body");
+        let done_bb = self.ctx.append_basic_block(func, "fld.done");
+
+        self.builder
+            .build_unconditional_branch(cond_bb)
+            .map_err(|e| e.to_string())?;
+
+        self.builder.position_at_end(cond_bb);
+        let idx = self
+            .builder
+            .build_load(i64t, i_slot, "fld.idx")
+            .map_err(|e| e.to_string())?
+            .into_int_value();
+        let lt = self
+            .builder
+            .build_int_compare(inkwell::IntPredicate::SLT, idx, len, "fld.lt")
+            .map_err(|e| e.to_string())?;
+        self.builder
+            .build_conditional_branch(lt, body_bb, done_bb)
+            .map_err(|e| e.to_string())?;
+
+        self.builder.position_at_end(body_bb);
+        let old_acc = self
+            .builder
+            .build_load(acc_llvm, acc_slot, "fld.old")
+            .map_err(|e| e.to_string())?;
+        let in_slot = self.elem_slot_ptr_dyn(arr_ptr, elem, idx)?;
+        let in_val = self
+            .builder
+            .build_load(self.elem_llvm_type(elem), in_slot, "fld.el")
+            .map_err(|e| e.to_string())?;
+        let (mut new_acc, new_ty) = self
+            .emit_fat_call_values(fn_ptr, &sig, &[(old_acc, acc_ty), (in_val, elem.scalar())])?
+            .ok_or_else(|| "折叠 回调未返回值".to_string())?;
+        new_acc = self.coerce_to_type(new_acc, new_ty, acc_ty)?;
+        self.builder
+            .build_store(acc_slot, new_acc)
+            .map_err(|e| e.to_string())?;
+        if self.arc_enabled() && is_rc_type(acc_ty) && old_acc.is_pointer_value() {
+            self.arc_release_any(old_acc, acc_ty);
+        }
+        let next = self
+            .builder
+            .build_int_add(idx, i64t.const_int(1, false), "fld.next")
+            .map_err(|e| e.to_string())?;
+        self.builder
+            .build_store(i_slot, next)
+            .map_err(|e| e.to_string())?;
+        self.builder
+            .build_unconditional_branch(cond_bb)
+            .map_err(|e| e.to_string())?;
+
+        self.builder.position_at_end(done_bb);
+        let final_acc = self
+            .builder
+            .build_load(acc_llvm, acc_slot, "fld.res")
+            .map_err(|e| e.to_string())?;
+        if fn_owned {
+            self.arc_release_any(fn_val, fn_ty);
+        }
+        if recv_owned {
+            self.arc_release_any(arr_val, arr_ty);
+        }
+        Ok((final_acc, acc_ty))
     }
 
     /// 接收者存放数组指针的那个位置（alloca / 全局 / 结构体字段）。

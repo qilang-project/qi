@@ -527,6 +527,56 @@ impl<'ctx> CodegenBackend<'ctx> {
         }
     }
 
+    /// 用已求值的 `(BasicValueEnum, QiType)` 列表调用闭包/函数值对象（供数组 `.映射`/`.过滤`/`.折叠` 等高阶循环复用）。
+    pub(super) fn emit_fat_call_values(
+        &mut self,
+        obj: PointerValue<'ctx>,
+        sig: &FnSignature,
+        arg_vals: &[(BasicValueEnum<'ctx>, QiType)],
+    ) -> Result<Option<(BasicValueEnum<'ctx>, QiType)>, String> {
+        let getfn = self.module.get_function("qi_closure_get_fn").unwrap();
+        let fptr = self
+            .builder
+            .build_call(getfn, &[obj.into()], "getfn")
+            .map_err(|e| e.to_string())?
+            .try_as_basic_value()
+            .basic()
+            .ok_or_else(|| "get_fn 未返回".to_string())?
+            .into_pointer_value();
+
+        let ptrt = self.ctx.ptr_type(inkwell::AddressSpace::default());
+        let mut param_llvm: Vec<BasicMetadataTypeEnum> = vec![ptrt.into()];
+        for t in &sig.params {
+            param_llvm.push(
+                self.llvm_basic_type(*t)
+                    .map(|b| b.into())
+                    .unwrap_or_else(|| self.ctx.i64_type().into()),
+            );
+        }
+        let fn_type = match self.llvm_basic_type(sig.ret) {
+            Some(rt) => rt.fn_type(&param_llvm, false),
+            None => self.ctx.void_type().fn_type(&param_llvm, false),
+        };
+
+        let mut args: Vec<BasicMetadataValueEnum> = vec![obj.into()];
+        for (i, (v, at)) in arg_vals.iter().enumerate() {
+            let mut v = *v;
+            if let Some(pt) = sig.params.get(i) {
+                v = self.coerce_to_type(v, *at, *pt)?;
+            }
+            args.push(v.into());
+        }
+
+        let cs = self
+            .builder
+            .build_indirect_call(fn_type, fptr, &args, "fatcall.v")
+            .map_err(|e| e.to_string())?;
+        match cs.try_as_basic_value().basic() {
+            Some(v) => Ok(Some((v, sig.ret))),
+            None => Ok(None),
+        }
+    }
+
     /// 生成所有待合成闭包的函数体（循环到清空；闭包体内可能再产生闭包）。
     pub(super) fn synth_pending_closures(&mut self) -> Result<(), String> {
         while let Some(cl) = self.pending_closures.pop() {

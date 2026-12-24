@@ -2047,6 +2047,27 @@ Atom: AstNode = {
         spread_base: None,
         span: Span::new(sp_l, sp_r),
     }),
+    <sp_l:@L> "新建" <pkg:Identifier> "." <name:Identifier> "{" <fields:StructFieldValueList> "}" <sp_r:@R> => AstNode::StructInitExpr(StructLiteralExpression {
+        struct_name: format!("{}.{}", pkg, name),
+        type_arguments: vec![],
+        fields,
+        spread_base: None,
+        span: Span::new(sp_l, sp_r),
+    }),
+    <sp_l:@L> "新建" <pkg:Identifier> "." <name:Identifier> "{" "}" <sp_r:@R> => AstNode::StructInitExpr(StructLiteralExpression {
+        struct_name: format!("{}.{}", pkg, name),
+        type_arguments: vec![],
+        fields: vec![],
+        spread_base: None,
+        span: Span::new(sp_l, sp_r),
+    }),
+    <sp_l:@L> "新建" <pkg:Identifier> "." <name:Identifier> "{" ".." <base:Expr> <fields:("," <StructFieldValue>)*> "}" <sp_r:@R> => AstNode::StructInitExpr(StructLiteralExpression {
+        struct_name: format!("{}.{}", pkg, name),
+        type_arguments: vec![],
+        fields,
+        spread_base: Some(Box::new(base)),
+        span: Span::new(sp_l, sp_r),
+    }),
     <sp_l:@L> // spread 更新：新建 名 { ..基, 字段: 值, … } —— 基后可选跟若干覆写字段。
     // `..` 仅在 ForTarget 位构成区间，普通 Expr 不含 `..`，故此处 `{ ..` 无 LR 冲突。
     "新建" <name:Identifier> "{" ".." <base:Expr> <fields:("," <StructFieldValue>)*> "}" <sp_r:@R> => AstNode::StructInitExpr(StructLiteralExpression {
@@ -2664,12 +2685,9 @@ ExprList: Vec<AstNode> = {
 Type: TypeNode = {
     TypeKeyworded,
     <name:TypeName> => type_node_from_name(name),
-    // 模块限定类型名：`别名.类型` / `包.类型`。
-    // 函数调用早就支持 `别名.函数()`，类型注解却不认，写 `会话存储.持久会话配置`
-    // 只报「期望：< / { / 【」，完全看不出是限定名不支持。
-    // 限定段只用于书写可读性：类型仍按裸名解析（与显式 `导入 包::{类型}` 等价），
-    // 跨包同名的消歧仍靠 导入来源 / 当前包。
-    <_m:TypeName> "." <name:TypeName> => type_node_from_name(name),
+    // 模块限定类型名：`别名.类型` / `包.类型`（如 `Web.应用` / `命令行.应用`）。
+    // 保留限定前缀交由符号表按包/别名精确消歧（跨包同名结构体互不冲突）。
+    <m:TypeName> "." <name:TypeName> => TypeNode::CustomType(format!("{}.{}", m, name)),
     GenericUserType,
     // 轻量元组类型（2 个及以上元素）：`(整数, 字符串)` / `(整数, 整数, 布尔)`
     "(" <first:Type> "," <rest:Comma<Type>> ")" => {

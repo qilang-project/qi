@@ -16,6 +16,7 @@ opt-level = 3
 lto = false
 codegen-units = 4
 panic = "abort"
+strip = "symbols"
 
 [profile.bench]
 opt-level = 3

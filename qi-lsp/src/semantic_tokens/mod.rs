@@ -419,8 +419,21 @@ fn is_cjk(c: char) -> bool {
 
 fn is_keyword(word: &str) -> bool {
     // 唯一事实源：编译器 parser/reserved.rs（与 grammar.lalrpop 双向锁定）。
-    word == "否则如果"
-        || qi_compiler::parser::reserved::RESERVED_WORDS.contains(&word)
+    matches!(
+        word,
+        "否则如果"
+            | "为"
+            | "延迟"
+            | "弱"
+            | "JSON编码"
+            | "JSON解码"
+            | "询问"
+            | "尝试询问"
+            | "异步询问"
+            | "流式"
+            | "嵌入"
+            | "相似度"
+    ) || qi_compiler::parser::reserved::RESERVED_WORDS.contains(&word)
         || qi_compiler::lexer::keywords::KEYWORDS.is_keyword(word)
 }
 
@@ -428,6 +441,7 @@ fn is_builtin_type(word: &str) -> bool {
     matches!(
         word,
         "整数"
+            | "C整数"
             | "长整数"
             | "短整数"
             | "字节"

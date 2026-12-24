@@ -749,7 +749,9 @@ fn tool_keywords() -> Result<Value, String> {
             "pure_qi_stdlib": "13 built-in stdlib modules are self-hosted in pure Qi (`stdlib/*.qi`): 大模型, 时间, 事件流, 路径, CSV, JWT, 日志, 定时, 多段表单, 配置, 测试, MCP服务器, MCP客户端. Use `QI_STDLIB_QI=<dir>` to live-override or `QI_STDLIB_FFI=<mod>` to compare against FFI.",
             "chinese_elegance": "Natural Chinese syntax: `为 类型 实现 特性` (contextual `为`), possessive `的` member access (`自身的姓名`, `客人的年龄 = 20`, `列表的长度`, `颜色的红`; exact vars like `目的` win), struct shorthand `新建 客人 { 姓名, 年龄 }`, pipeline `x |> f |> g(a)` (`｜》`), single-expression `=>` for functions/methods/closures (with closure return-type inference), `如果 条件 { 甲 } 否则 { 乙 }` value expressions, expected-type inference omitting `::<T>` for `询问`/`尝试询问`/`异步询问`/`JSON解码`/`解码为`, native string SVO methods/properties (`.长度`/`.字数`/`.为空`/`.包含`/`.前缀`/`.后缀`/`.查找`/`.替换`/`.去空白`/`.转大写`/`.转小写`/`.取字`/`.第几字`/`.从字`/`.切分` -> `数组<字符串>`), and `对于 字 在 文本` Unicode character iteration.",
             "struct_literal": "Always use `新建 类型名 { 字段: 值 }`. Weak reference fields use `弱 字段: 类型` to break ARC cycles.",
-            "collections": "`数组<T>()` / `[a, b]` (with slicing `a[1..4]`, `a[..2]`, `a[3..]`, `a[1 到 3]`), `新建 字典<K, V>()`, and typed function containers (`数组<函数(A): B>`, `字典<K, 函数(A): B>`) with direct calls `列表[0](x)` / `路由[\"k\"](x)` / `工厂()(x)`.",
+            "collections": "`数组<T>()` / `[a, b]` (with slicing `a[1..4]`, `a[..2]`, `a[3..]`, `a[1 到 3]` and higher-order `.映射(fn)` / `.过滤(pred)` / `.折叠(init, fn)`), `新建 字典<K, V>()`, and typed function containers (`数组<函数(A): B>`, `字典<K, 函数(A): B>`) with direct calls `列表[0](x)` / `路由[\"k\"](x)` / `工厂()(x)`.",
+            "package_namespaces": "Third-party packages support direct namespace calls & qualified types: `导入 Web;` / `导入 CLI 作为 命令行;` → `Web.创建应用()`, `命令行.应用`, `新建 命令行.参数 { ... }` (cross-package disambiguation). Zero-arg `qi run`/`qi build`/`qi check` automatically read `qi.toml`.",
+            "modern_file_io": "`导入 标准库.文件;` provides `结果<T, 字符串>` / `选项<整数>` / `布尔` facade (`存在`, `大小`, `读取`, `读行`, `写入`, `追加`, `删除`, `创建目录`).",
             "defer": "`延迟 语句;` / `延迟 { ... }` runs LIFO on every function exit (normal return, `?` early return, `抛出` unwind). `延迟` is a contextual keyword.",
             "error_ops": "`expr?` propagates `结果<T, E>` (`成`/`败`) and `选项<T>` (`有`/`无`); `opt ?? fallback` lazily evaluates `fallback` when `opt` is `无`.",
             "tuples_and_loops": "Lightweight tuples `(A, B)`, multi-return functions, `变量 (x, y) = f();`, `.0`/`.1` field access; destructuring `对于 (k, v) 在 字典` and `对于 (i, x) 在 数组`.",
@@ -897,6 +899,11 @@ fn tool_examples(args: &Value) -> Result<Value, String> {
 
     变量 数列 = [10, 20, 30, 40, 50]
     变量 切片 = 数列[1..4]
+    变量 总和 = 数列
+        .过滤(闭包(数: 整数) => 数 >= 20)
+        .映射(翻倍)
+        .折叠(0, 闭包(累计: 整数, 数: 整数) => 累计 + 数)
+    打印行("链式总和=${总和}")
     对于 (位, 值) 在 切片 {
         打印行("${位}:${值}")
     }
@@ -1421,6 +1428,9 @@ mod tests {
         assert!(mods
             .iter()
             .any(|m| m["module"] == "标准库.多段表单" && m["pure_qi_impl"] == true));
+        assert!(mods
+            .iter()
+            .any(|m| m["module"] == "标准库.文件" && m["pure_qi_impl"] == true));
     }
 
     #[test]

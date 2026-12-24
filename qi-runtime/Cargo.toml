@@ -119,5 +119,7 @@ tempfile = "3.27.0"
 
 [profile.release]
 opt-level = 3
-lto = "thin"
-codegen-units = 1
+# 禁用 LTO 以免 rustc 往 staticlib (.a/.lib) 的每个 .o 里塞入 ~75% 无用 __bitcode 段
+# （qi 用 clang/lld 普通链接，完全不读 bitcode；关掉后归档体积直降 ~70% 且构建更快）。
+lto = false
+codegen-units = 4
