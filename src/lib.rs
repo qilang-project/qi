@@ -936,8 +936,7 @@ impl QiCompiler {
 
         // macOS 兜底：若程序经由第三方包或隐式路径触发了 reqwest/rustls 平台校验符号，
         // 首次未带 TLS 框架链接报 Undefined symbols 时自动补挂 3 个框架重试一次。
-        #[cfg(target_os = "macos")]
-        if !output.status.success() && !macos_tls && !gui {
+        if cfg!(target_os = "macos") && !output.status.success() && !macos_tls && !gui {
             let stderr_first = String::from_utf8_lossy(&output.stderr);
             if stderr_first.contains("Undefined symbols")
                 && (stderr_first.contains("_CF")

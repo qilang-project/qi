@@ -30,6 +30,7 @@
 //! 无 UAF、无双重释放、无跨副本 refcount 竞争。
 
 use crate::stdlib::qi_str::rc_cstr_from_str;
+#[cfg(unix)]
 use std::ffi::CStr;
 use std::os::raw::{c_char, c_void};
 
