@@ -881,7 +881,10 @@ pub extern "C" fn qi_mcpc_connect_stdio(cmd: *const c_char, args_json: *const c_
     let conn_id = next_conn_id();
     // 更新 next_id（初始化用了 id=1）
     conn.next_id.fetch_add(1, Ordering::SeqCst); // 下次从 2 开始
-    conn_registry().lock().unwrap().insert(conn_id, conn);
+    conn_registry()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(conn_id, conn);
     conn_id
 }
 
@@ -962,7 +965,10 @@ pub extern "C" fn qi_mcpc_connect_http_with_headers(
         next_id: AtomicI64::new(2), // id=1 已用于 initialize
     });
 
-    conn_registry().lock().unwrap().insert(conn_id, conn);
+    conn_registry()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(conn_id, conn);
     conn_id
 }
 
@@ -1087,7 +1093,11 @@ pub extern "C" fn qi_mcpc_request(
 /// 成功返回 1，失败返回 0。返回 i64 与 Qi 整数类型对齐。
 #[no_mangle]
 pub extern "C" fn qi_mcpc_close(conn_id: i64) -> i64 {
-    let conn = match conn_registry().lock().unwrap().remove(&conn_id) {
+    let conn = match conn_registry()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&conn_id)
+    {
         Some(c) => c,
         None => return 0,
     };

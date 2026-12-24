@@ -144,7 +144,7 @@ fn get_text(ptr: *const c_char) -> String {
 /// 清空/新建 键 对应的词法索引。
 #[no_mangle]
 pub extern "C" fn qi_lexidx_reset(key: i64) -> i64 {
-    let mut pool = get_index_pool().lock().unwrap();
+    let mut pool = get_index_pool().lock().unwrap_or_else(|e| e.into_inner());
     pool.insert(key, LexIndex::default());
     1
 }
@@ -153,7 +153,7 @@ pub extern "C" fn qi_lexidx_reset(key: i64) -> i64 {
 #[no_mangle]
 pub extern "C" fn qi_lexidx_add(key: i64, id: i64, text_ptr: *const c_char) -> i64 {
     let text = get_text(text_ptr);
-    let mut pool = get_index_pool().lock().unwrap();
+    let mut pool = get_index_pool().lock().unwrap_or_else(|e| e.into_inner());
     let idx = pool.entry(key).or_default();
     if text.is_empty() {
         return idx.doc.len() as i64;
@@ -170,7 +170,7 @@ pub extern "C" fn qi_lexidx_search(key: i64, query_ptr: *const c_char, k: i64) -
     if query.is_empty() {
         return empty();
     }
-    let pool = get_index_pool().lock().unwrap();
+    let pool = get_index_pool().lock().unwrap_or_else(|e| e.into_inner());
     let idx = match pool.get(&key) {
         Some(s) => s,
         None => return empty(),
@@ -186,14 +186,14 @@ pub extern "C" fn qi_lexidx_search(key: i64, query_ptr: *const c_char, k: i64) -
 /// 键 索引文档数。
 #[no_mangle]
 pub extern "C" fn qi_lexidx_size(key: i64) -> i64 {
-    let pool = get_index_pool().lock().unwrap();
+    let pool = get_index_pool().lock().unwrap_or_else(|e| e.into_inner());
     pool.get(&key).map(|s| s.doc.len() as i64).unwrap_or(0)
 }
 
 /// 释放 键 索引。
 #[no_mangle]
 pub extern "C" fn qi_lexidx_free(key: i64) -> i64 {
-    let mut pool = get_index_pool().lock().unwrap();
+    let mut pool = get_index_pool().lock().unwrap_or_else(|e| e.into_inner());
     pool.remove(&key);
     1
 }

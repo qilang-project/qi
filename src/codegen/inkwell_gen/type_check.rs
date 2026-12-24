@@ -110,6 +110,7 @@ pub struct GenericStructTemplate {
 pub struct GenericFnTemplate {
     pub decl: crate::parser::ast::FunctionDeclaration,
     pub pkg: Option<String>,
+    pub file: Option<String>,
     pub constraints: Vec<Option<String>>,
 }
 

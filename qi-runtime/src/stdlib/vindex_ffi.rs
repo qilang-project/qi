@@ -47,7 +47,7 @@ fn vec_norm(v: &[f32]) -> f32 {
 /// 清空/新建 键 对应的索引（打开向量库时先调，保证干净重建）。
 #[no_mangle]
 pub extern "C" fn qi_vindex_reset(key: i64) -> i64 {
-    let mut pool = get_index_pool().lock().unwrap();
+    let mut pool = get_index_pool().lock().unwrap_or_else(|e| e.into_inner());
     pool.insert(key, Vec::new());
     1
 }
@@ -57,11 +57,11 @@ pub extern "C" fn qi_vindex_reset(key: i64) -> i64 {
 pub extern "C" fn qi_vindex_add(key: i64, id: i64, vec_json: *const c_char) -> i64 {
     let v = parse_vector(vec_json);
     if v.is_empty() {
-        let pool = get_index_pool().lock().unwrap();
+        let pool = get_index_pool().lock().unwrap_or_else(|e| e.into_inner());
         return pool.get(&key).map(|e| e.len() as i64).unwrap_or(0);
     }
     let m = vec_norm(&v);
-    let mut pool = get_index_pool().lock().unwrap();
+    let mut pool = get_index_pool().lock().unwrap_or_else(|e| e.into_inner());
     let table = pool.entry(key).or_default();
     table.push((id, v, m));
     table.len() as i64
@@ -81,7 +81,7 @@ pub extern "C" fn qi_vindex_search(key: i64, query_json: *const c_char, k: i64) 
         return empty();
     }
 
-    let pool = get_index_pool().lock().unwrap();
+    let pool = get_index_pool().lock().unwrap_or_else(|e| e.into_inner());
     let table = match pool.get(&key) {
         Some(t) if !t.is_empty() => t,
         _ => return empty(),
@@ -117,14 +117,14 @@ pub extern "C" fn qi_vindex_search(key: i64, query_json: *const c_char, k: i64) 
 /// 键 索引条数。
 #[no_mangle]
 pub extern "C" fn qi_vindex_size(key: i64) -> i64 {
-    let pool = get_index_pool().lock().unwrap();
+    let pool = get_index_pool().lock().unwrap_or_else(|e| e.into_inner());
     pool.get(&key).map(|e| e.len() as i64).unwrap_or(0)
 }
 
 /// 释放 键 索引（关闭向量库时调，回收内存）。
 #[no_mangle]
 pub extern "C" fn qi_vindex_free(key: i64) -> i64 {
-    let mut pool = get_index_pool().lock().unwrap();
+    let mut pool = get_index_pool().lock().unwrap_or_else(|e| e.into_inner());
     pool.remove(&key);
     1
 }

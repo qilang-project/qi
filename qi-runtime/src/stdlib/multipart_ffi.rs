@@ -29,7 +29,7 @@ fn pool() -> &'static Mutex<HashMap<i64, Vec<Part>>> {
 
 fn next_handle() -> i64 {
     let counter = COUNTER.get_or_init(|| Mutex::new(0));
-    let mut g = counter.lock().unwrap();
+    let mut g = counter.lock().unwrap_or_else(|e| e.into_inner());
     *g += 1;
     *g
 }
@@ -157,7 +157,10 @@ pub extern "C" fn qi_multipart_parse(body_handle: i64, boundary: *const c_char) 
     };
     let parts = parse_multipart(&body, &boundary);
     let h = next_handle();
-    pool().lock().unwrap().insert(h, parts);
+    pool()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(h, parts);
     h
 }
 
@@ -187,7 +190,7 @@ pub extern "C" fn qi_multipart_count(handle: i64) -> i64 {
 }
 
 fn part_field(handle: i64, idx: i64, f: impl Fn(&Part) -> String) -> *mut c_char {
-    let p = pool().lock().unwrap();
+    let p = pool().lock().unwrap_or_else(|e| e.into_inner());
     let s = match p.get(&handle) {
         Some(parts) => {
             if idx < 0 || idx as usize >= parts.len() {
@@ -219,7 +222,7 @@ pub extern "C" fn qi_multipart_content_type(handle: i64, idx: i64) -> *mut c_cha
 /// 取一个 part 的 body 作为新的字节切片句柄
 #[no_mangle]
 pub extern "C" fn qi_multipart_body(handle: i64, idx: i64) -> i64 {
-    let p = pool().lock().unwrap();
+    let p = pool().lock().unwrap_or_else(|e| e.into_inner());
     match p.get(&handle) {
         Some(parts) => {
             if idx < 0 || idx as usize >= parts.len() {
@@ -236,6 +239,9 @@ pub extern "C" fn qi_multipart_body(handle: i64, idx: i64) -> i64 {
 
 #[no_mangle]
 pub extern "C" fn qi_multipart_free(handle: i64) -> i64 {
-    pool().lock().unwrap().remove(&handle);
+    pool()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&handle);
     0
 }

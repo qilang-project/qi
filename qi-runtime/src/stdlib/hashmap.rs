@@ -127,7 +127,7 @@ fn next_map_id() -> u64 {
 /// 登记一张新表，返回句柄
 fn register(value: MapValue) -> i64 {
     let id = next_map_id();
-    let mut maps = HASHMAPS.write().unwrap();
+    let mut maps = HASHMAPS.write().unwrap_or_else(|e| e.into_inner());
     maps.get_or_insert_with(Registry::default).insert(id, value);
     id as i64
 }
@@ -137,7 +137,7 @@ fn with_map<R>(map_id: i64, f: impl FnOnce(&MapValue) -> R) -> Option<R> {
     if map_id <= 0 {
         return None;
     }
-    let maps = HASHMAPS.read().unwrap();
+    let maps = HASHMAPS.read().unwrap_or_else(|e| e.into_inner());
     maps.as_ref()?.get(&(map_id as u64)).map(f)
 }
 
@@ -146,7 +146,7 @@ fn with_map_mut<R>(map_id: i64, f: impl FnOnce(&mut MapValue) -> R) -> Option<R>
     if map_id <= 0 {
         return None;
     }
-    let mut maps = HASHMAPS.write().unwrap();
+    let mut maps = HASHMAPS.write().unwrap_or_else(|e| e.into_inner());
     maps.as_mut()?.get_mut(&(map_id as u64)).map(f)
 }
 
@@ -492,7 +492,7 @@ pub extern "C" fn qi_hashmap_free(map_id: i64) -> i64 {
     }
     // 表本体移出锁外再析构：大表释放不占着全局锁
     let removed = {
-        let mut maps = HASHMAPS.write().unwrap();
+        let mut maps = HASHMAPS.write().unwrap_or_else(|e| e.into_inner());
         match maps.as_mut() {
             Some(map_collection) => Some(map_collection.remove(&(map_id as u64))),
             None => None,

@@ -19,7 +19,7 @@ static NEXT_ID: Lazy<Mutex<usize>> = Lazy::new(|| Mutex::new(1));
 
 /// 生成唯一ID
 fn next_id() -> usize {
-    let mut id = NEXT_ID.lock().unwrap();
+    let mut id = NEXT_ID.lock().unwrap_or_else(|e| e.into_inner());
     let result = *id;
     *id += 1;
     result
@@ -57,7 +57,9 @@ pub extern "C" fn qi_cli_create_app(name: *const c_char) -> i64 {
         };
 
         let id = next_id();
-        APPS.lock().unwrap().insert(id, app);
+        APPS.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id, app);
         id as i64
     }
 }
@@ -72,7 +74,7 @@ pub extern "C" fn qi_cli_set_version(app_id: i64, version: *const c_char) -> i64
     unsafe {
         let version_string = CStr::from_ptr(version).to_string_lossy().into_owned();
         let version_static: &'static str = Box::leak(version_string.into_boxed_str());
-        let mut apps = APPS.lock().unwrap();
+        let mut apps = APPS.lock().unwrap_or_else(|e| e.into_inner());
 
         if let Some(app) = apps.get_mut(&(app_id as usize)) {
             app.command =
@@ -94,7 +96,7 @@ pub extern "C" fn qi_cli_set_author(app_id: i64, author: *const c_char) -> i64 {
     unsafe {
         let author_string = CStr::from_ptr(author).to_string_lossy().into_owned();
         let author_static: &'static str = Box::leak(author_string.into_boxed_str());
-        let mut apps = APPS.lock().unwrap();
+        let mut apps = APPS.lock().unwrap_or_else(|e| e.into_inner());
 
         if let Some(app) = apps.get_mut(&(app_id as usize)) {
             app.command =
@@ -116,7 +118,7 @@ pub extern "C" fn qi_cli_set_about(app_id: i64, about: *const c_char) -> i64 {
     unsafe {
         let about_string = CStr::from_ptr(about).to_string_lossy().into_owned();
         let about_static: &'static str = Box::leak(about_string.into_boxed_str());
-        let mut apps = APPS.lock().unwrap();
+        let mut apps = APPS.lock().unwrap_or_else(|e| e.into_inner());
 
         if let Some(app) = apps.get_mut(&(app_id as usize)) {
             app.command = std::mem::replace(&mut app.command, Command::new("")).about(about_static);
@@ -137,7 +139,7 @@ pub extern "C" fn qi_cli_set_long_about(app_id: i64, detail: *const c_char) -> i
     unsafe {
         let detail_string = CStr::from_ptr(detail).to_string_lossy().into_owned();
         let detail_static: &'static str = Box::leak(detail_string.into_boxed_str());
-        let mut apps = APPS.lock().unwrap();
+        let mut apps = APPS.lock().unwrap_or_else(|e| e.into_inner());
 
         if let Some(app) = apps.get_mut(&(app_id as usize)) {
             app.command =
@@ -159,7 +161,7 @@ pub extern "C" fn qi_cli_set_override_usage(app_id: i64, usage: *const c_char) -
     unsafe {
         let usage_string = CStr::from_ptr(usage).to_string_lossy().into_owned();
         let usage_static: &'static str = Box::leak(usage_string.into_boxed_str());
-        let mut apps = APPS.lock().unwrap();
+        let mut apps = APPS.lock().unwrap_or_else(|e| e.into_inner());
 
         if let Some(app) = apps.get_mut(&(app_id as usize)) {
             app.command =
@@ -181,7 +183,7 @@ pub extern "C" fn qi_cli_set_after_help(app_id: i64, help: *const c_char) -> i64
     unsafe {
         let help_string = CStr::from_ptr(help).to_string_lossy().into_owned();
         let help_static: &'static str = Box::leak(help_string.into_boxed_str());
-        let mut apps = APPS.lock().unwrap();
+        let mut apps = APPS.lock().unwrap_or_else(|e| e.into_inner());
 
         if let Some(app) = apps.get_mut(&(app_id as usize)) {
             app.command =
@@ -210,7 +212,9 @@ pub extern "C" fn qi_cli_create_arg(name: *const c_char) -> i64 {
         };
 
         let id = next_id();
-        ARGS.lock().unwrap().insert(id, arg);
+        ARGS.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id, arg);
         id as i64
     }
 }
@@ -225,7 +229,7 @@ pub extern "C" fn qi_cli_arg_set_short(arg_id: i64, short: *const c_char) -> i64
     unsafe {
         let short_str = CStr::from_ptr(short).to_string_lossy().to_string();
         if let Some(ch) = short_str.chars().next() {
-            let mut args = ARGS.lock().unwrap();
+            let mut args = ARGS.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(arg_wrapper) = args.get_mut(&(arg_id as usize)) {
                 arg_wrapper.arg = std::mem::replace(&mut arg_wrapper.arg, Arg::new("")).short(ch);
                 return 1;
@@ -245,7 +249,7 @@ pub extern "C" fn qi_cli_arg_set_long(arg_id: i64, long: *const c_char) -> i64 {
     unsafe {
         let long_string = CStr::from_ptr(long).to_string_lossy().into_owned();
         let long_static: &'static str = Box::leak(long_string.into_boxed_str());
-        let mut args = ARGS.lock().unwrap();
+        let mut args = ARGS.lock().unwrap_or_else(|e| e.into_inner());
 
         if let Some(arg_wrapper) = args.get_mut(&(arg_id as usize)) {
             arg_wrapper.arg =
@@ -267,7 +271,7 @@ pub extern "C" fn qi_cli_arg_set_help(arg_id: i64, help: *const c_char) -> i64 {
     unsafe {
         let help_string = CStr::from_ptr(help).to_string_lossy().into_owned();
         let help_static: &'static str = Box::leak(help_string.into_boxed_str());
-        let mut args = ARGS.lock().unwrap();
+        let mut args = ARGS.lock().unwrap_or_else(|e| e.into_inner());
 
         if let Some(arg_wrapper) = args.get_mut(&(arg_id as usize)) {
             arg_wrapper.arg =
@@ -286,7 +290,7 @@ pub extern "C" fn qi_cli_arg_set_required(arg_id: i64, required: i64) -> i64 {
         return -1;
     }
 
-    let mut args = ARGS.lock().unwrap();
+    let mut args = ARGS.lock().unwrap_or_else(|e| e.into_inner());
 
     if let Some(arg_wrapper) = args.get_mut(&(arg_id as usize)) {
         arg_wrapper.arg =
@@ -307,7 +311,7 @@ pub extern "C" fn qi_cli_arg_set_default(arg_id: i64, default: *const c_char) ->
     unsafe {
         let default_string = CStr::from_ptr(default).to_string_lossy().into_owned();
         let default_static: &'static str = Box::leak(default_string.into_boxed_str());
-        let mut args = ARGS.lock().unwrap();
+        let mut args = ARGS.lock().unwrap_or_else(|e| e.into_inner());
 
         if let Some(arg_wrapper) = args.get_mut(&(arg_id as usize)) {
             arg_wrapper.arg =
@@ -326,7 +330,7 @@ pub extern "C" fn qi_cli_arg_set_flag(arg_id: i64) -> i64 {
         return -1;
     }
 
-    let mut args = ARGS.lock().unwrap();
+    let mut args = ARGS.lock().unwrap_or_else(|e| e.into_inner());
 
     if let Some(arg_wrapper) = args.get_mut(&(arg_id as usize)) {
         arg_wrapper.arg =
@@ -344,7 +348,7 @@ pub extern "C" fn qi_cli_arg_set_multiple(arg_id: i64) -> i64 {
         return -1;
     }
 
-    let mut args = ARGS.lock().unwrap();
+    let mut args = ARGS.lock().unwrap_or_else(|e| e.into_inner());
 
     if let Some(arg_wrapper) = args.get_mut(&(arg_id as usize)) {
         arg_wrapper.arg = std::mem::replace(&mut arg_wrapper.arg, Arg::new("")).num_args(1..);
@@ -369,7 +373,7 @@ pub extern "C" fn qi_cli_arg_set_global(arg_id: i64) -> i64 {
         return -1;
     }
 
-    let mut args = ARGS.lock().unwrap();
+    let mut args = ARGS.lock().unwrap_or_else(|e| e.into_inner());
 
     if let Some(arg_wrapper) = args.get_mut(&(arg_id as usize)) {
         arg_wrapper.arg = std::mem::replace(&mut arg_wrapper.arg, Arg::new("")).global(true);
@@ -388,8 +392,8 @@ pub extern "C" fn qi_cli_app_add_arg(app_id: i64, arg_id: i64) -> i64 {
         return -1;
     }
 
-    let args = ARGS.lock().unwrap();
-    let mut apps = APPS.lock().unwrap();
+    let args = ARGS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut apps = APPS.lock().unwrap_or_else(|e| e.into_inner());
 
     if let (Some(app), Some(arg_wrapper)) = (
         apps.get_mut(&(app_id as usize)),
@@ -420,7 +424,9 @@ pub extern "C" fn qi_cli_create_subcommand(name: *const c_char) -> i64 {
         };
 
         let id = next_id();
-        APPS.lock().unwrap().insert(id, app);
+        APPS.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id, app);
         id as i64
     }
 }
@@ -432,7 +438,7 @@ pub extern "C" fn qi_cli_app_add_subcommand(app_id: i64, subcommand_id: i64) -> 
         return -1;
     }
 
-    let mut apps = APPS.lock().unwrap();
+    let mut apps = APPS.lock().unwrap_or_else(|e| e.into_inner());
 
     // 获取子命令并克隆
     let subcommand = if let Some(sub_app) = apps.get(&(subcommand_id as usize)) {
@@ -460,7 +466,7 @@ pub extern "C" fn qi_cli_app_add_alias(app_id: i64, alias: *const c_char) -> i64
     unsafe {
         let alias_string = CStr::from_ptr(alias).to_string_lossy().into_owned();
         let alias_static: &'static str = Box::leak(alias_string.into_boxed_str());
-        let mut apps = APPS.lock().unwrap();
+        let mut apps = APPS.lock().unwrap_or_else(|e| e.into_inner());
 
         if let Some(app) = apps.get_mut(&(app_id as usize)) {
             app.command = std::mem::replace(&mut app.command, Command::new("")).alias(alias_static);
@@ -478,7 +484,7 @@ pub extern "C" fn qi_cli_print_help(app_id: i64) -> i64 {
         return -1;
     }
 
-    let mut apps = APPS.lock().unwrap();
+    let mut apps = APPS.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(app) = apps.get_mut(&(app_id as usize)) {
         match qi_cli_localize(app.command.clone()).print_help() {
             Ok(_) => {
@@ -598,7 +604,7 @@ pub extern "C" fn qi_cli_parse(app_id: i64) -> i64 {
         return 0;
     }
 
-    let mut apps = APPS.lock().unwrap();
+    let mut apps = APPS.lock().unwrap_or_else(|e| e.into_inner());
 
     if let Some(app) = apps.get_mut(&(app_id as usize)) {
         // 获取命令行参数
@@ -617,7 +623,10 @@ pub extern "C" fn qi_cli_parse(app_id: i64) -> i64 {
                 }
                 let matches_wrapper = QiCliMatches { matches };
                 let id = next_id();
-                MATCHES.lock().unwrap().insert(id, matches_wrapper);
+                MATCHES
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(id, matches_wrapper);
                 id as i64
             }
             Err(e) => {
@@ -642,7 +651,7 @@ pub extern "C" fn qi_cli_get_value(matches_id: i64, name: *const c_char) -> *mut
 
     unsafe {
         let name_str = CStr::from_ptr(name).to_string_lossy().to_string();
-        let matches = MATCHES.lock().unwrap();
+        let matches = MATCHES.lock().unwrap_or_else(|e| e.into_inner());
 
         if let Some(m) = matches.get(&(matches_id as usize)) {
             if let Some(value) = m.matches.get_one::<String>(&name_str) {
@@ -664,7 +673,7 @@ pub extern "C" fn qi_cli_get_flag(matches_id: i64, name: *const c_char) -> i64 {
 
     unsafe {
         let name_str = CStr::from_ptr(name).to_string_lossy().to_string();
-        let matches = MATCHES.lock().unwrap();
+        let matches = MATCHES.lock().unwrap_or_else(|e| e.into_inner());
 
         if let Some(m) = matches.get(&(matches_id as usize)) {
             if m.matches.get_flag(&name_str) {
@@ -685,7 +694,7 @@ pub extern "C" fn qi_cli_has_value(matches_id: i64, name: *const c_char) -> i64 
 
     unsafe {
         let name_str = CStr::from_ptr(name).to_string_lossy().to_string();
-        let matches = MATCHES.lock().unwrap();
+        let matches = MATCHES.lock().unwrap_or_else(|e| e.into_inner());
 
         if let Some(m) = matches.get(&(matches_id as usize)) {
             if m.matches.contains_id(&name_str) {
@@ -706,7 +715,7 @@ pub extern "C" fn qi_cli_has_subcommand(matches_id: i64, name: *const c_char) ->
 
     unsafe {
         let name_str = CStr::from_ptr(name).to_string_lossy().to_string();
-        let matches = MATCHES.lock().unwrap();
+        let matches = MATCHES.lock().unwrap_or_else(|e| e.into_inner());
 
         if let Some(m) = matches.get(&(matches_id as usize)) {
             if m.matches.subcommand_matches(&name_str).is_some() {
@@ -727,7 +736,7 @@ pub extern "C" fn qi_cli_get_subcommand(matches_id: i64, name: *const c_char) ->
 
     unsafe {
         let name_str = CStr::from_ptr(name).to_string_lossy().to_string();
-        let matches = MATCHES.lock().unwrap();
+        let matches = MATCHES.lock().unwrap_or_else(|e| e.into_inner());
 
         if let Some(m) = matches.get(&(matches_id as usize)) {
             if let Some(sub_matches) = m.matches.subcommand_matches(&name_str) {
@@ -736,7 +745,10 @@ pub extern "C" fn qi_cli_get_subcommand(matches_id: i64, name: *const c_char) ->
                 };
                 let id = next_id();
                 drop(matches); // 释放锁
-                MATCHES.lock().unwrap().insert(id, sub_wrapper);
+                MATCHES
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(id, sub_wrapper);
                 return id as i64;
             }
         }
@@ -760,7 +772,7 @@ pub extern "C" fn qi_cli_free_app(app_id: i64) -> i64 {
         return -1;
     }
 
-    let mut apps = APPS.lock().unwrap();
+    let mut apps = APPS.lock().unwrap_or_else(|e| e.into_inner());
     if apps.remove(&(app_id as usize)).is_some() {
         1
     } else {
@@ -775,7 +787,7 @@ pub extern "C" fn qi_cli_free_arg(arg_id: i64) -> i64 {
         return -1;
     }
 
-    let mut args = ARGS.lock().unwrap();
+    let mut args = ARGS.lock().unwrap_or_else(|e| e.into_inner());
     if args.remove(&(arg_id as usize)).is_some() {
         1
     } else {
@@ -790,7 +802,7 @@ pub extern "C" fn qi_cli_free_matches(matches_id: i64) -> i64 {
         return -1;
     }
 
-    let mut matches = MATCHES.lock().unwrap();
+    let mut matches = MATCHES.lock().unwrap_or_else(|e| e.into_inner());
     if matches.remove(&(matches_id as usize)).is_some() {
         1
     } else {

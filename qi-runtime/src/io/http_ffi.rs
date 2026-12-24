@@ -353,11 +353,13 @@ pub extern "C" fn qi_http_request_create(method: *const c_char, url: *const c_ch
         let mut req = HttpRequest::get(addr);
         req.method = method;
 
-        let mut handle_counter = get_req_handle_counter().lock().unwrap();
+        let mut handle_counter = get_req_handle_counter()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         *handle_counter += 1;
         let handle = *handle_counter;
 
-        let mut req_pool = get_req_pool().lock().unwrap();
+        let mut req_pool = get_req_pool().lock().unwrap_or_else(|e| e.into_inner());
         req_pool.insert(handle, req);
 
         handle
@@ -379,7 +381,7 @@ pub extern "C" fn qi_http_request_set_header(
         let header_name = CStr::from_ptr(name).to_string_lossy().to_string();
         let header_val = CStr::from_ptr(value).to_string_lossy().to_string();
 
-        let mut req_pool = get_req_pool().lock().unwrap();
+        let mut req_pool = get_req_pool().lock().unwrap_or_else(|e| e.into_inner());
         if let Some(req) = req_pool.get_mut(&handle) {
             req.headers.insert(header_name, header_val);
             1
@@ -399,7 +401,7 @@ pub extern "C" fn qi_http_request_set_body(handle: i64, body: *const c_char) -> 
     unsafe {
         let req_body = CStr::from_ptr(body).to_string_lossy().to_string();
 
-        let mut req_pool = get_req_pool().lock().unwrap();
+        let mut req_pool = get_req_pool().lock().unwrap_or_else(|e| e.into_inner());
         if let Some(req) = req_pool.get_mut(&handle) {
             req.body = Some(req_body.into_bytes());
             1
@@ -416,7 +418,7 @@ pub extern "C" fn qi_http_request_set_timeout(handle: i64, timeout_ms: i64) -> i
         return 0;
     }
 
-    let mut req_pool = get_req_pool().lock().unwrap();
+    let mut req_pool = get_req_pool().lock().unwrap_or_else(|e| e.into_inner());
     if let Some(req) = req_pool.get_mut(&handle) {
         req.timeout = Duration::from_millis(timeout_ms as u64);
         1
@@ -449,7 +451,7 @@ pub extern "C" fn qi_http_request_set_timeout_secs(handle: i64, timeout_s: i64) 
 #[no_mangle]
 pub extern "C" fn qi_http_request_execute(handle: i64) -> *mut c_char {
     let req = {
-        let mut req_pool = get_req_pool().lock().unwrap();
+        let mut req_pool = get_req_pool().lock().unwrap_or_else(|e| e.into_inner());
         req_pool.remove(&handle)
     };
     let req = match req {
@@ -516,7 +518,7 @@ pub extern "C" fn qi_http_request_execute_to_file(handle: i64, path: *const c_ch
     let target = unsafe { CStr::from_ptr(path).to_string_lossy().to_string() };
 
     let req = {
-        let mut req_pool = get_req_pool().lock().unwrap();
+        let mut req_pool = get_req_pool().lock().unwrap_or_else(|e| e.into_inner());
         req_pool.remove(&handle)
     };
     let req = match req {

@@ -129,7 +129,10 @@ impl DebugSystem {
 
         if self.config.enable_profiling {
             self.debug_module.debug("启用性能分析")?;
-            self.profiler.lock().unwrap().initialize()?;
+            self.profiler
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .initialize()?;
         }
 
         self.debug_module.info("调试系统初始化完成")?;
@@ -252,7 +255,10 @@ impl DebugSystem {
             ));
         }
 
-        self.profiler.lock().unwrap().start_profiling(name)
+        self.profiler
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .start_profiling(name)
     }
 
     /// Stop profiling
@@ -264,7 +270,10 @@ impl DebugSystem {
             ));
         }
 
-        self.profiler.lock().unwrap().stop_profiling(name)
+        self.profiler
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .stop_profiling(name)
     }
 
     /// Get all profile data
@@ -276,7 +285,11 @@ impl DebugSystem {
             ));
         }
 
-        Ok(self.profiler.lock().unwrap().get_all_data())
+        Ok(self
+            .profiler
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_all_data())
     }
 
     /// Handle runtime error with debugging information
@@ -308,7 +321,12 @@ impl DebugSystem {
         let stack_stats = self.stack_collector.get_statistics()?;
         let var_stats = self.variable_inspector.get_statistics()?;
         let profiler_stats = if self.config.enable_profiling {
-            Some(self.profiler.lock().unwrap().get_statistics()?)
+            Some(
+                self.profiler
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get_statistics()?,
+            )
         } else {
             None
         };
@@ -340,7 +358,10 @@ impl DebugSystem {
         }
 
         if self.config.enable_profiling {
-            self.profiler.lock().unwrap().clear_all_data()?;
+            self.profiler
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clear_all_data()?;
         }
 
         self.debug_module.info("调试数据清理完成")?;

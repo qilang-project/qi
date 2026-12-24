@@ -443,14 +443,14 @@ impl HttpClient {
 
         match &response {
             Ok(_) => {
-                let mut stats = self.statistics.lock().unwrap();
+                let mut stats = self.statistics.lock().unwrap_or_else(|e| e.into_inner());
                 stats.record_read(
                     response.as_ref().unwrap().body.len() as u64,
                     elapsed.as_millis() as f64,
                 );
             }
             Err(_) => {
-                let mut stats = self.statistics.lock().unwrap();
+                let mut stats = self.statistics.lock().unwrap_or_else(|e| e.into_inner());
                 stats.record_failure();
             }
         }
@@ -460,12 +460,15 @@ impl HttpClient {
 
     /// Get statistics
     pub fn get_statistics(&self) -> IoStatistics {
-        self.statistics.lock().unwrap().clone()
+        self.statistics
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// Reset statistics
     pub fn reset_statistics(&mut self) {
-        let mut stats = self.statistics.lock().unwrap();
+        let mut stats = self.statistics.lock().unwrap_or_else(|e| e.into_inner());
         stats.reset();
     }
 
@@ -514,12 +517,12 @@ impl TcpManager {
 
         match &result {
             Ok(_) => {
-                let mut stats = self.statistics.lock().unwrap();
+                let mut stats = self.statistics.lock().unwrap_or_else(|e| e.into_inner());
                 // 统计里只有次数，没有耗时/字节数的位置，所以这里不测耗时
                 stats.record_network_operations();
             }
             Err(_) => {
-                let mut stats = self.statistics.lock().unwrap();
+                let mut stats = self.statistics.lock().unwrap_or_else(|e| e.into_inner());
                 stats.record_failure();
             }
         }
@@ -529,12 +532,15 @@ impl TcpManager {
 
     /// Get statistics
     pub fn get_statistics(&self) -> IoStatistics {
-        self.statistics.lock().unwrap().clone()
+        self.statistics
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// Reset statistics
     pub fn reset_statistics(&mut self) {
-        let mut stats = self.statistics.lock().unwrap();
+        let mut stats = self.statistics.lock().unwrap_or_else(|e| e.into_inner());
         stats.reset();
     }
 

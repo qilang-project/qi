@@ -679,8 +679,9 @@ pub extern "C" fn qi_datetime_async_sleep_future(
     let dur = std::time::Duration::from_millis(millis.max(0) as u64);
     crate::async_runtime::ffi::global_async_runtime().spawn(async move {
         tokio::time::sleep(dur).await;
-        *value.lock().unwrap() = Some(FutureValue::None);
-        *state.lock().unwrap() = crate::async_runtime::future::FutureState::Completed;
+        *value.lock().unwrap_or_else(|e| e.into_inner()) = Some(FutureValue::None);
+        *state.lock().unwrap_or_else(|e| e.into_inner()) =
+            crate::async_runtime::future::FutureState::Completed;
         notify.notify_waiters();
     });
 

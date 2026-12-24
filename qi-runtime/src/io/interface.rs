@@ -192,7 +192,7 @@ impl IoInterface {
         let operation_id = self.generate_operation_id("read_file");
 
         let result = {
-            let fs = self.filesystem.lock().unwrap();
+            let fs = self.filesystem.lock().unwrap_or_else(|e| e.into_inner());
             fs.read_file_string(path)
         };
 
@@ -221,7 +221,7 @@ impl IoInterface {
         let operation_id = self.generate_operation_id("write_file");
 
         let result = {
-            let fs = self.filesystem.lock().unwrap();
+            let fs = self.filesystem.lock().unwrap_or_else(|e| e.into_inner());
             fs.write_file_string(path, content)
         };
 
@@ -250,7 +250,7 @@ impl IoInterface {
         let operation_id = self.generate_operation_id("append_file");
 
         let result = {
-            let fs = self.filesystem.lock().unwrap();
+            let fs = self.filesystem.lock().unwrap_or_else(|e| e.into_inner());
             fs.append_file_string(path, content)
         };
 
@@ -276,7 +276,7 @@ impl IoInterface {
     /// Delete file
     pub fn delete_file(&self, path: &str) -> RuntimeResult<()> {
         let result = {
-            let fs = self.filesystem.lock().unwrap();
+            let fs = self.filesystem.lock().unwrap_or_else(|e| e.into_inner());
             fs.delete_file(path)
         };
 
@@ -285,14 +285,14 @@ impl IoInterface {
 
     /// Check if file exists
     pub fn file_exists(&self, path: &str) -> bool {
-        let fs = self.filesystem.lock().unwrap();
+        let fs = self.filesystem.lock().unwrap_or_else(|e| e.into_inner());
         fs.file_exists(path)
     }
 
     /// Get file size
     pub fn file_size(&self, path: &str) -> RuntimeResult<u64> {
         let result = {
-            let fs = self.filesystem.lock().unwrap();
+            let fs = self.filesystem.lock().unwrap_or_else(|e| e.into_inner());
             fs.file_size(path)
         };
 
@@ -302,7 +302,7 @@ impl IoInterface {
     /// List directory contents
     pub fn list_directory(&self, path: &str) -> RuntimeResult<Vec<String>> {
         let result = {
-            let fs = self.filesystem.lock().unwrap();
+            let fs = self.filesystem.lock().unwrap_or_else(|e| e.into_inner());
             fs.list_directory(path).map(|paths| {
                 paths
                     .into_iter()
@@ -321,12 +321,12 @@ impl IoInterface {
         let start_time = Instant::now();
         let operation_id = self.generate_operation_id("http_get");
 
-        let config = self.config.lock().unwrap();
+        let config = self.config.lock().unwrap_or_else(|e| e.into_inner());
         let request = super::http::HttpRequest::get(url.to_string())
             .with_timeout(config.network_config.request_timeout);
 
         let result = {
-            let network = self.network.lock().unwrap();
+            let network = self.network.lock().unwrap_or_else(|e| e.into_inner());
             network.make_request(&request).and_then(|response| {
                 String::from_utf8(response.body).map_err(|e| super::IoError::EncodingError {
                     message: format!("HTTP响应编码错误: {}", e),
@@ -358,12 +358,12 @@ impl IoInterface {
         let start_time = Instant::now();
         let operation_id = self.generate_operation_id("http_post");
 
-        let config = self.config.lock().unwrap();
+        let config = self.config.lock().unwrap_or_else(|e| e.into_inner());
         let request = super::http::HttpRequest::post(url.to_string(), body.as_bytes().to_vec())
             .with_timeout(config.network_config.request_timeout);
 
         let result = {
-            let network = self.network.lock().unwrap();
+            let network = self.network.lock().unwrap_or_else(|e| e.into_inner());
             network.make_request(&request).and_then(|response| {
                 String::from_utf8(response.body).map_err(|e| super::IoError::EncodingError {
                     message: format!("HTTP响应编码错误: {}", e),
@@ -398,7 +398,7 @@ impl IoInterface {
         let operation_id = self.generate_operation_id("print");
 
         let result = {
-            let mut stdio = self.stdio.lock().unwrap();
+            let mut stdio = self.stdio.lock().unwrap_or_else(|e| e.into_inner());
             stdio.print(text)
         };
 
@@ -424,7 +424,7 @@ impl IoInterface {
     /// Print to standard output with newline
     pub fn println(&self, text: &str) -> RuntimeResult<()> {
         let result = {
-            let mut stdio = self.stdio.lock().unwrap();
+            let mut stdio = self.stdio.lock().unwrap_or_else(|e| e.into_inner());
             stdio.println(text)
         };
 
@@ -434,7 +434,7 @@ impl IoInterface {
     /// Print integer to standard output with newline
     pub fn println_int(&self, value: i64) -> RuntimeResult<()> {
         let result = {
-            let mut stdio = self.stdio.lock().unwrap();
+            let mut stdio = self.stdio.lock().unwrap_or_else(|e| e.into_inner());
             stdio.println_int(value)
         };
 
@@ -444,7 +444,7 @@ impl IoInterface {
     /// Print float to standard output with newline
     pub fn println_float(&self, value: f64) -> RuntimeResult<()> {
         let result = {
-            let mut stdio = self.stdio.lock().unwrap();
+            let mut stdio = self.stdio.lock().unwrap_or_else(|e| e.into_inner());
             stdio.println_float(value)
         };
 
@@ -454,7 +454,7 @@ impl IoInterface {
     /// Read line from standard input
     pub fn read_line(&self) -> RuntimeResult<String> {
         let result = {
-            let mut stdio = self.stdio.lock().unwrap();
+            let mut stdio = self.stdio.lock().unwrap_or_else(|e| e.into_inner());
             stdio.read_line()
         };
 
@@ -464,7 +464,7 @@ impl IoInterface {
     /// Print to standard error
     pub fn eprint(&self, text: &str) -> RuntimeResult<()> {
         let result = {
-            let mut stdio = self.stdio.lock().unwrap();
+            let mut stdio = self.stdio.lock().unwrap_or_else(|e| e.into_inner());
             stdio.eprint(text)
         };
 
@@ -474,7 +474,7 @@ impl IoInterface {
     /// Print to standard error with newline
     pub fn eprintln(&self, text: &str) -> RuntimeResult<()> {
         let result = {
-            let mut stdio = self.stdio.lock().unwrap();
+            let mut stdio = self.stdio.lock().unwrap_or_else(|e| e.into_inner());
             stdio.eprintln(text)
         };
 
@@ -486,7 +486,7 @@ impl IoInterface {
     /// Print colored text
     pub fn print_color(&self, text: &str, color: &str) -> RuntimeResult<()> {
         let result = {
-            let mut console = self.console.lock().unwrap();
+            let mut console = self.console.lock().unwrap_or_else(|e| e.into_inner());
             // Map string color to console color enum
             let console_color = self.map_string_to_color(color)?;
             console.print_color(text, console_color)
@@ -498,7 +498,7 @@ impl IoInterface {
     /// Print success message
     pub fn print_success(&self, text: &str) -> RuntimeResult<()> {
         let result = {
-            let mut console = self.console.lock().unwrap();
+            let mut console = self.console.lock().unwrap_or_else(|e| e.into_inner());
             console.print_success(text)
         };
 
@@ -508,7 +508,7 @@ impl IoInterface {
     /// Print error message
     pub fn print_error(&self, text: &str) -> RuntimeResult<()> {
         let result = {
-            let mut console = self.console.lock().unwrap();
+            let mut console = self.console.lock().unwrap_or_else(|e| e.into_inner());
             console.print_error(text)
         };
 
@@ -518,7 +518,7 @@ impl IoInterface {
     /// Print warning message
     pub fn print_warning(&self, text: &str) -> RuntimeResult<()> {
         let result = {
-            let mut console = self.console.lock().unwrap();
+            let mut console = self.console.lock().unwrap_or_else(|e| e.into_inner());
             console.print_warning(text)
         };
 
@@ -528,7 +528,7 @@ impl IoInterface {
     /// Print info message
     pub fn print_info(&self, text: &str) -> RuntimeResult<()> {
         let result = {
-            let mut console = self.console.lock().unwrap();
+            let mut console = self.console.lock().unwrap_or_else(|e| e.into_inner());
             console.print_info(text)
         };
 
@@ -537,25 +537,25 @@ impl IoInterface {
 
     /// Get I/O statistics
     pub fn get_io_stats(&self) -> RuntimeResult<IoStats> {
-        let stats = self.stats.lock().unwrap();
+        let stats = self.stats.lock().unwrap_or_else(|e| e.into_inner());
         Ok(stats.clone())
     }
 
     /// Get configuration
     pub fn get_config(&self) -> RuntimeResult<IoConfig> {
-        let config = self.config.lock().unwrap();
+        let config = self.config.lock().unwrap_or_else(|e| e.into_inner());
         Ok(config.clone())
     }
 
     /// Update configuration
     pub fn update_config(&self, config: IoConfig) -> RuntimeResult<()> {
-        *self.config.lock().unwrap() = config;
+        *self.config.lock().unwrap_or_else(|e| e.into_inner()) = config;
         Ok(())
     }
 
     /// Reset statistics
     pub fn reset_stats(&self) -> RuntimeResult<()> {
-        let mut stats = self.stats.lock().unwrap();
+        let mut stats = self.stats.lock().unwrap_or_else(|e| e.into_inner());
         *stats = IoStats::default();
         Ok(())
     }
@@ -563,7 +563,7 @@ impl IoInterface {
     /// Flush all buffers
     pub fn flush_all(&self) -> RuntimeResult<()> {
         {
-            let mut stdio = self.stdio.lock().unwrap();
+            let mut stdio = self.stdio.lock().unwrap_or_else(|e| e.into_inner());
             stdio.flush_all()?;
         }
 
@@ -576,12 +576,12 @@ impl IoInterface {
     pub fn initialize(&self) -> RuntimeResult<()> {
         // Initialize file system interface
         {
-            let mut fs = self.filesystem.lock().unwrap();
+            let mut fs = self.filesystem.lock().unwrap_or_else(|e| e.into_inner());
             fs.initialize()?;
         }
 
         // Reset statistics
-        let mut stats = self.stats.lock().unwrap();
+        let mut stats = self.stats.lock().unwrap_or_else(|e| e.into_inner());
         *stats = IoStats::default();
 
         Ok(())
@@ -601,7 +601,7 @@ impl IoInterface {
     }
 
     fn record_operation(&self, operation: &IoOperation) {
-        let mut stats = self.stats.lock().unwrap();
+        let mut stats = self.stats.lock().unwrap_or_else(|e| e.into_inner());
 
         stats.total_operations += 1;
         stats.last_operation_timestamp = Some(operation.timestamp);

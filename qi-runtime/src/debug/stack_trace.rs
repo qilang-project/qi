@@ -287,7 +287,7 @@ impl StackTraceCollector {
 
         // Check cache first
         {
-            let cache = self.symbol_cache.lock().unwrap();
+            let cache = self.symbol_cache.lock().unwrap_or_else(|e| e.into_inner());
             if cache.contains_key(&ip_addr) {
                 // Return cached symbol (simplified for now)
                 return Ok(None);
@@ -302,7 +302,7 @@ impl StackTraceCollector {
 
         // Cache the result
         {
-            let mut cache = self.symbol_cache.lock().unwrap();
+            let mut cache = self.symbol_cache.lock().unwrap_or_else(|e| e.into_inner());
             cache.insert(ip_addr, _symbol_name);
         }
 
@@ -368,7 +368,10 @@ impl StackTraceCollector {
 
     /// Add source file mapping
     pub fn add_source_mapping(&self, symbol: &str, source_info: SourceInfo) -> RuntimeResult<()> {
-        let mut mapping = self.source_mapping.lock().unwrap();
+        let mut mapping = self
+            .source_mapping
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         mapping.insert(symbol.to_string(), source_info);
         self.debug
             .debug(&format!("Added source mapping for symbol: {}", symbol))?;
@@ -377,13 +380,16 @@ impl StackTraceCollector {
 
     /// Get source info for symbol
     pub fn get_source_info(&self, symbol: &str) -> Option<SourceInfo> {
-        let mapping = self.source_mapping.lock().unwrap();
+        let mapping = self
+            .source_mapping
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         mapping.get(symbol).cloned()
     }
 
     /// Clear symbol cache
     pub fn clear_symbol_cache(&self) -> RuntimeResult<()> {
-        let mut cache = self.symbol_cache.lock().unwrap();
+        let mut cache = self.symbol_cache.lock().unwrap_or_else(|e| e.into_inner());
         cache.clear();
         self.debug.debug("Symbol cache cleared")?;
         Ok(())
@@ -391,7 +397,10 @@ impl StackTraceCollector {
 
     /// Clear source mapping
     pub fn clear_source_mapping(&self) -> RuntimeResult<()> {
-        let mut mapping = self.source_mapping.lock().unwrap();
+        let mut mapping = self
+            .source_mapping
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         mapping.clear();
         self.debug.debug("Source mapping cleared")?;
         Ok(())
@@ -409,8 +418,11 @@ impl StackTraceCollector {
 
     /// Get statistics about stack trace collection
     pub fn get_statistics(&self) -> RuntimeResult<StackTraceStats> {
-        let cache = self.symbol_cache.lock().unwrap();
-        let mapping = self.source_mapping.lock().unwrap();
+        let cache = self.symbol_cache.lock().unwrap_or_else(|e| e.into_inner());
+        let mapping = self
+            .source_mapping
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
 
         Ok(StackTraceStats {
             cached_symbols: cache.len(),

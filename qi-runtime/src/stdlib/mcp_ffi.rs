@@ -46,7 +46,9 @@ fn get_sse_channel_registry() -> &'static Mutex<HashMap<String, mpsc::Sender<Str
 /// 向 stdio 客户端发送一条 JSON-RPC 通知（无 id）
 fn send_stdio_notification(notification: &JsonValue) -> bool {
     let line = notification.to_string();
-    let mut guard = get_stdio_write_lock().lock().unwrap();
+    let mut guard = get_stdio_write_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     if let Some(w) = guard.as_mut() {
         if writeln!(w, "{}", line).is_ok() {
             let _ = w.flush();
@@ -65,7 +67,9 @@ fn send_stdio_notification(notification: &JsonValue) -> bool {
 fn send_http_notification(notification: &JsonValue) {
     let line = notification.to_string();
     let sse_data = format!("event: message\ndata: {}\n\n", line);
-    let mut reg = get_sse_channel_registry().lock().unwrap();
+    let mut reg = get_sse_channel_registry()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let mut dead: Vec<String> = Vec::new();
     for (sid, tx) in reg.iter() {
         if tx.send(sse_data.clone()).is_err() {
@@ -132,12 +136,14 @@ pub extern "C" fn qi_mcp_create_server(
         let server = module.create_server(Some(config));
 
         // 生成新的服务器ID
-        let mut counter = get_server_counter().lock().unwrap();
+        let mut counter = get_server_counter()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         *counter += 1;
         let server_id = *counter;
 
         // 存储服务器
-        let mut server_pool = get_server_pool().lock().unwrap();
+        let mut server_pool = get_server_pool().lock().unwrap_or_else(|e| e.into_inner());
         server_pool.insert(server_id, server);
 
         server_id
@@ -170,7 +176,7 @@ pub extern "C" fn qi_mcp_register_tool(
 
         let tool = McpTool::new(name, description);
 
-        let mut server_pool = get_server_pool().lock().unwrap();
+        let mut server_pool = get_server_pool().lock().unwrap_or_else(|e| e.into_inner());
         if let Some(server) = server_pool.get_mut(&server_id) {
             match server.register_tool(tool) {
                 Ok(_) => 0,
@@ -223,7 +229,7 @@ pub extern "C" fn qi_mcp_add_tool_parameter(
 
         let params = ToolParam::new(param_name, param_type, param_desc, is_required);
 
-        let mut server_pool = get_server_pool().lock().unwrap();
+        let mut server_pool = get_server_pool().lock().unwrap_or_else(|e| e.into_inner());
         if let Some(server) = server_pool.get_mut(&server_id) {
             match server.add_tool_param(&tool_name, params) {
                 Ok(_) => 0,
@@ -273,7 +279,7 @@ pub extern "C" fn qi_mcp_register_resource(
 
         let resource = McpResource::new(uri, name, description, kind);
 
-        let mut server_pool = get_server_pool().lock().unwrap();
+        let mut server_pool = get_server_pool().lock().unwrap_or_else(|e| e.into_inner());
         if let Some(server) = server_pool.get_mut(&server_id) {
             match server.register_resource(resource) {
                 Ok(_) => 0,
@@ -316,7 +322,7 @@ pub extern "C" fn qi_mcp_register_prompt(
 
         let prompt = McpPrompt::new(name, description, template);
 
-        let mut server_pool = get_server_pool().lock().unwrap();
+        let mut server_pool = get_server_pool().lock().unwrap_or_else(|e| e.into_inner());
         if let Some(server) = server_pool.get_mut(&server_id) {
             match server.register_prompt(prompt) {
                 Ok(_) => 0,
@@ -336,7 +342,7 @@ pub extern "C" fn qi_mcp_register_prompt(
 /// 返回: 0 成功, -1 失败
 #[no_mangle]
 pub extern "C" fn qi_mcp_start_server(server_id: i64) -> i32 {
-    let mut server_pool = get_server_pool().lock().unwrap();
+    let mut server_pool = get_server_pool().lock().unwrap_or_else(|e| e.into_inner());
     if let Some(server) = server_pool.get_mut(&server_id) {
         match server.start() {
             Ok(_) => 0,
@@ -355,7 +361,7 @@ pub extern "C" fn qi_mcp_start_server(server_id: i64) -> i32 {
 /// 返回: 0 成功, -1 失败
 #[no_mangle]
 pub extern "C" fn qi_mcp_stop_server(server_id: i64) -> i32 {
-    let mut server_pool = get_server_pool().lock().unwrap();
+    let mut server_pool = get_server_pool().lock().unwrap_or_else(|e| e.into_inner());
     if let Some(server) = server_pool.get_mut(&server_id) {
         match server.stop() {
             Ok(_) => 0,
@@ -374,7 +380,7 @@ pub extern "C" fn qi_mcp_stop_server(server_id: i64) -> i32 {
 /// 返回: JSON字符串 (需要调用 qi_mcp_free_string 释放), NULL 失败
 #[no_mangle]
 pub extern "C" fn qi_mcp_get_server_info(server_id: i64) -> *mut c_char {
-    let server_pool = get_server_pool().lock().unwrap();
+    let server_pool = get_server_pool().lock().unwrap_or_else(|e| e.into_inner());
     if let Some(server) = server_pool.get(&server_id) {
         let info = server.server_info();
         let json_str = info.to_string();
@@ -392,7 +398,7 @@ pub extern "C" fn qi_mcp_get_server_info(server_id: i64) -> *mut c_char {
 /// 返回: JSON字符串 (需要调用 qi_mcp_free_string 释放), NULL 失败
 #[no_mangle]
 pub extern "C" fn qi_mcp_list_tools(server_id: i64) -> *mut c_char {
-    let server_pool = get_server_pool().lock().unwrap();
+    let server_pool = get_server_pool().lock().unwrap_or_else(|e| e.into_inner());
     if let Some(server) = server_pool.get(&server_id) {
         let tools = server.list_tools();
         let json_str = json!(tools).to_string();
@@ -410,7 +416,7 @@ pub extern "C" fn qi_mcp_list_tools(server_id: i64) -> *mut c_char {
 /// 返回: JSON字符串 (需要调用 qi_mcp_free_string 释放), NULL 失败
 #[no_mangle]
 pub extern "C" fn qi_mcp_list_resources(server_id: i64) -> *mut c_char {
-    let server_pool = get_server_pool().lock().unwrap();
+    let server_pool = get_server_pool().lock().unwrap_or_else(|e| e.into_inner());
     if let Some(server) = server_pool.get(&server_id) {
         let resources = server.list_resources();
         let json_str = json!(resources).to_string();
@@ -428,7 +434,7 @@ pub extern "C" fn qi_mcp_list_resources(server_id: i64) -> *mut c_char {
 /// 返回: JSON字符串 (需要调用 qi_mcp_free_string 释放), NULL 失败
 #[no_mangle]
 pub extern "C" fn qi_mcp_list_prompts(server_id: i64) -> *mut c_char {
-    let server_pool = get_server_pool().lock().unwrap();
+    let server_pool = get_server_pool().lock().unwrap_or_else(|e| e.into_inner());
     if let Some(server) = server_pool.get(&server_id) {
         let prompts = server.list_prompts();
         let json_str = json!(prompts).to_string();
@@ -466,7 +472,7 @@ pub extern "C" fn qi_mcp_call_tool(
             Err(_) => return std::ptr::null_mut(),
         };
 
-        let server_pool = get_server_pool().lock().unwrap();
+        let server_pool = get_server_pool().lock().unwrap_or_else(|e| e.into_inner());
         if let Some(server) = server_pool.get(&server_id) {
             match server.call_tool(&tool_name, &params) {
                 Ok(result) => {
@@ -509,7 +515,7 @@ pub extern "C" fn qi_mcp_get_prompt(
             Err(_) => return std::ptr::null_mut(),
         };
 
-        let server_pool = get_server_pool().lock().unwrap();
+        let server_pool = get_server_pool().lock().unwrap_or_else(|e| e.into_inner());
         if let Some(server) = server_pool.get(&server_id) {
             match server.get_prompt(&prompt_name) {
                 Ok(prompt) => match prompt.render(&params) {
@@ -532,7 +538,7 @@ pub extern "C" fn qi_mcp_get_prompt(
 /// 返回: 1 运行中, 0 未运行, -1 失败
 #[no_mangle]
 pub extern "C" fn qi_mcp_is_running(server_id: i64) -> i32 {
-    let server_pool = get_server_pool().lock().unwrap();
+    let server_pool = get_server_pool().lock().unwrap_or_else(|e| e.into_inner());
     if let Some(server) = server_pool.get(&server_id) {
         if server.is_running() {
             1
@@ -552,7 +558,7 @@ pub extern "C" fn qi_mcp_is_running(server_id: i64) -> i32 {
 /// 返回: 0 成功, -1 失败
 #[no_mangle]
 pub extern "C" fn qi_mcp_destroy_server(server_id: i64) -> i32 {
-    let mut server_pool = get_server_pool().lock().unwrap();
+    let mut server_pool = get_server_pool().lock().unwrap_or_else(|e| e.into_inner());
     if server_pool.remove(&server_id).is_some() {
         0
     } else {
@@ -582,7 +588,7 @@ pub extern "C" fn qi_mcp_set_resource_text_content(
         let uri = CStr::from_ptr(resource_uri).to_string_lossy().to_string();
         let content = CStr::from_ptr(content).to_string_lossy().to_string();
 
-        let mut server_pool = get_server_pool().lock().unwrap();
+        let mut server_pool = get_server_pool().lock().unwrap_or_else(|e| e.into_inner());
         if let Some(server) = server_pool.get_mut(&server_id) {
             match server.set_resource_text(&uri, content) {
                 Ok(_) => 0,
@@ -622,7 +628,7 @@ pub extern "C" fn qi_mcp_set_resource_json_content(
             Err(_) => return -1,
         };
 
-        let mut server_pool = get_server_pool().lock().unwrap();
+        let mut server_pool = get_server_pool().lock().unwrap_or_else(|e| e.into_inner());
         if let Some(server) = server_pool.get_mut(&server_id) {
             match server.set_resource_json(&uri, json_value) {
                 Ok(_) => 0,
@@ -654,7 +660,7 @@ pub extern "C" fn qi_mcp_read_resource_text(
     unsafe {
         let uri = CStr::from_ptr(resource_uri).to_string_lossy().to_string();
 
-        let server_pool = get_server_pool().lock().unwrap();
+        let server_pool = get_server_pool().lock().unwrap_or_else(|e| e.into_inner());
         if let Some(server) = server_pool.get(&server_id) {
             match server.read_resource_text(&uri) {
                 Ok(text) => crate::stdlib::qi_str::rc_cstr_from_str(text),
@@ -686,7 +692,7 @@ pub extern "C" fn qi_mcp_read_resource_json(
     unsafe {
         let uri = CStr::from_ptr(resource_uri).to_string_lossy().to_string();
 
-        let server_pool = get_server_pool().lock().unwrap();
+        let server_pool = get_server_pool().lock().unwrap_or_else(|e| e.into_inner());
         if let Some(server) = server_pool.get(&server_id) {
             match server.read_resource_json(&uri) {
                 Ok(json) => {
@@ -723,7 +729,7 @@ pub extern "C" fn qi_mcp_set_tool_callback(
         let tool_name = CStr::from_ptr(tool_name).to_string_lossy().to_string();
         let callback_id = CStr::from_ptr(callback_id).to_string_lossy().to_string();
 
-        let mut server_pool = get_server_pool().lock().unwrap();
+        let mut server_pool = get_server_pool().lock().unwrap_or_else(|e| e.into_inner());
         if let Some(server) = server_pool.get_mut(&server_id) {
             match server.set_tool_callback_id(&tool_name, callback_id) {
                 Ok(_) => 0,
@@ -758,7 +764,7 @@ pub extern "C" fn qi_mcp_set_tool_callback_ptr(
         let tool_name = CStr::from_ptr(tool_name).to_string_lossy().to_string();
         let ptr_val = closure_obj as usize;
 
-        let mut server_pool = get_server_pool().lock().unwrap();
+        let mut server_pool = get_server_pool().lock().unwrap_or_else(|e| e.into_inner());
         if let Some(server) = server_pool.get_mut(&server_id) {
             match server.set_tool_callback_ptr(&tool_name, ptr_val) {
                 Ok(_) => 0,
@@ -800,7 +806,7 @@ pub extern "C" fn qi_mcp_set_tool_schema(
             Err(_) => return -1,
         };
 
-        let mut server_pool = get_server_pool().lock().unwrap();
+        let mut server_pool = get_server_pool().lock().unwrap_or_else(|e| e.into_inner());
         if let Some(server) = server_pool.get_mut(&server_id) {
             match server.set_tool_raw_schema(&tool_name, schema) {
                 Ok(_) => 0,
@@ -826,7 +832,7 @@ pub extern "C" fn qi_mcp_set_tool_schema(
 pub extern "C" fn qi_mcp_serve_stdio(server_id: i64) -> i32 {
     // 验证服务器存在
     {
-        let server_pool = get_server_pool().lock().unwrap();
+        let server_pool = get_server_pool().lock().unwrap_or_else(|e| e.into_inner());
         if !server_pool.contains_key(&server_id) {
             eprintln!("[qi-mcp] 服务器 {} 不存在", server_id);
             return -1;
@@ -841,7 +847,9 @@ pub extern "C" fn qi_mcp_serve_stdio(server_id: i64) -> i32 {
     // 实现：在 serve 循环本体里，所有写操作都通过 STDIO_WRITER 锁完成，
     // 这样工具回调（也在此线程）同样拿锁写通知，不会穿插。
     {
-        let mut w = get_stdio_write_lock().lock().unwrap();
+        let mut w = get_stdio_write_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         // 使用一个 channel 方式：写入 BufWriter 包装 stdout
         // 因为 StdoutLock 有生命期限制，使用 std::io::stdout()（没有锁，每次flush前拿临时锁）
         *w = Some(Box::new(std::io::stdout()));
@@ -879,7 +887,9 @@ pub extern "C" fn qi_mcp_serve_stdio(server_id: i64) -> i32 {
                 });
                 let err_str = err_resp.to_string();
                 {
-                    let mut w = get_stdio_write_lock().lock().unwrap();
+                    let mut w = get_stdio_write_lock()
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
                     if let Some(writer) = w.as_mut() {
                         let _ = writeln!(writer, "{}", err_str);
                         let _ = writer.flush();
@@ -917,7 +927,9 @@ pub extern "C" fn qi_mcp_serve_stdio(server_id: i64) -> i32 {
 
         if let Some(resp) = response {
             let resp_str = resp.to_string();
-            let mut w = get_stdio_write_lock().lock().unwrap();
+            let mut w = get_stdio_write_lock()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             if let Some(writer) = w.as_mut() {
                 if let Err(e) = writeln!(writer, "{}", resp_str) {
                     eprintln!("[qi-mcp] stdout 写入错误: {}", e);
@@ -934,7 +946,9 @@ pub extern "C" fn qi_mcp_serve_stdio(server_id: i64) -> i32 {
 
     // 清理写锁
     {
-        let mut w = get_stdio_write_lock().lock().unwrap();
+        let mut w = get_stdio_write_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         *w = None;
     }
 
@@ -1178,7 +1192,9 @@ fn handle_http_connection(
         // 创建推送通道并注册
         let (tx, rx) = mpsc::channel::<String>();
         {
-            let mut reg = get_sse_channel_registry().lock().unwrap();
+            let mut reg = get_sse_channel_registry()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             reg.insert(session_id_get.clone(), tx);
         }
 
@@ -1212,7 +1228,9 @@ fn handle_http_connection(
 
         // 清理注册表
         {
-            let mut reg = get_sse_channel_registry().lock().unwrap();
+            let mut reg = get_sse_channel_registry()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             reg.remove(&session_id_get);
         }
         return;
@@ -1231,7 +1249,7 @@ fn handle_http_connection(
 
     // Register session (idempotent)
     {
-        let mut reg = session_registry.lock().unwrap();
+        let mut reg = session_registry.lock().unwrap_or_else(|e| e.into_inner());
         reg.entry(session_id.clone()).or_insert(true);
     }
 
@@ -1303,7 +1321,7 @@ fn handle_http_connection(
 pub extern "C" fn qi_mcp_serve_http(server_id: i64, host: *const c_char, port: i64) -> i32 {
     // 验证服务器存在
     {
-        let server_pool = get_server_pool().lock().unwrap();
+        let server_pool = get_server_pool().lock().unwrap_or_else(|e| e.into_inner());
         if !server_pool.contains_key(&server_id) {
             eprintln!("[qi-mcp-http] 服务器 {} 不存在", server_id);
             return -1;
@@ -1365,7 +1383,7 @@ fn handle_request(
 
     match method {
         "initialize" => {
-            let server_pool = get_server_pool().lock().unwrap();
+            let server_pool = get_server_pool().lock().unwrap_or_else(|e| e.into_inner());
             let server = server_pool.get(&server_id)?;
 
             let has_tools = !server.list_tools().is_empty();
@@ -1413,7 +1431,7 @@ fn handle_request(
         })),
 
         "tools/list" => {
-            let server_pool = get_server_pool().lock().unwrap();
+            let server_pool = get_server_pool().lock().unwrap_or_else(|e| e.into_inner());
             let server = match server_pool.get(&server_id) {
                 Some(s) => s,
                 None => return Some(error_response(id_val, -32603, "Server not found")),
@@ -1450,7 +1468,7 @@ fn handle_request(
         }
 
         "resources/list" => {
-            let server_pool = get_server_pool().lock().unwrap();
+            let server_pool = get_server_pool().lock().unwrap_or_else(|e| e.into_inner());
             let server = match server_pool.get(&server_id) {
                 Some(s) => s,
                 None => return Some(error_response(id_val, -32603, "Server not found")),
@@ -1469,7 +1487,7 @@ fn handle_request(
                 None => return Some(error_response(id_val, -32602, "Missing uri")),
             };
 
-            let server_pool = get_server_pool().lock().unwrap();
+            let server_pool = get_server_pool().lock().unwrap_or_else(|e| e.into_inner());
             let server = match server_pool.get(&server_id) {
                 Some(s) => s,
                 None => return Some(error_response(id_val, -32603, "Server not found")),
@@ -1509,7 +1527,7 @@ fn handle_request(
         }
 
         "prompts/list" => {
-            let server_pool = get_server_pool().lock().unwrap();
+            let server_pool = get_server_pool().lock().unwrap_or_else(|e| e.into_inner());
             let server = match server_pool.get(&server_id) {
                 Some(s) => s,
                 None => return Some(error_response(id_val, -32603, "Server not found")),
@@ -1537,7 +1555,7 @@ fn handle_request(
                 }
             }
 
-            let server_pool = get_server_pool().lock().unwrap();
+            let server_pool = get_server_pool().lock().unwrap_or_else(|e| e.into_inner());
             let server = match server_pool.get(&server_id) {
                 Some(s) => s,
                 None => return Some(error_response(id_val, -32603, "Server not found")),
@@ -1569,7 +1587,7 @@ fn handle_request(
                 .unwrap_or("info")
                 .to_string();
             {
-                let mut pool = get_server_pool().lock().unwrap();
+                let mut pool = get_server_pool().lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(srv) = pool.get_mut(&server_id) {
                     srv.log_level = level.clone();
                 }
@@ -1612,7 +1630,7 @@ fn error_response(id: &JsonValue, code: i64, message: &str) -> JsonValue {
 fn invoke_tool(server_id: i64, tool_name: &str, arguments: &JsonValue) -> Result<String, String> {
     // 获取工具的回调指针 (Qi 闭包对象地址)
     let closure_ptr = {
-        let server_pool = get_server_pool().lock().unwrap();
+        let server_pool = get_server_pool().lock().unwrap_or_else(|e| e.into_inner());
         if let Some(server) = server_pool.get(&server_id) {
             match server.get_tool(tool_name) {
                 Ok(tool) => tool.callback_ptr,
@@ -1674,7 +1692,7 @@ fn invoke_tool(server_id: i64, tool_name: &str, arguments: &JsonValue) -> Result
         HashMap::new()
     };
 
-    let server_pool = get_server_pool().lock().unwrap();
+    let server_pool = get_server_pool().lock().unwrap_or_else(|e| e.into_inner());
     if let Some(server) = server_pool.get(&server_id) {
         match server.call_tool(tool_name, &params_map) {
             Ok(result) => Ok(result.to_string()),
@@ -1711,7 +1729,7 @@ pub extern "C" fn qi_mcp_free_string(s: *mut c_char) {
 #[no_mangle]
 pub extern "C" fn qi_mcp_notify_tools_changed(server_id: i64) -> i32 {
     {
-        let pool = get_server_pool().lock().unwrap();
+        let pool = get_server_pool().lock().unwrap_or_else(|e| e.into_inner());
         if !pool.contains_key(&server_id) {
             return -1;
         }
@@ -1733,7 +1751,7 @@ pub extern "C" fn qi_mcp_notify_tools_changed(server_id: i64) -> i32 {
 #[no_mangle]
 pub extern "C" fn qi_mcp_notify_resources_changed(server_id: i64) -> i32 {
     {
-        let pool = get_server_pool().lock().unwrap();
+        let pool = get_server_pool().lock().unwrap_or_else(|e| e.into_inner());
         if !pool.contains_key(&server_id) {
             return -1;
         }
@@ -1755,7 +1773,7 @@ pub extern "C" fn qi_mcp_notify_resources_changed(server_id: i64) -> i32 {
 #[no_mangle]
 pub extern "C" fn qi_mcp_notify_prompts_changed(server_id: i64) -> i32 {
     {
-        let pool = get_server_pool().lock().unwrap();
+        let pool = get_server_pool().lock().unwrap_or_else(|e| e.into_inner());
         if !pool.contains_key(&server_id) {
             return -1;
         }
@@ -1786,7 +1804,7 @@ pub extern "C" fn qi_mcp_log_message(
         return -2;
     }
     {
-        let pool = get_server_pool().lock().unwrap();
+        let pool = get_server_pool().lock().unwrap_or_else(|e| e.into_inner());
         if !pool.contains_key(&server_id) {
             return -1;
         }
@@ -1826,7 +1844,7 @@ pub extern "C" fn qi_mcp_notify_progress(
         return -2;
     }
     {
-        let pool = get_server_pool().lock().unwrap();
+        let pool = get_server_pool().lock().unwrap_or_else(|e| e.into_inner());
         if !pool.contains_key(&server_id) {
             return -1;
         }

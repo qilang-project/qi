@@ -274,7 +274,10 @@ impl VariableInspector {
         let info = self.create_variable_info(name, value)?;
 
         {
-            let mut registry = self.variable_registry.lock().unwrap();
+            let mut registry = self
+                .variable_registry
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             registry.insert(name.to_string(), info);
         }
 
@@ -291,7 +294,10 @@ impl VariableInspector {
             .as_micros() as u64;
 
         {
-            let registry = self.variable_registry.lock().unwrap();
+            let registry = self
+                .variable_registry
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             if let Some(variable) = registry.get(name) {
                 let mut result = self.create_inspection_result(variable, 0)?;
 
@@ -326,7 +332,10 @@ impl VariableInspector {
 
     /// Update a registered variable's value
     pub fn update_variable(&self, name: &str, new_value: &dyn VariableValue) -> RuntimeResult<()> {
-        let mut registry = self.variable_registry.lock().unwrap();
+        let mut registry = self
+            .variable_registry
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
 
         if let Some(variable) = registry.get_mut(name) {
             // Create snapshot if change tracking is enabled
@@ -364,14 +373,20 @@ impl VariableInspector {
 
     /// List all registered variables
     pub fn list_variables(&self) -> RuntimeResult<Vec<String>> {
-        let registry = self.variable_registry.lock().unwrap();
+        let registry = self
+            .variable_registry
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let names: Vec<String> = registry.keys().cloned().collect();
         Ok(names)
     }
 
     /// Get variable history
     pub fn get_variable_history(&self, name: &str) -> RuntimeResult<Vec<VariableSnapshot>> {
-        let registry = self.variable_registry.lock().unwrap();
+        let registry = self
+            .variable_registry
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
 
         if let Some(variable) = registry.get(name) {
             Ok(variable.history.clone())
@@ -385,7 +400,10 @@ impl VariableInspector {
 
     /// Unregister a variable
     pub fn unregister_variable(&self, name: &str) -> RuntimeResult<()> {
-        let mut registry = self.variable_registry.lock().unwrap();
+        let mut registry = self
+            .variable_registry
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
 
         if registry.remove(name).is_some() {
             self.debug
@@ -602,7 +620,10 @@ impl VariableInspector {
 
     /// Clear all registered variables
     pub fn clear_all_variables(&self) -> RuntimeResult<()> {
-        let mut registry = self.variable_registry.lock().unwrap();
+        let mut registry = self
+            .variable_registry
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let count = registry.len();
         registry.clear();
         self.debug
@@ -612,9 +633,12 @@ impl VariableInspector {
 
     /// Get inspector statistics
     pub fn get_statistics(&self) -> RuntimeResult<InspectorStats> {
-        let registry = self.variable_registry.lock().unwrap();
-        let type_cache = self.type_cache.lock().unwrap();
-        let memory_cache = self.memory_cache.lock().unwrap();
+        let registry = self
+            .variable_registry
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let type_cache = self.type_cache.lock().unwrap_or_else(|e| e.into_inner());
+        let memory_cache = self.memory_cache.lock().unwrap_or_else(|e| e.into_inner());
 
         Ok(InspectorStats {
             registered_variables: registry.len(),

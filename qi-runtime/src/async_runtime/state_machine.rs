@@ -117,7 +117,11 @@ pub extern "C" fn qi_future_is_ready(fut: *mut Future) -> i32 {
         return 0;
     }
     unsafe {
-        let st = (*fut).state.lock().unwrap().clone();
+        let st = (*fut)
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         matches!(st, FutureState::Completed | FutureState::Failed) as i32
     }
 }
@@ -134,7 +138,12 @@ pub extern "C" fn qi_future_value_i64(fut: *mut Future) -> i64 {
         return 0;
     }
     unsafe {
-        match (*fut).value.lock().unwrap().clone() {
+        match (*fut)
+            .value
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
             Some(FutureValue::Integer(v)) => v,
             _ => 0,
         }
@@ -147,7 +156,12 @@ pub extern "C" fn qi_future_value_f64(fut: *mut Future) -> f64 {
         return 0.0;
     }
     unsafe {
-        match (*fut).value.lock().unwrap().clone() {
+        match (*fut)
+            .value
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
             Some(FutureValue::Float(v)) => v,
             _ => 0.0,
         }
@@ -160,7 +174,12 @@ pub extern "C" fn qi_future_value_bool(fut: *mut Future) -> i32 {
         return 0;
     }
     unsafe {
-        match (*fut).value.lock().unwrap().clone() {
+        match (*fut)
+            .value
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
             Some(FutureValue::Boolean(v)) => v as i32,
             _ => 0,
         }
@@ -175,7 +194,12 @@ pub extern "C" fn qi_future_value_string(fut: *mut Future) -> *mut c_char {
         return crate::stdlib::qi_str::rc_cstr_from_str("");
     }
     unsafe {
-        match (*fut).value.lock().unwrap().clone() {
+        match (*fut)
+            .value
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
             Some(FutureValue::String(s)) => crate::stdlib::qi_str::rc_cstr_from_string(s),
             _ => crate::stdlib::qi_str::rc_cstr_from_str(""),
         }
@@ -188,7 +212,12 @@ pub extern "C" fn qi_future_value_ptr(fut: *mut Future) -> *mut u8 {
         return std::ptr::null_mut();
     }
     unsafe {
-        match (*fut).value.lock().unwrap().clone() {
+        match (*fut)
+            .value
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
             Some(FutureValue::Pointer(p)) => p,
             _ => std::ptr::null_mut(),
         }

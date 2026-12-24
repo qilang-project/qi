@@ -1306,7 +1306,7 @@ pub extern "C" fn qi_web_router_register(
     if mi < 0 {
         return -1;
     }
-    let mut state = router_writer().lock().unwrap();
+    let mut state = router_writer().lock().unwrap_or_else(|e| e.into_inner());
     let mut cur: &mut RouteNode = &mut state.draft;
     for raw_seg in path.split(|&b| b == b'/').filter(|s| !s.is_empty()) {
         // 注册端也解码：与匹配端保持同一「已解码」规范空间。中文路由通常本就是

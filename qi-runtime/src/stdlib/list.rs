@@ -49,7 +49,7 @@ fn next_list_id() -> u64 {
 
 fn register_list(value: ListValue) -> i64 {
     let id = next_list_id();
-    let mut lists = LISTS.write().unwrap();
+    let mut lists = LISTS.write().unwrap_or_else(|e| e.into_inner());
     lists
         .get_or_insert_with(ListRegistry::default)
         .insert(id, value);
@@ -66,7 +66,7 @@ fn with_list<R>(list_id: i64, f: impl FnOnce(&ListValue) -> R) -> Option<R> {
     if list_id <= 0 {
         return None;
     }
-    let lists = LISTS.read().unwrap();
+    let lists = LISTS.read().unwrap_or_else(|e| e.into_inner());
     lists.as_ref()?.get(&(list_id as u64)).map(f)
 }
 
@@ -75,7 +75,7 @@ fn with_list_mut<R>(list_id: i64, f: impl FnOnce(&mut ListValue) -> R) -> Option
     if list_id <= 0 {
         return None;
     }
-    let mut lists = LISTS.write().unwrap();
+    let mut lists = LISTS.write().unwrap_or_else(|e| e.into_inner());
     lists.as_mut()?.get_mut(&(list_id as u64)).map(f)
 }
 
@@ -494,7 +494,7 @@ pub extern "C" fn qi_list_free(list_id: i64) -> i64 {
         return 0;
     }
 
-    let mut lists = LISTS.write().unwrap();
+    let mut lists = LISTS.write().unwrap_or_else(|e| e.into_inner());
     if let Some(ref mut map) = *lists {
         map.remove(&(list_id as u64));
         return 1;

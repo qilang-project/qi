@@ -270,7 +270,10 @@ impl Profiler {
 
     /// Start a new profiling session
     pub fn start_profiling(&self, name: &str) -> super::RuntimeResult<()> {
-        let mut sessions = self.active_sessions.lock().unwrap();
+        let mut sessions = self
+            .active_sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
 
         if sessions.len() >= self.config.max_active_sessions {
             return Err(super::RuntimeError::debug_error(
@@ -306,7 +309,7 @@ impl Profiler {
 
         // Update global stats
         {
-            let mut stats = self.global_stats.lock().unwrap();
+            let mut stats = self.global_stats.lock().unwrap_or_else(|e| e.into_inner());
             stats.total_sessions += 1;
         }
 
@@ -317,7 +320,10 @@ impl Profiler {
 
     /// Stop a profiling session and generate profile data
     pub fn stop_profiling(&self, name: &str) -> super::RuntimeResult<ProfileData> {
-        let mut sessions = self.active_sessions.lock().unwrap();
+        let mut sessions = self
+            .active_sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
 
         let session = sessions.remove(name).ok_or_else(|| {
             super::RuntimeError::debug_error(
@@ -359,7 +365,10 @@ impl Profiler {
 
         // Store completed profile
         {
-            let mut completed = self.completed_data.lock().unwrap();
+            let mut completed = self
+                .completed_data
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             completed.push(profile_data.clone());
 
             // Limit completed profiles
@@ -370,7 +379,7 @@ impl Profiler {
 
         // Update global stats
         {
-            let mut stats = self.global_stats.lock().unwrap();
+            let mut stats = self.global_stats.lock().unwrap_or_else(|e| e.into_inner());
             stats.total_profiles += 1;
             stats.total_profiling_time_us += total_duration;
         }
@@ -396,7 +405,10 @@ impl Profiler {
         session_name: &str,
         function_name: &str,
     ) -> super::RuntimeResult<()> {
-        let mut sessions = self.active_sessions.lock().unwrap();
+        let mut sessions = self
+            .active_sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
 
         if let Some(session) = sessions.get_mut(session_name) {
             let entry_time = SystemTime::now()
@@ -429,7 +441,10 @@ impl Profiler {
         session_name: &str,
         function_name: &str,
     ) -> super::RuntimeResult<()> {
-        let mut sessions = self.active_sessions.lock().unwrap();
+        let mut sessions = self
+            .active_sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
 
         if let Some(session) = sessions.get_mut(session_name) {
             if let Some(function_call) = session.call_stack.pop() {
@@ -478,7 +493,10 @@ impl Profiler {
 
     /// Get all completed profile data
     pub fn get_all_data(&self) -> Vec<ProfileData> {
-        self.completed_data.lock().unwrap().clone()
+        self.completed_data
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// Get profile data by name
@@ -494,17 +512,23 @@ impl Profiler {
     /// Clear all profiling data
     pub fn clear_all_data(&self) -> super::RuntimeResult<()> {
         {
-            let mut sessions = self.active_sessions.lock().unwrap();
+            let mut sessions = self
+                .active_sessions
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             sessions.clear();
         }
 
         {
-            let mut completed = self.completed_data.lock().unwrap();
+            let mut completed = self
+                .completed_data
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             completed.clear();
         }
 
         {
-            let mut stats = self.global_stats.lock().unwrap();
+            let mut stats = self.global_stats.lock().unwrap_or_else(|e| e.into_inner());
             *stats = GlobalStats::default();
         }
 
@@ -514,9 +538,15 @@ impl Profiler {
 
     /// Get profiler statistics
     pub fn get_statistics(&self) -> super::RuntimeResult<ProfilerStats> {
-        let sessions = self.active_sessions.lock().unwrap();
-        let completed = self.completed_data.lock().unwrap();
-        let global_stats = self.global_stats.lock().unwrap();
+        let sessions = self
+            .active_sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let completed = self
+            .completed_data
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let global_stats = self.global_stats.lock().unwrap_or_else(|e| e.into_inner());
 
         Ok(ProfilerStats {
             active_sessions: sessions.len(),

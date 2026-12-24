@@ -233,7 +233,11 @@ pub extern "C" fn qi_subprocess_is_alive(handle: i64) -> i64 {
 /// 结束子进程并从注册表移除。成功 1，失败 0。
 #[no_mangle]
 pub extern "C" fn qi_subprocess_terminate(handle: i64) -> i64 {
-    let cell = match registry().lock().unwrap().remove(&handle) {
+    let cell = match registry()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&handle)
+    {
         Some(c) => c,
         None => return 0,
     };

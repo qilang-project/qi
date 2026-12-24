@@ -113,6 +113,13 @@ fn pkg_symbol_name(pkg: Option<&str>, name: &str, arity: usize) -> String {
     }
 }
 
+/// 单个源文件收集到的导入别名映射（按 `(source_path, package_name)` 隔离）。
+#[derive(Clone, Default)]
+struct ProgramAliasMap {
+    import_alias: HashMap<String, String>,
+    pkg_alias: HashMap<String, String>,
+}
+
 struct CodegenBackend<'ctx> {
     ctx: &'ctx Context,
     /// DWARF 调试信息状态（None = 本次编译不生成调试信息）。
@@ -139,11 +146,16 @@ struct CodegenBackend<'ctx> {
     struct_llvm: Vec<StructType<'ctx>>,
     /// 标准库模块注册表（中文模块.方法 → FFI 名 + 签名）。
     registry_map: ModuleRegistry,
-    /// 导入别名 → 标准库模块名。如 `导入 标准库.输入输出 作为 IO` → IO→输入输出。
+    /// 当前文件的导入别名 → 标准库模块名。如 `导入 标准库.输入输出 作为 IO` → IO→输入输出。
     import_alias: HashMap<String, String>,
-    /// 用户包别名 → 包名。如 `导入 Web.持久会话 作为 会话存储` → 会话存储→"Web.持久会话"。
+    /// 当前文件的用户包别名 → 包名。如 `导入 Web.持久会话 作为 会话存储` → 会话存储→"Web.持久会话"。
     /// `别名.函数()` 靠它定位到正确的包，不受同名模块干扰。
     pkg_alias: HashMap<String, String>,
+    /// 编译单元级回退别名表（供同包无导入自动并入文件及合成助手使用）。
+    global_import_alias: HashMap<String, String>,
+    global_pkg_alias: HashMap<String, String>,
+    /// 按 `(source_path, package_name)` 隔离的每文件导入别名表，避免跨文件同名别名互相覆盖。
+    program_aliases: HashMap<(Option<String>, Option<String>), ProgramAliasMap>,
     /// 模块顶层全局变量 / 常量：名字 → (LLVM global, Qi 类型)。跨文件合并编译，同名幂等。
     global_vars: HashMap<String, (GlobalValue<'ctx>, QiType)>,
     /// 已在 main 序言初始化过的全局名（防重复 store）。
@@ -269,6 +281,9 @@ impl<'ctx> CodegenBackend<'ctx> {
             registry_map: ModuleRegistry::new(),
             import_alias: HashMap::new(),
             pkg_alias: HashMap::new(),
+            global_import_alias: HashMap::new(),
+            global_pkg_alias: HashMap::new(),
+            program_aliases: HashMap::new(),
             global_vars: HashMap::new(),
             initialized_globals: std::collections::HashSet::new(),
             pending_closures: Vec::new(),
@@ -384,14 +399,46 @@ impl<'ctx> CodegenBackend<'ctx> {
         self.current_file = file;
     }
 
+    /// 切换包与文件上下文，并同步激活该文件作用域的导入别名表。
+    ///
+    /// 以编译单元级回退表为底、再用本文件显式声明的别名覆盖：
+    /// - 不同文件对同名模块/别名（如 A 写 `导入 标准库.进程统计 作为 进程`、
+    ///   B 写 `导入 标准库.进程`）互不覆盖；
+    /// - 同包无导入自动并入文件及合成助手仍能回退解析公共别名。
+    pub(super) fn activate_program_context(&mut self, pkg: Option<String>, file: Option<String>) {
+        self.set_current_pkg(pkg.clone());
+        self.set_current_file(file.clone());
+
+        let mut active_import = self.global_import_alias.clone();
+        let mut active_pkg = self.global_pkg_alias.clone();
+
+        if let Some(local) = self.program_aliases.get(&(file, pkg)) {
+            for (k, v) in &local.import_alias {
+                active_import.insert(k.clone(), v.clone());
+                if !local.pkg_alias.contains_key(k) {
+                    active_pkg.remove(k);
+                }
+            }
+            for (k, v) in &local.pkg_alias {
+                active_pkg.insert(k.clone(), v.clone());
+                if !local.import_alias.contains_key(k) {
+                    active_import.remove(k);
+                }
+            }
+        }
+
+        self.symbol.stdlib_aliases = active_import.clone();
+        self.symbol.pkg_alias = active_pkg.clone();
+        self.import_alias = active_import;
+        self.pkg_alias = active_pkg;
+    }
+
     /// **每一趟 per-program 遍历都用这个**，不要单独调 设当前包。
     ///
-    /// 包和文件必须一起设：有十几趟遍历，逐个记得设两样必然漏一趟，
-    /// 而漏了不报错 —— 只是那一趟里私有符号名算错，症状是「函数找不到」
-    /// 或者更糟：链到了另一个文件的同名函数。
+    /// 包、文件与该文件的导入别名表必须一起设：有十几趟遍历，逐个记得设必然漏一趟，
+    /// 而漏了不报错 —— 只是那一趟里私有符号名或导入别名算错。
     pub(super) fn set_current_program(&mut self, p: &crate::parser::ast::Program) {
-        self.set_current_pkg(p.package_name.clone());
-        self.set_current_file(p.source_path.clone());
+        self.activate_program_context(p.package_name.clone(), p.source_path.clone());
     }
 
     /// 文件作用域的私有符号名。

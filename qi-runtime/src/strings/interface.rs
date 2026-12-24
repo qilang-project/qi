@@ -206,7 +206,7 @@ impl StringInterface {
 
     /// Compare two strings
     pub fn compare(&self, a: &str, b: &str) -> RuntimeResult<i32> {
-        let config = self.config.lock().unwrap();
+        let config = self.config.lock().unwrap_or_else(|e| e.into_inner());
         let result = if config.case_sensitive {
             a.cmp(b)
         } else {
@@ -312,7 +312,7 @@ impl StringInterface {
 
     /// Check if string contains another string
     pub fn contains(&self, text: &str, pattern: &str) -> RuntimeResult<bool> {
-        let config = self.config.lock().unwrap();
+        let config = self.config.lock().unwrap_or_else(|e| e.into_inner());
         let result = if config.case_sensitive {
             text.contains(pattern)
         } else {
@@ -328,7 +328,7 @@ impl StringInterface {
 
     /// Check if string starts with prefix
     pub fn starts_with(&self, text: &str, prefix: &str) -> RuntimeResult<bool> {
-        let config = self.config.lock().unwrap();
+        let config = self.config.lock().unwrap_or_else(|e| e.into_inner());
         let result = if config.case_sensitive {
             text.starts_with(prefix)
         } else {
@@ -344,7 +344,7 @@ impl StringInterface {
 
     /// Check if string ends with suffix
     pub fn ends_with(&self, text: &str, suffix: &str) -> RuntimeResult<bool> {
-        let config = self.config.lock().unwrap();
+        let config = self.config.lock().unwrap_or_else(|e| e.into_inner());
         let result = if config.case_sensitive {
             text.ends_with(suffix)
         } else {
@@ -392,51 +392,51 @@ impl StringInterface {
 
     /// Get string statistics
     pub fn get_stats(&self) -> RuntimeResult<StringStats> {
-        let stats = self.stats.lock().unwrap();
+        let stats = self.stats.lock().unwrap_or_else(|e| e.into_inner());
         Ok(stats.clone())
     }
 
     /// Reset statistics
     pub fn reset_stats(&self) -> RuntimeResult<()> {
-        let mut stats = self.stats.lock().unwrap();
+        let mut stats = self.stats.lock().unwrap_or_else(|e| e.into_inner());
         *stats = StringStats::default();
         Ok(())
     }
 
     /// Clear cache
     pub fn clear_cache(&self) -> RuntimeResult<()> {
-        let mut cache = self.cache.lock().unwrap();
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         *cache = StringCache::default();
         Ok(())
     }
 
     /// Get configuration
     pub fn get_config(&self) -> RuntimeResult<StringConfig> {
-        let config = self.config.lock().unwrap();
+        let config = self.config.lock().unwrap_or_else(|e| e.into_inner());
         Ok(config.clone())
     }
 
     /// Update configuration
     pub fn update_config(&self, config: StringConfig) -> RuntimeResult<()> {
-        *self.config.lock().unwrap() = config;
+        *self.config.lock().unwrap_or_else(|e| e.into_inner()) = config;
         Ok(())
     }
 
     /// Set case sensitivity
     pub fn set_case_sensitive(&self, enabled: bool) -> RuntimeResult<()> {
-        self.config.lock().unwrap().case_sensitive = enabled;
+        self.config.lock().unwrap_or_else(|e| e.into_inner()).case_sensitive = enabled;
         Ok(())
     }
 
     /// Set locale
     pub fn set_locale(&self, locale: &str) -> RuntimeResult<()> {
-        self.config.lock().unwrap().locale = locale.to_string();
+        self.config.lock().unwrap_or_else(|e| e.into_inner()).locale = locale.to_string();
         Ok(())
     }
 
     /// Enable/disable caching
     pub fn set_caching_enabled(&self, enabled: bool) -> RuntimeResult<()> {
-        self.config.lock().unwrap().enable_caching = enabled;
+        self.config.lock().unwrap_or_else(|e| e.into_inner()).enable_caching = enabled;
         if !enabled {
             self.clear_cache()?;
         }
@@ -446,7 +446,7 @@ impl StringInterface {
     /// Private helper methods
 
     fn check_string_lengths(&self, strings: &[String]) -> RuntimeResult<()> {
-        let config = self.config.lock().unwrap();
+        let config = self.config.lock().unwrap_or_else(|e| e.into_inner());
         let total_length: usize = strings.iter().map(|s| s.len()).sum();
 
         if total_length > config.max_string_length {
@@ -460,7 +460,7 @@ impl StringInterface {
     }
 
     fn is_caching_enabled(&self) -> bool {
-        self.config.lock().unwrap().enable_caching
+        self.config.lock().unwrap_or_else(|e| e.into_inner()).enable_caching
     }
 
     fn create_concat_cache_key(&self, strings: &[String]) -> String {
@@ -468,15 +468,15 @@ impl StringInterface {
     }
 
     fn get_cached_concat(&self, key: &str) -> Option<String> {
-        let cache = self.cache.lock().unwrap();
+        let cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         cache.concatenations.get(key).cloned()
     }
 
     fn cache_concat_result(&self, key: &str, result: &str) {
-        let mut cache = self.cache.lock().unwrap();
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
 
         // Check cache size limit
-        if cache.size >= self.config.lock().unwrap().cache_size_limit {
+        if cache.size >= self.config.lock().unwrap_or_else(|e| e.into_inner()).cache_size_limit {
             // Simple LRU: clear all concatenations when limit is reached
             cache.concatenations.clear();
             cache.size = 0;
@@ -487,7 +487,7 @@ impl StringInterface {
     }
 
     fn record_operation(&self, operation: &str) {
-        let mut stats = self.stats.lock().unwrap();
+        let mut stats = self.stats.lock().unwrap_or_else(|e| e.into_inner());
         stats.total_operations += 1;
 
         match operation {
@@ -499,32 +499,32 @@ impl StringInterface {
     }
 
     fn record_characters_processed(&self, count: usize) {
-        let mut stats = self.stats.lock().unwrap();
+        let mut stats = self.stats.lock().unwrap_or_else(|e| e.into_inner());
         stats.total_characters += count as u64;
     }
 
     fn record_bytes_processed(&self, count: usize) {
-        let mut stats = self.stats.lock().unwrap();
+        let mut stats = self.stats.lock().unwrap_or_else(|e| e.into_inner());
         stats.total_bytes += count as u64;
     }
 
     fn record_cache_hit(&self) {
-        let mut stats = self.stats.lock().unwrap();
+        let mut stats = self.stats.lock().unwrap_or_else(|e| e.into_inner());
         stats.cache_hits += 1;
     }
 
     fn record_cache_miss(&self) {
-        let mut stats = self.stats.lock().unwrap();
+        let mut stats = self.stats.lock().unwrap_or_else(|e| e.into_inner());
         stats.cache_misses += 1;
     }
 
     fn record_case_conversion(&self) {
-        let mut stats = self.stats.lock().unwrap();
+        let mut stats = self.stats.lock().unwrap_or_else(|e| e.into_inner());
         stats.case_conversions += 1;
     }
 
     fn record_encoding_conversion(&self) {
-        let mut stats = self.stats.lock().unwrap();
+        let mut stats = self.stats.lock().unwrap_or_else(|e| e.into_inner());
         stats.encoding_conversions += 1;
     }
 }

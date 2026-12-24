@@ -87,7 +87,7 @@ pub extern "C" fn qi_closure_intern(fn_ptr: *const c_void) -> *mut c_void {
     let cache = IMMORTAL_CLOSURE_CACHE
         .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
     let key = fn_ptr as usize;
-    let mut m = cache.lock().unwrap();
+    let mut m = cache.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(&data) = m.get(&key) {
         return data as *mut c_void;
     }

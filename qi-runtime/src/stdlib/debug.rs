@@ -174,7 +174,7 @@ impl DebugModule {
         file: Option<&str>,
         line: Option<u32>,
     ) -> RuntimeResult<()> {
-        let config = self.config.lock().unwrap();
+        let config = self.config.lock().unwrap_or_else(|e| e.into_inner());
 
         if level < config.min_level {
             return Ok(());
@@ -201,13 +201,13 @@ impl DebugModule {
 
         // Update statistics
         {
-            let mut stats = self.statistics.lock().unwrap();
+            let mut stats = self.statistics.lock().unwrap_or_else(|e| e.into_inner());
             *stats.entry(level).or_insert(0) += 1;
         }
 
         // Store entry
         {
-            let mut entries = self.log_entries.lock().unwrap();
+            let mut entries = self.log_entries.lock().unwrap_or_else(|e| e.into_inner());
             entries.push(entry.clone());
 
             // Limit entries to prevent memory issues
@@ -275,7 +275,7 @@ impl DebugModule {
             })?
             .as_micros() as u64;
 
-        let mut timers = self.active_timers.lock().unwrap();
+        let mut timers = self.active_timers.lock().unwrap_or_else(|e| e.into_inner());
         timers.insert(name.to_string(), start_time);
 
         Ok(())
@@ -293,7 +293,7 @@ impl DebugModule {
             })?
             .as_micros() as u64;
 
-        let mut timers = self.active_timers.lock().unwrap();
+        let mut timers = self.active_timers.lock().unwrap_or_else(|e| e.into_inner());
 
         let start_time = timers.remove(name).ok_or_else(|| {
             RuntimeError::debug_error(
@@ -313,7 +313,7 @@ impl DebugModule {
         };
 
         {
-            let mut metrics = self.metrics.lock().unwrap();
+            let mut metrics = self.metrics.lock().unwrap_or_else(|e| e.into_inner());
             metrics.push(metric);
 
             // Limit metrics to prevent memory issues
@@ -338,7 +338,7 @@ impl DebugModule {
 
     /// Assert a condition (debug builds only)
     pub fn assert(&self, condition: bool, message: &str) -> RuntimeResult<()> {
-        let config = self.config.lock().unwrap();
+        let config = self.config.lock().unwrap_or_else(|e| e.into_inner());
         if config.debug_enabled && !condition {
             return Err(RuntimeError::assertion_error(
                 format!("断言失败: {}", message),
@@ -456,13 +456,13 @@ impl DebugModule {
 
     /// Get all log entries
     pub fn get_log_entries(&self) -> RuntimeResult<Vec<LogEntry>> {
-        let entries = self.log_entries.lock().unwrap();
+        let entries = self.log_entries.lock().unwrap_or_else(|e| e.into_inner());
         Ok(entries.clone())
     }
 
     /// Get log entries filtered by level
     pub fn get_log_entries_by_level(&self, level: LogLevel) -> RuntimeResult<Vec<LogEntry>> {
-        let entries = self.log_entries.lock().unwrap();
+        let entries = self.log_entries.lock().unwrap_or_else(|e| e.into_inner());
         let filtered: Vec<LogEntry> = entries
             .iter()
             .filter(|entry| entry.level >= level)
@@ -473,33 +473,33 @@ impl DebugModule {
 
     /// Get performance metrics
     pub fn get_metrics(&self) -> RuntimeResult<Vec<PerformanceMetric>> {
-        let metrics = self.metrics.lock().unwrap();
+        let metrics = self.metrics.lock().unwrap_or_else(|e| e.into_inner());
         Ok(metrics.clone())
     }
 
     /// Get statistics
     pub fn get_statistics(&self) -> RuntimeResult<HashMap<LogLevel, usize>> {
-        let stats = self.statistics.lock().unwrap();
+        let stats = self.statistics.lock().unwrap_or_else(|e| e.into_inner());
         Ok(stats.clone())
     }
 
     /// Clear all logs
     pub fn clear_logs(&self) -> RuntimeResult<()> {
-        let mut entries = self.log_entries.lock().unwrap();
+        let mut entries = self.log_entries.lock().unwrap_or_else(|e| e.into_inner());
         entries.clear();
         Ok(())
     }
 
     /// Clear all metrics
     pub fn clear_metrics(&self) -> RuntimeResult<()> {
-        let mut metrics = self.metrics.lock().unwrap();
+        let mut metrics = self.metrics.lock().unwrap_or_else(|e| e.into_inner());
         metrics.clear();
         Ok(())
     }
 
     /// Clear all statistics
     pub fn clear_statistics(&self) -> RuntimeResult<()> {
-        let mut stats = self.statistics.lock().unwrap();
+        let mut stats = self.statistics.lock().unwrap_or_else(|e| e.into_inner());
         stats.clear();
         Ok(())
     }
@@ -514,30 +514,42 @@ impl DebugModule {
 
     /// Get configuration
     pub fn get_config(&self) -> DebugConfig {
-        self.config.lock().unwrap().clone()
+        self.config
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// Update configuration
     pub fn update_config(&self, config: DebugConfig) -> RuntimeResult<()> {
-        *self.config.lock().unwrap() = config;
+        *self.config.lock().unwrap_or_else(|e| e.into_inner()) = config;
         Ok(())
     }
 
     /// Set minimum log level
     pub fn set_min_level(&self, level: LogLevel) -> RuntimeResult<()> {
-        self.config.lock().unwrap().min_level = level;
+        self.config
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .min_level = level;
         Ok(())
     }
 
     /// Enable/disable colored output
     pub fn set_colored_output(&self, enabled: bool) -> RuntimeResult<()> {
-        self.config.lock().unwrap().colored_output = enabled;
+        self.config
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .colored_output = enabled;
         Ok(())
     }
 
     /// Enable/disable debug mode
     pub fn set_debug_enabled(&self, enabled: bool) -> RuntimeResult<()> {
-        self.config.lock().unwrap().debug_enabled = enabled;
+        self.config
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .debug_enabled = enabled;
         Ok(())
     }
 }

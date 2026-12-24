@@ -139,7 +139,7 @@ impl DebugCommandProcessor {
 
         // Add to history
         {
-            let mut history = self.history.lock().unwrap();
+            let mut history = self.history.lock().unwrap_or_else(|e| e.into_inner());
             history.push(command.to_string());
             if history.len() > self.max_history {
                 history.remove(0);
@@ -192,12 +192,18 @@ impl DebugCommandProcessor {
 
     /// Get command history
     pub fn get_history(&self) -> Vec<String> {
-        self.history.lock().unwrap().clone()
+        self.history
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// Clear command history
     pub fn clear_history(&self) {
-        self.history.lock().unwrap().clear();
+        self.history
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
     }
 
     /// Get number of commands processed

@@ -131,7 +131,7 @@ impl FileSystemInterface {
 
     /// Initialize the file system interface
     pub fn initialize(&mut self) -> IoResult<()> {
-        let mut stats = self.statistics.lock().unwrap();
+        let mut stats = self.statistics.lock().unwrap_or_else(|e| e.into_inner());
         stats.reset();
         Ok(())
     }
@@ -147,11 +147,11 @@ impl FileSystemInterface {
         match &result {
             Ok(content) => {
                 let elapsed = start_time.elapsed();
-                let mut stats = self.statistics.lock().unwrap();
+                let mut stats = self.statistics.lock().unwrap_or_else(|e| e.into_inner());
                 stats.record_read(content.len() as u64, elapsed.as_millis() as f64);
             }
             Err(_) => {
-                let mut stats = self.statistics.lock().unwrap();
+                let mut stats = self.statistics.lock().unwrap_or_else(|e| e.into_inner());
                 stats.record_failure();
             }
         }
@@ -170,11 +170,11 @@ impl FileSystemInterface {
         match &result {
             Ok(()) => {
                 let elapsed = start_time.elapsed();
-                let mut stats = self.statistics.lock().unwrap();
+                let mut stats = self.statistics.lock().unwrap_or_else(|e| e.into_inner());
                 stats.record_write(content.len() as u64, elapsed.as_millis() as f64);
             }
             Err(_) => {
-                let mut stats = self.statistics.lock().unwrap();
+                let mut stats = self.statistics.lock().unwrap_or_else(|e| e.into_inner());
                 stats.record_failure();
             }
         }
@@ -193,11 +193,11 @@ impl FileSystemInterface {
         match &result {
             Ok(()) => {
                 let elapsed = start_time.elapsed();
-                let mut stats = self.statistics.lock().unwrap();
+                let mut stats = self.statistics.lock().unwrap_or_else(|e| e.into_inner());
                 stats.record_write(content.len() as u64, elapsed.as_millis() as f64);
             }
             Err(_) => {
-                let mut stats = self.statistics.lock().unwrap();
+                let mut stats = self.statistics.lock().unwrap_or_else(|e| e.into_inner());
                 stats.record_failure();
             }
         }
@@ -284,12 +284,15 @@ impl FileSystemInterface {
 
     /// Get file system statistics
     pub fn get_statistics(&self) -> IoStatistics {
-        self.statistics.lock().unwrap().clone()
+        self.statistics
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// Reset statistics
     pub fn reset_statistics(&mut self) {
-        let mut stats = self.statistics.lock().unwrap();
+        let mut stats = self.statistics.lock().unwrap_or_else(|e| e.into_inner());
         stats.reset();
     }
 

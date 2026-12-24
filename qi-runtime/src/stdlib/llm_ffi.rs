@@ -1607,9 +1607,9 @@ impl ReliableStream {
     }
 
     fn send_event(&self, kind: &str, payload: Value, term_state: Option<&str>) -> bool {
-        let _send_guard = self.send_lock.lock().unwrap();
+        let _send_guard = self.send_lock.lock().unwrap_or_else(|e| e.into_inner());
         let event = {
-            let mut metadata = self.metadata.lock().unwrap();
+            let mut metadata = self.metadata.lock().unwrap_or_else(|e| e.into_inner());
             if metadata.terminal {
                 return false;
             }
@@ -1629,7 +1629,10 @@ impl ReliableStream {
         }
         #[cfg(target_arch = "wasm32")]
         {
-            self.events.lock().unwrap().push_back(event);
+            self.events
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push_back(event);
             true
         }
     }
@@ -1654,12 +1657,16 @@ impl ReliableStream {
     }
 
     fn accum_text(&self, text: &str) {
-        self.metadata.lock().unwrap().text.push_str(text);
+        self.metadata
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .text
+            .push_str(text);
     }
 
     fn accum_tool(&self, tc: &Value) -> Value {
         let idx = tc.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
-        let mut metadata = self.metadata.lock().unwrap();
+        let mut metadata = self.metadata.lock().unwrap_or_else(|e| e.into_inner());
         while metadata.tool_chunks.len() <= idx {
             metadata
                 .tool_chunks
@@ -1695,7 +1702,10 @@ impl ReliableStream {
     }
 
     fn set_usage(&self, usage: (i64, i64, i64)) {
-        self.metadata.lock().unwrap().usage = Some(usage);
+        self.metadata
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .usage = Some(usage);
     }
 
     fn assemble_assistant_msg_from_meta(metadata: &ReliableStreamMeta) -> Value {
@@ -1724,7 +1734,7 @@ impl ReliableStream {
     }
 
     fn snapshot(&self) -> Value {
-        let metadata = self.metadata.lock().unwrap();
+        let metadata = self.metadata.lock().unwrap_or_else(|e| e.into_inner());
         json!({
             "version": 2,
             "state": metadata.state,
@@ -1763,7 +1773,12 @@ fn handle_openai_sse_event(
             );
             return true;
         }
-        let usage_unknown = stream.metadata.lock().unwrap().usage.is_none();
+        let usage_unknown = stream
+            .metadata
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .usage
+            .is_none();
         if usage_unknown {
             stream.send_event("usage", json!({"status": "usage_unknown"}), None);
         }
@@ -1933,7 +1948,7 @@ fn sanitize_tool_name(name: &str) -> String {
 }
 
 fn save_stream_history(stream: &LlmStream) {
-    let mut session_pool = get_session_pool().lock().unwrap();
+    let mut session_pool = get_session_pool().lock().unwrap_or_else(|e| e.into_inner());
     if let Some(session) = session_pool.get_mut(&stream.session_handle) {
         if stream.with_tools {
             // 工具流：assistant 消息要带 tool_calls，否则后续 continue / tool 结果无法对齐。
@@ -2134,11 +2149,13 @@ pub extern "C" fn qi_llm_create_session(
 
         let session = LlmSession::new(endpoint, model, secret_key);
 
-        let mut counter = get_session_counter().lock().unwrap();
+        let mut counter = get_session_counter()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         *counter += 1;
         let handle = *counter;
 
-        let mut session_pool = get_session_pool().lock().unwrap();
+        let mut session_pool = get_session_pool().lock().unwrap_or_else(|e| e.into_inner());
         session_pool.insert(handle, session);
 
         handle
@@ -2158,7 +2175,7 @@ pub extern "C" fn qi_llm_chat(session_handle: i64, prompt: *const c_char) -> *mu
         return to_c_str_ptr("LLM调用失败: 提示为空".to_string());
     }
 
-    let mut session_pool = get_session_pool().lock().unwrap();
+    let mut session_pool = get_session_pool().lock().unwrap_or_else(|e| e.into_inner());
 
     if let Some(session) = session_pool.get_mut(&session_handle) {
         unsafe {
@@ -2219,7 +2236,7 @@ pub extern "C" fn qi_llm_chat_choices(
         return to_c_str_ptr("LLM调用失败: 提示为空".to_string());
     }
 
-    let mut session_pool = get_session_pool().lock().unwrap();
+    let mut session_pool = get_session_pool().lock().unwrap_or_else(|e| e.into_inner());
 
     if let Some(session) = session_pool.get_mut(&session_handle) {
         let prompt = unsafe { CStr::from_ptr(prompt) }
@@ -2276,7 +2293,7 @@ pub extern "C" fn qi_llm_embed(session_handle: i64, text: *const c_char) -> *mut
         return new_float_array(&[]);
     }
     let text = unsafe { CStr::from_ptr(text).to_string_lossy().to_string() };
-    let session_pool = get_session_pool().lock().unwrap();
+    let session_pool = get_session_pool().lock().unwrap_or_else(|e| e.into_inner());
     if let Some(session) = session_pool.get(&session_handle) {
         match session.embed(&text) {
             Ok(v) => new_float_array(&v),
@@ -2305,7 +2322,7 @@ pub extern "C" fn qi_llm_chat_image(
         return to_c_str_ptr("LLM调用失败: 提示或图像URL为空".to_string());
     }
 
-    let mut session_pool = get_session_pool().lock().unwrap();
+    let mut session_pool = get_session_pool().lock().unwrap_or_else(|e| e.into_inner());
 
     if let Some(session) = session_pool.get_mut(&session_handle) {
         unsafe {
@@ -2351,7 +2368,7 @@ pub extern "C" fn qi_llm_stream_v2_open(session_handle: i64, request_json: *cons
         _ => return -1,
     };
     let (session, history_ver) = {
-        let session_pool = get_session_pool().lock().unwrap();
+        let session_pool = get_session_pool().lock().unwrap_or_else(|e| e.into_inner());
         match session_pool.get(&session_handle) {
             Some(v) => (v.clone(), v.history_ver),
             None => return -1,
@@ -2421,7 +2438,9 @@ pub extern "C" fn qi_llm_stream_v2_open(session_handle: i64, request_json: *cons
 #[no_mangle]
 pub extern "C" fn qi_llm_stream_v2_next_event(stream_handle: i64) -> *mut c_char {
     let stream = {
-        let pool = get_reliable_stream_pool().lock().unwrap();
+        let pool = get_reliable_stream_pool()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         pool.get(&stream_handle).cloned()
     };
     let Some(stream) = stream else {
@@ -2430,8 +2449,14 @@ pub extern "C" fn qi_llm_stream_v2_next_event(stream_handle: i64) -> *mut c_char
     #[cfg(not(target_arch = "wasm32"))]
     {
         {
-            let _send_guard = stream.send_lock.lock().unwrap();
-            if stream.metadata.lock().unwrap().terminal && stream.receiver.is_empty() {
+            let _send_guard = stream.send_lock.lock().unwrap_or_else(|e| e.into_inner());
+            if stream
+                .metadata
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .terminal
+                && stream.receiver.is_empty()
+            {
                 return to_c_str_ptr(String::new());
             }
         }
@@ -2442,7 +2467,11 @@ pub extern "C" fn qi_llm_stream_v2_next_event(stream_handle: i64) -> *mut c_char
     }
     #[cfg(target_arch = "wasm32")]
     {
-        let next = stream.events.lock().unwrap().pop_front();
+        let next = stream
+            .events
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pop_front();
         match next {
             Some(event) => to_c_str_ptr(event),
             None => to_c_str_ptr(String::new()),
@@ -2458,7 +2487,9 @@ pub extern "C" fn qi_llm_stream_v2_next_event_timeout(
     timeout_ms: i64,
 ) -> *mut c_char {
     let stream = {
-        let pool = get_reliable_stream_pool().lock().unwrap();
+        let pool = get_reliable_stream_pool()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         pool.get(&stream_handle).cloned()
     };
     let Some(stream) = stream else {
@@ -2467,8 +2498,14 @@ pub extern "C" fn qi_llm_stream_v2_next_event_timeout(
     #[cfg(not(target_arch = "wasm32"))]
     {
         {
-            let _send_guard = stream.send_lock.lock().unwrap();
-            if stream.metadata.lock().unwrap().terminal && stream.receiver.is_empty() {
+            let _send_guard = stream.send_lock.lock().unwrap_or_else(|e| e.into_inner());
+            if stream
+                .metadata
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .terminal
+                && stream.receiver.is_empty()
+            {
                 return to_c_str_ptr(String::new());
             }
         }
@@ -2488,7 +2525,11 @@ pub extern "C" fn qi_llm_stream_v2_next_event_timeout(
     #[cfg(target_arch = "wasm32")]
     {
         let _ = timeout_ms;
-        let next = stream.events.lock().unwrap().pop_front();
+        let next = stream
+            .events
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pop_front();
         match next {
             Some(event) => to_c_str_ptr(event),
             None => to_c_str_ptr(String::new()),
@@ -2500,7 +2541,9 @@ pub extern "C" fn qi_llm_stream_v2_next_event_timeout(
 #[no_mangle]
 pub extern "C" fn qi_llm_stream_v2_cancel(stream_handle: i64, reason: *const c_char) -> i64 {
     let stream = {
-        let pool = get_reliable_stream_pool().lock().unwrap();
+        let pool = get_reliable_stream_pool()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         pool.get(&stream_handle).cloned()
     };
     let Some(stream) = stream else { return -1 };
@@ -2519,7 +2562,9 @@ pub extern "C" fn qi_llm_stream_v2_cancel(stream_handle: i64, reason: *const c_c
 #[no_mangle]
 pub extern "C" fn qi_llm_stream_v2_snapshot(stream_handle: i64) -> *mut c_char {
     let stream = {
-        let pool = get_reliable_stream_pool().lock().unwrap();
+        let pool = get_reliable_stream_pool()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         pool.get(&stream_handle).cloned()
     };
     match stream {
@@ -2532,11 +2577,13 @@ pub extern "C" fn qi_llm_stream_v2_snapshot(stream_handle: i64) -> *mut c_char {
 #[no_mangle]
 pub extern "C" fn qi_llm_stream_v2_commit(stream_handle: i64, expected_revision: i64) -> i64 {
     let stream = {
-        let pool = get_reliable_stream_pool().lock().unwrap();
+        let pool = get_reliable_stream_pool()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         pool.get(&stream_handle).cloned()
     };
     let Some(stream) = stream else { return -1 };
-    let mut metadata = stream.metadata.lock().unwrap();
+    let mut metadata = stream.metadata.lock().unwrap_or_else(|e| e.into_inner());
     if !metadata.terminal
         || metadata.state != "completed"
         || metadata.resolution == ReliableStreamResolution::Discarded
@@ -2547,7 +2594,7 @@ pub extern "C" fn qi_llm_stream_v2_commit(stream_handle: i64, expected_revision:
         return -4;
     }
     let assistant_msg = ReliableStream::assemble_assistant_msg_from_meta(&metadata);
-    let mut session_pool = get_session_pool().lock().unwrap();
+    let mut session_pool = get_session_pool().lock().unwrap_or_else(|e| e.into_inner());
     let Some(session) = session_pool.get_mut(&stream.session_handle) else {
         return -1;
     };
@@ -2570,11 +2617,13 @@ pub extern "C" fn qi_llm_stream_v2_commit(stream_handle: i64, expected_revision:
 #[no_mangle]
 pub extern "C" fn qi_llm_stream_v2_abort(stream_handle: i64) -> i64 {
     let stream = {
-        let pool = get_reliable_stream_pool().lock().unwrap();
+        let pool = get_reliable_stream_pool()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         pool.get(&stream_handle).cloned()
     };
     let Some(stream) = stream else { return -1 };
-    let mut metadata = stream.metadata.lock().unwrap();
+    let mut metadata = stream.metadata.lock().unwrap_or_else(|e| e.into_inner());
     if metadata.resolution == ReliableStreamResolution::Committed {
         return -2;
     }
@@ -2590,7 +2639,11 @@ pub extern "C" fn qi_llm_stream_v2_close(stream_handle: i64) -> i64 {
         .unwrap()
         .remove(&stream_handle);
     let Some(stream) = stream else { return -1 };
-    let terminal = stream.metadata.lock().unwrap().terminal;
+    let terminal = stream
+        .metadata
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .terminal;
     if !terminal {
         stream.cancelled.store(true, Ordering::Release);
     }
@@ -2636,7 +2689,7 @@ pub extern "C" fn qi_llm_stream_chat(session_handle: i64, prompt: *const c_char)
         let prompt = CStr::from_ptr(prompt).to_string_lossy().to_string();
 
         let session_clone = {
-            let session_pool = get_session_pool().lock().unwrap();
+            let session_pool = get_session_pool().lock().unwrap_or_else(|e| e.into_inner());
             match session_pool.get(&session_handle) {
                 Some(session) => session.clone(),
                 None => return -1,
@@ -2659,11 +2712,13 @@ pub extern "C" fn qi_llm_stream_chat(session_handle: i64, prompt: *const c_char)
             }
         };
 
-        let mut counter = get_stream_counter().lock().unwrap();
+        let mut counter = get_stream_counter()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         *counter += 1;
         let stream_handle = *counter;
 
-        let mut stream_pool = get_stream_pool().lock().unwrap();
+        let mut stream_pool = get_stream_pool().lock().unwrap_or_else(|e| e.into_inner());
         stream_pool.insert(stream_handle, stream);
 
         stream_handle
@@ -2680,7 +2735,7 @@ pub extern "C" fn qi_llm_stream_chat_with_tools(session_handle: i64, prompt: *co
     unsafe {
         let prompt = CStr::from_ptr(prompt).to_string_lossy().to_string();
         let session_clone = {
-            let session_pool = get_session_pool().lock().unwrap();
+            let session_pool = get_session_pool().lock().unwrap_or_else(|e| e.into_inner());
             match session_pool.get(&session_handle) {
                 Some(session) => session.clone(),
                 None => return -1,
@@ -2702,11 +2757,13 @@ pub extern "C" fn qi_llm_stream_chat_with_tools(session_handle: i64, prompt: *co
             }
         };
         let stream_handle = {
-            let mut counter = get_stream_counter().lock().unwrap();
+            let mut counter = get_stream_counter()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             *counter += 1;
             *counter
         };
-        let mut stream_pool = get_stream_pool().lock().unwrap();
+        let mut stream_pool = get_stream_pool().lock().unwrap_or_else(|e| e.into_inner());
         stream_pool.insert(stream_handle, stream);
         stream_handle
     }
@@ -2716,7 +2773,7 @@ pub extern "C" fn qi_llm_stream_chat_with_tools(session_handle: i64, prompt: *co
 #[no_mangle]
 pub extern "C" fn qi_llm_stream_continue_with_tools(session_handle: i64) -> i64 {
     let session_clone = {
-        let session_pool = get_session_pool().lock().unwrap();
+        let session_pool = get_session_pool().lock().unwrap_or_else(|e| e.into_inner());
         match session_pool.get(&session_handle) {
             Some(session) => session.clone(),
             None => return -1,
@@ -2739,11 +2796,13 @@ pub extern "C" fn qi_llm_stream_continue_with_tools(session_handle: i64) -> i64 
         }
     };
     let stream_handle = {
-        let mut counter = get_stream_counter().lock().unwrap();
+        let mut counter = get_stream_counter()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         *counter += 1;
         *counter
     };
-    let mut stream_pool = get_stream_pool().lock().unwrap();
+    let mut stream_pool = get_stream_pool().lock().unwrap_or_else(|e| e.into_inner());
     stream_pool.insert(stream_handle, stream);
     stream_handle
 }
@@ -2752,7 +2811,7 @@ pub extern "C" fn qi_llm_stream_continue_with_tools(session_handle: i64) -> i64 
 /// 须在该流读到底（读取流 返回空）后调用；可直接喂给 has_tool_call / get_tool_call_* 派发。
 #[no_mangle]
 pub extern "C" fn qi_llm_stream_assistant_message(stream_handle: i64) -> *mut c_char {
-    let stream_pool = get_stream_pool().lock().unwrap();
+    let stream_pool = get_stream_pool().lock().unwrap_or_else(|e| e.into_inner());
     if let Some(stream) = stream_pool.get(&stream_handle) {
         return to_c_str_ptr(stream.assemble_assistant_msg().to_string());
     }
@@ -2762,7 +2821,7 @@ pub extern "C" fn qi_llm_stream_assistant_message(stream_handle: i64) -> *mut c_
 /// 读取流式对话的下一个片段。结束时返回空字符串。
 #[no_mangle]
 pub extern "C" fn qi_llm_stream_next(stream_handle: i64) -> *mut c_char {
-    let mut stream_pool = get_stream_pool().lock().unwrap();
+    let mut stream_pool = get_stream_pool().lock().unwrap_or_else(|e| e.into_inner());
 
     if let Some(stream) = stream_pool.get_mut(&stream_handle) {
         match stream.read_next_chunk() {
@@ -2780,7 +2839,7 @@ pub extern "C" fn qi_llm_stream_next(stream_handle: i64) -> *mut c_char {
 #[no_mangle]
 pub extern "C" fn qi_llm_stream_close(stream_handle: i64) -> i64 {
     let stream = {
-        let mut stream_pool = get_stream_pool().lock().unwrap();
+        let mut stream_pool = get_stream_pool().lock().unwrap_or_else(|e| e.into_inner());
         stream_pool.remove(&stream_handle)
     };
 
@@ -2807,7 +2866,7 @@ pub extern "C" fn qi_llm_register_tool(
         return -1;
     }
 
-    let mut session_pool = get_session_pool().lock().unwrap();
+    let mut session_pool = get_session_pool().lock().unwrap_or_else(|e| e.into_inner());
     if let Some(session) = session_pool.get_mut(&session_handle) {
         unsafe {
             let tool_name = CStr::from_ptr(tool_name).to_string_lossy().to_string();
@@ -2840,7 +2899,7 @@ pub extern "C" fn qi_llm_register_tool(
 /// 清空会话工具定义。
 #[no_mangle]
 pub extern "C" fn qi_llm_clear_tools(session_handle: i64) -> i64 {
-    let mut session_pool = get_session_pool().lock().unwrap();
+    let mut session_pool = get_session_pool().lock().unwrap_or_else(|e| e.into_inner());
     if let Some(session) = session_pool.get_mut(&session_handle) {
         session.tools.clear();
         session.tool_name_map.clear();
@@ -2859,7 +2918,7 @@ pub extern "C" fn qi_llm_chat_with_tools(
         return to_c_str_ptr("LLM调用失败: 提示为空".to_string());
     }
 
-    let mut session_pool = get_session_pool().lock().unwrap();
+    let mut session_pool = get_session_pool().lock().unwrap_or_else(|e| e.into_inner());
     if let Some(session) = session_pool.get_mut(&session_handle) {
         unsafe {
             let prompt = CStr::from_ptr(prompt).to_string_lossy().to_string();
@@ -2884,7 +2943,7 @@ pub extern "C" fn qi_llm_chat_with_tools(
 /// 添加工具结果后继续模型推理，返回 assistant message JSON。
 #[no_mangle]
 pub extern "C" fn qi_llm_continue_with_tools(session_handle: i64) -> *mut c_char {
-    let mut session_pool = get_session_pool().lock().unwrap();
+    let mut session_pool = get_session_pool().lock().unwrap_or_else(|e| e.into_inner());
     if let Some(session) = session_pool.get_mut(&session_handle) {
         match session.continue_tools_api() {
             Ok(msg) => {
@@ -2976,7 +3035,7 @@ pub extern "C" fn qi_llm_get_tool_call_name_at(
         .and_then(|n| n.as_str())
         .unwrap_or("")
         .to_string();
-    let session_pool = get_session_pool().lock().unwrap();
+    let session_pool = get_session_pool().lock().unwrap_or_else(|e| e.into_inner());
     let name = session_pool
         .get(&session_handle)
         .and_then(|s| s.tool_name_map.get(&safe_name))
@@ -3049,7 +3108,7 @@ pub extern "C" fn qi_llm_get_tool_call_name(
         .unwrap_or("")
         .to_string();
 
-    let session_pool = get_session_pool().lock().unwrap();
+    let session_pool = get_session_pool().lock().unwrap_or_else(|e| e.into_inner());
     let name = session_pool
         .get(&session_handle)
         .and_then(|session| session.tool_name_map.get(&safe_name))
@@ -3092,7 +3151,7 @@ pub extern "C" fn qi_llm_add_tool_result(
         return -1;
     }
 
-    let mut session_pool = get_session_pool().lock().unwrap();
+    let mut session_pool = get_session_pool().lock().unwrap_or_else(|e| e.into_inner());
     if let Some(session) = session_pool.get_mut(&session_handle) {
         unsafe {
             let call_id = CStr::from_ptr(tool_call_id).to_string_lossy().to_string();
@@ -3141,7 +3200,7 @@ pub extern "C" fn qi_llm_set_config(
         return -1;
     }
 
-    let mut session_pool = get_session_pool().lock().unwrap();
+    let mut session_pool = get_session_pool().lock().unwrap_or_else(|e| e.into_inner());
 
     if let Some(session) = session_pool.get_mut(&session_handle) {
         unsafe {
@@ -3167,7 +3226,7 @@ pub extern "C" fn qi_llm_set_config(
 /// 返回: 1 成功, -1 失败
 #[no_mangle]
 pub extern "C" fn qi_llm_clear_history(session_handle: i64) -> i64 {
-    let mut session_pool = get_session_pool().lock().unwrap();
+    let mut session_pool = get_session_pool().lock().unwrap_or_else(|e| e.into_inner());
 
     if let Some(session) = session_pool.get_mut(&session_handle) {
         session.history.clear();
@@ -3186,7 +3245,7 @@ pub extern "C" fn qi_llm_clear_history(session_handle: i64) -> i64 {
 /// 返回: 历史记录数 (>=0 成功, <0 失败)
 #[no_mangle]
 pub extern "C" fn qi_llm_get_history_count(session_handle: i64) -> i64 {
-    let session_pool = get_session_pool().lock().unwrap();
+    let session_pool = get_session_pool().lock().unwrap_or_else(|e| e.into_inner());
 
     if let Some(session) = session_pool.get(&session_handle) {
         return session.history.len() as i64;
@@ -3204,7 +3263,7 @@ pub extern "C" fn qi_llm_get_history_count(session_handle: i64) -> i64 {
 /// 会话不存在返回空数组 "[]"。返回串需 qi_llm_free_string 释放。
 #[no_mangle]
 pub extern "C" fn qi_llm_get_history_json(session_handle: i64) -> *mut c_char {
-    let session_pool = get_session_pool().lock().unwrap();
+    let session_pool = get_session_pool().lock().unwrap_or_else(|e| e.into_inner());
     let text = if let Some(session) = session_pool.get(&session_handle) {
         Value::Array(session.history.clone()).to_string()
     } else {
@@ -3234,7 +3293,7 @@ pub extern "C" fn qi_llm_set_history_json(session_handle: i64, history_json: *co
         Value::Array(a) => a,
         _ => return -1,
     };
-    let mut session_pool = get_session_pool().lock().unwrap();
+    let mut session_pool = get_session_pool().lock().unwrap_or_else(|e| e.into_inner());
     if let Some(session) = session_pool.get_mut(&session_handle) {
         let item_len = new_history.len() as i64;
         session.history = new_history;
@@ -3250,7 +3309,7 @@ pub extern "C" fn qi_llm_set_history_json(session_handle: i64, history_json: *co
 /// 返回 1 成功 / -1 会话不存在。
 #[no_mangle]
 pub extern "C" fn qi_llm_set_budget(session_handle: i64, limit: i64) -> i64 {
-    let mut session_pool = get_session_pool().lock().unwrap();
+    let mut session_pool = get_session_pool().lock().unwrap_or_else(|e| e.into_inner());
     if let Some(session) = session_pool.get_mut(&session_handle) {
         session.budget_limit = limit.max(0);
         return 1;
@@ -3261,7 +3320,7 @@ pub extern "C" fn qi_llm_set_budget(session_handle: i64, limit: i64) -> i64 {
 /// 会话累计已用 token（预算记账值）。会话不存在 → 0。
 #[no_mangle]
 pub extern "C" fn qi_llm_budget_used(session_handle: i64) -> i64 {
-    let session_pool = get_session_pool().lock().unwrap();
+    let session_pool = get_session_pool().lock().unwrap_or_else(|e| e.into_inner());
     session_pool
         .get(&session_handle)
         .map(|s| s.total_usage)
@@ -3272,7 +3331,7 @@ pub extern "C" fn qi_llm_budget_used(session_handle: i64) -> i64 {
 /// 会话不存在或尚无请求 → 全 0。用于成本/预算统计（span 里记真实 tokens）。
 #[no_mangle]
 pub extern "C" fn qi_llm_last_usage(session_handle: i64) -> *mut c_char {
-    let session_pool = get_session_pool().lock().unwrap();
+    let session_pool = get_session_pool().lock().unwrap_or_else(|e| e.into_inner());
     let (p, c, t) = session_pool
         .get(&session_handle)
         .map(|s| s.last_usage)
@@ -3289,7 +3348,7 @@ pub extern "C" fn qi_llm_last_usage(session_handle: i64) -> *mut c_char {
 /// 返回: 1 成功, -1 失败
 #[no_mangle]
 pub extern "C" fn qi_llm_close_session(session_handle: i64) -> i64 {
-    let mut session_pool = get_session_pool().lock().unwrap();
+    let mut session_pool = get_session_pool().lock().unwrap_or_else(|e| e.into_inner());
 
     if session_pool.remove(&session_handle).is_some() {
         return 1;
@@ -3334,7 +3393,7 @@ pub extern "C" fn qi_llm_chat_async(session_handle: i64, prompt: *const c_char) 
 
         // 获取会话的克隆
         let mut session_clone = {
-            let session_pool = get_session_pool().lock().unwrap();
+            let session_pool = get_session_pool().lock().unwrap_or_else(|e| e.into_inner());
             match session_pool.get(&session_handle) {
                 Some(session) => session.clone(),
                 None => return std::ptr::null_mut(),
@@ -3363,7 +3422,8 @@ pub extern "C" fn qi_llm_chat_async(session_handle: i64, prompt: *const c_char) 
                     Ok(response) => {
                         // 更新会话历史
                         {
-                            let mut session_pool = get_session_pool().lock().unwrap();
+                            let mut session_pool =
+                                get_session_pool().lock().unwrap_or_else(|e| e.into_inner());
                             if let Some(session) = session_pool.get_mut(&session_handle) {
                                 session.history.push(json!({
                                     "role": "user",
@@ -3395,7 +3455,8 @@ pub extern "C" fn qi_llm_chat_async(session_handle: i64, prompt: *const c_char) 
             match session_clone.call_api(&prompt) {
                 Ok(response) => {
                     {
-                        let mut session_pool = get_session_pool().lock().unwrap();
+                        let mut session_pool =
+                            get_session_pool().lock().unwrap_or_else(|e| e.into_inner());
                         if let Some(session) = session_pool.get_mut(&session_handle) {
                             session.history.push(json!({
                                 "role": "user",
@@ -3444,7 +3505,7 @@ pub extern "C" fn qi_llm_chat_async(session_handle: i64, prompt: *const c_char) 
 /// 给个空对象让它按「字段都取不到」走，比多一条字符串分支干净）。
 #[no_mangle]
 pub extern "C" fn qi_llm_session_view(session_handle: i64) -> *mut c_char {
-    let pool = get_session_pool().lock().unwrap();
+    let pool = get_session_pool().lock().unwrap_or_else(|e| e.into_inner());
     let Some(session) = pool.get(&session_handle) else {
         return crate::stdlib::qi_str::rc_cstr_from_string("{}".to_string());
     };
@@ -3511,7 +3572,7 @@ pub extern "C" fn qi_llm_exchange(
         Err(e) => return fail(format!("请求体不是合法 JSON: {}", e)),
     };
 
-    let pool = get_session_pool().lock().unwrap();
+    let pool = get_session_pool().lock().unwrap_or_else(|e| e.into_inner());
     let Some(session) = pool.get(&session_handle) else {
         return fail("无效会话句柄".to_string());
     };
@@ -3567,7 +3628,7 @@ pub extern "C" fn qi_llm_stream_open(session_handle: i64, request_json: *const c
         return -1;
     };
     let session = {
-        let pool = get_session_pool().lock().unwrap();
+        let pool = get_session_pool().lock().unwrap_or_else(|e| e.into_inner());
         match pool.get(&session_handle) {
             Some(s) => s.clone(),
             None => return -2,
@@ -3700,7 +3761,7 @@ pub extern "C" fn qi_llm_merge_extra(
     let Ok(mut req_body) = serde_json::from_str::<Value>(&original) else {
         return crate::stdlib::qi_str::rc_cstr_from_string(original);
     };
-    let pool = get_session_pool().lock().unwrap();
+    let pool = get_session_pool().lock().unwrap_or_else(|e| e.into_inner());
     let Some(session) = pool.get(&session_handle) else {
         return crate::stdlib::qi_str::rc_cstr_from_string(original);
     };
@@ -3741,7 +3802,7 @@ pub extern "C" fn qi_llm_commit(
     let user_msg = parse_msg(user_msg_json);
     let assistant_msg = parse_msg(assistant_msg_json);
 
-    let mut pool = get_session_pool().lock().unwrap();
+    let mut pool = get_session_pool().lock().unwrap_or_else(|e| e.into_inner());
     let Some(session) = pool.get_mut(&session_handle) else {
         return 0;
     };
@@ -3787,7 +3848,7 @@ pub extern "C" fn qi_llm_record_cache(
     if cache_read < 0 || cache_write < 0 {
         return 0;
     }
-    let mut pool = get_session_pool().lock().unwrap();
+    let mut pool = get_session_pool().lock().unwrap_or_else(|e| e.into_inner());
     let Some(session) = pool.get_mut(&session_handle) else {
         return 0;
     };
@@ -3806,7 +3867,7 @@ pub extern "C" fn qi_llm_record_cache(
 /// read/write 是**最近一次**请求的，_total 是会话累计。会话不存在 → 全 0。
 #[no_mangle]
 pub extern "C" fn qi_llm_cache_usage(session_handle: i64) -> *mut c_char {
-    let pool = get_session_pool().lock().unwrap();
+    let pool = get_session_pool().lock().unwrap_or_else(|e| e.into_inner());
     let (r, w, rt, wt) = pool
         .get(&session_handle)
         .map(|s| {
@@ -3834,7 +3895,7 @@ pub extern "C" fn qi_llm_cache_usage(session_handle: i64) -> *mut c_char {
 /// 分母为 0（没请求过 / 会话不存在）返回 0。
 #[no_mangle]
 pub extern "C" fn qi_llm_cache_hit_rate(session_handle: i64) -> i64 {
-    let pool = get_session_pool().lock().unwrap();
+    let pool = get_session_pool().lock().unwrap_or_else(|e| e.into_inner());
     let Some(session) = pool.get(&session_handle) else {
         return 0;
     };
@@ -3955,12 +4016,16 @@ mod tape {
     }
 
     pub fn get(key: &str) -> Option<Value> {
-        tape_store().lock().unwrap().get(key).cloned()
+        tape_store()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(key)
+            .cloned()
     }
 
     /// 存入内存并即时落盘（测试量级下整写没问题；漂亮打印方便人读 diff）。
     pub fn put(key: &str, resp_body: &Value) {
-        let mut m = tape_store().lock().unwrap();
+        let mut m = tape_store().lock().unwrap_or_else(|e| e.into_inner());
         m.insert(key.to_string(), resp_body.clone());
         if let Ok(s) = serde_json::to_string_pretty(&*m) {
             let _ = std::fs::write(tape_path(), s);

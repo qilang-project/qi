@@ -442,9 +442,31 @@ impl<'ctx> CodegenBackend<'ctx> {
                         )
                     }
                 }
+                QiType::Dict(_) => {
+                    use super::super::types::ElemType;
+                    let Some((k_elem, v_elem)) = ty.dict_key_val() else {
+                        return Err(format!("询问/JSON解码：字段「{}」字典类型未登记", nm));
+                    };
+                    if k_elem != ElemType::Pointer {
+                        return Err(format!(
+                            "询问/JSON解码：字段「{}」仅支持 字典<字符串, V>",
+                            nm
+                        ));
+                    }
+                    let fn_name = self.register_json_decode_dict_field(v_elem)?;
+                    crate::parser::ast::AstNode::CallExpr(
+                        crate::parser::ast::FunctionCallExpression {
+                            module_qualifier: None,
+                            callee: fn_name,
+                            type_arguments: vec![],
+                            arguments: vec![handle.clone(), ask_str_node(nm)],
+                            span: Default::default(),
+                        },
+                    )
+                }
                 _ => {
                     return Err(format!(
-                        "询问：字段「{}」类型不支持（v1：标量/无载荷枚举/嵌套结构体/标量数组）",
+                        "询问：字段「{}」类型不支持（v1：标量/无载荷枚举/嵌套结构体/标量数组/字典<字符串,V>）",
                         nm
                     ))
                 }

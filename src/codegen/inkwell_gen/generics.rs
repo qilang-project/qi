@@ -24,6 +24,7 @@ pub(super) struct PendingGenericInstance {
     pub template: FunctionDeclaration,
     pub binding: HashMap<String, QiType>,
     pub pkg: Option<String>,
+    pub file: Option<String>,
 }
 
 impl<'ctx> CodegenBackend<'ctx> {
@@ -296,6 +297,7 @@ impl<'ctx> CodegenBackend<'ctx> {
             template: template.decl.clone(),
             binding,
             pkg: template.pkg.clone(),
+            file: template.file.clone(),
         });
         Ok(inst_name)
     }
@@ -305,14 +307,15 @@ impl<'ctx> CodegenBackend<'ctx> {
     pub(super) fn synth_pending_generics(&mut self) -> Result<(), String> {
         while let Some(inst) = self.pending_generics.pop() {
             let orig_pkg = self.current_pkg.clone();
-            self.set_current_pkg(inst.pkg.clone());
+            let orig_file = self.current_file.clone();
+            self.activate_program_context(inst.pkg.clone(), inst.file.clone());
             self.symbol.push_type_params(inst.binding.clone());
             let mut f = inst.template.clone();
             f.name = inst.inst_name.clone();
             f.type_params = Vec::new();
             let r = self.emit_fn_body(&f);
             self.symbol.pop_type_params();
-            self.set_current_pkg(orig_pkg);
+            self.activate_program_context(orig_pkg, orig_file);
             r?;
         }
         Ok(())

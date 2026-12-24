@@ -108,7 +108,7 @@ fn recv_locked<'a>(
 /// 把协程推进就绪队列；真挂上了返回 true。
 pub(super) fn attach_parked_intent(ch: *mut QiCoroChan, kind: i32, c: Cptr, v: i64) -> bool {
     let chan = unsafe { &*ch };
-    let mut inner = chan.inner.lock().unwrap();
+    let mut inner = chan.inner.lock().unwrap_or_else(|e| e.into_inner());
     if kind == 1 {
         if !inner.buf.is_empty() {
             return false;
@@ -152,7 +152,11 @@ pub extern "C" fn qi_coro_chan_try_send(ch: *mut QiCoroChan, v: i64) -> i32 {
         return 1;
     }
     let chan = unsafe { &*ch };
-    match send_locked(chan, chan.inner.lock().unwrap(), v) {
+    match send_locked(
+        chan,
+        chan.inner.lock().unwrap_or_else(|e| e.into_inner()),
+        v,
+    ) {
         Ok(()) => 0,
         Err(_) => 1,
     }
@@ -168,7 +172,11 @@ pub extern "C" fn qi_coro_chan_try_recv(ch: *mut QiCoroChan, slot: *mut i64) -> 
         return 1;
     }
     let chan = unsafe { &*ch };
-    match recv_locked(chan, chan.inner.lock().unwrap(), slot) {
+    match recv_locked(
+        chan,
+        chan.inner.lock().unwrap_or_else(|e| e.into_inner()),
+        slot,
+    ) {
         Ok(()) => 0,
         Err(_) => 1,
     }
@@ -218,7 +226,11 @@ pub extern "C" fn qi_coro_chan_send_blocking(ch: *mut QiCoroChan, v: i64) -> i32
     }
     let chan = unsafe { &*ch };
     loop {
-        let inner = match send_locked(chan, chan.inner.lock().unwrap(), v) {
+        let inner = match send_locked(
+            chan,
+            chan.inner.lock().unwrap_or_else(|e| e.into_inner()),
+            v,
+        ) {
             Ok(()) => return 0,
             Err(inner) => inner,
         };
@@ -226,7 +238,7 @@ pub extern "C" fn qi_coro_chan_send_blocking(ch: *mut QiCoroChan, v: i64) -> i32
         if drive_one() {
             continue;
         }
-        let inner = chan.inner.lock().unwrap();
+        let inner = chan.inner.lock().unwrap_or_else(|e| e.into_inner());
         if !inner.full() {
             continue;
         }
@@ -245,7 +257,11 @@ pub extern "C" fn qi_coro_chan_recv_blocking(ch: *mut QiCoroChan, slot: *mut i64
     }
     let chan = unsafe { &*ch };
     loop {
-        let inner = match recv_locked(chan, chan.inner.lock().unwrap(), slot) {
+        let inner = match recv_locked(
+            chan,
+            chan.inner.lock().unwrap_or_else(|e| e.into_inner()),
+            slot,
+        ) {
             Ok(()) => return 0,
             Err(inner) => inner,
         };
@@ -253,7 +269,7 @@ pub extern "C" fn qi_coro_chan_recv_blocking(ch: *mut QiCoroChan, slot: *mut i64
         if drive_one() {
             continue;
         }
-        let inner = chan.inner.lock().unwrap();
+        let inner = chan.inner.lock().unwrap_or_else(|e| e.into_inner());
         if !inner.buf.is_empty() {
             continue;
         }
@@ -272,7 +288,7 @@ pub extern "C" fn qi_coro_chan_park_recv(ch: *mut QiCoroChan) {
         return;
     }
     let chan = unsafe { &*ch };
-    let mut inner = chan.inner.lock().unwrap();
+    let mut inner = chan.inner.lock().unwrap_or_else(|e| e.into_inner());
     // R6 race 关闭：锁内重检——已有值就别 park（让 worker 重排，下次 try_recv 命中）。
     if !inner.buf.is_empty() {
         return; // PARKED 保持 false → worker requeue → 重试
@@ -300,7 +316,11 @@ pub extern "C" fn qi_coro_chan_park_send(ch: *mut QiCoroChan, v: i64) {
     }
     let chan = unsafe { &*ch };
     // R6 race 关闭：锁内重检——有空位就直接发，别 park。
-    let mut inner = match send_locked(chan, chan.inner.lock().unwrap(), v) {
+    let mut inner = match send_locked(
+        chan,
+        chan.inner.lock().unwrap_or_else(|e| e.into_inner()),
+        v,
+    ) {
         Ok(()) => return, // 已发送，PARKED 保持 false → worker requeue 继续
         Err(inner) => inner,
     };
@@ -322,7 +342,11 @@ pub extern "C" fn qi_coro_chan_park_send(ch: *mut QiCoroChan, v: i64) {
 #[no_mangle]
 pub extern "C" fn qi_coro_chan_close(ch: *mut QiCoroChan) {
     if !ch.is_null() {
-        unsafe { &*ch }.inner.lock().unwrap().closed = true;
+        unsafe { &*ch }
+            .inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .closed = true;
     }
 }
 

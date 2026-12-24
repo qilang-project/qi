@@ -78,7 +78,7 @@ impl MemoryInterface {
     pub fn allocate(&self, size: usize) -> RuntimeResult<*mut u8> {
         // Check limits
         {
-            let limits = self.limits.lock().unwrap();
+            let limits = self.limits.lock().unwrap_or_else(|e| e.into_inner());
             if size > limits.max_allocation_size {
                 return Err(RuntimeError::memory_error(
                     "内存分配错误",
@@ -94,7 +94,7 @@ impl MemoryInterface {
         self.check_and_trigger_gc()?;
 
         // Allocate through manager
-        let manager = self.manager.lock().unwrap();
+        let manager = self.manager.lock().unwrap_or_else(|e| e.into_inner());
         let result = manager.allocate(size, None);
 
         if result.is_ok() {
@@ -106,7 +106,7 @@ impl MemoryInterface {
 
     /// Deallocate memory
     pub fn deallocate(&self, ptr: *mut u8, _size: usize) -> RuntimeResult<()> {
-        let manager = self.manager.lock().unwrap();
+        let manager = self.manager.lock().unwrap_or_else(|e| e.into_inner());
         let result = manager.deallocate(ptr);
 
         if result.is_ok() {
@@ -118,12 +118,12 @@ impl MemoryInterface {
 
     /// Run garbage collection
     pub fn run_gc(&self) -> RuntimeResult<usize> {
-        let manager = self.manager.lock().unwrap();
+        let manager = self.manager.lock().unwrap_or_else(|e| e.into_inner());
         let collected = manager.trigger_gc().map_err(|e| RuntimeError::from(e))?;
 
         // Update GC statistics
         {
-            let mut stats = self.stats.lock().unwrap();
+            let mut stats = self.stats.lock().unwrap_or_else(|e| e.into_inner());
             stats.add_gc_cycle();
             stats.add_memory_collected(collected);
         }
@@ -133,45 +133,54 @@ impl MemoryInterface {
 
     /// Get memory usage statistics
     pub fn get_memory_usage(&self) -> RuntimeResult<MemoryUsage> {
-        let manager = self.manager.lock().unwrap();
+        let manager = self.manager.lock().unwrap_or_else(|e| e.into_inner());
         Ok(manager.get_usage())
     }
 
     /// Get detailed memory statistics
     pub fn get_memory_stats(&self) -> RuntimeResult<MemoryStats> {
-        let stats = self.stats.lock().unwrap();
+        let stats = self.stats.lock().unwrap_or_else(|e| e.into_inner());
         Ok(stats.clone())
     }
 
     /// Set GC configuration
     pub fn set_gc_config(&self, config: GcConfig) {
-        *self.gc_config.lock().unwrap() = config;
+        *self.gc_config.lock().unwrap_or_else(|e| e.into_inner()) = config;
     }
 
     /// Get GC configuration
     pub fn get_gc_config(&self) -> GcConfig {
-        self.gc_config.lock().unwrap().clone()
+        self.gc_config
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// Set memory limits
     pub fn set_limits(&self, limits: MemoryLimits) {
-        *self.limits.lock().unwrap() = limits;
+        *self.limits.lock().unwrap_or_else(|e| e.into_inner()) = limits;
     }
 
     /// Get memory limits
     pub fn get_limits(&self) -> MemoryLimits {
-        self.limits.lock().unwrap().clone()
+        self.limits
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// Get currently allocated bytes (allocated - deallocated)
     pub fn get_allocated_bytes(&self) -> u64 {
-        self.stats.lock().unwrap().get_current_usage()
+        self.stats
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_current_usage()
     }
 
     /// Check if GC should be triggered and run it if needed
     fn check_and_trigger_gc(&self) -> RuntimeResult<()> {
         let usage = self.get_memory_usage()?;
-        let limits = self.limits.lock().unwrap();
+        let limits = self.limits.lock().unwrap_or_else(|e| e.into_inner());
 
         let usage_ratio = usage.total_allocated as f64 / limits.max_memory_bytes as f64;
 
@@ -185,7 +194,7 @@ impl MemoryInterface {
 
     /// Update allocation statistics
     fn update_allocation_stats(&self, size: usize, is_allocation: bool) -> RuntimeResult<()> {
-        let mut stats = self.stats.lock().unwrap();
+        let mut stats = self.stats.lock().unwrap_or_else(|e| e.into_inner());
         if is_allocation {
             stats.add_allocation(size);
         } else {
@@ -196,7 +205,7 @@ impl MemoryInterface {
 
     /// Get allocation rate (allocations per second)
     pub fn get_allocation_rate(&self) -> f64 {
-        let stats = self.stats.lock().unwrap();
+        let stats = self.stats.lock().unwrap_or_else(|e| e.into_inner());
         stats.get_allocation_rate()
     }
 
@@ -241,7 +250,7 @@ impl MemoryInterface {
             Err(_) => return true, // Assume pressure if we can't get stats
         };
 
-        let limits = self.limits.lock().unwrap();
+        let limits = self.limits.lock().unwrap_or_else(|e| e.into_inner());
         let usage_ratio = usage.total_allocated as f64 / limits.max_memory_bytes as f64;
 
         usage_ratio > limits.emergency_threshold
@@ -249,7 +258,7 @@ impl MemoryInterface {
 
     /// Get recommended GC frequency based on allocation patterns
     pub fn get_gc_frequency_recommendation(&self) -> f64 {
-        let stats = self.stats.lock().unwrap();
+        let stats = self.stats.lock().unwrap_or_else(|e| e.into_inner());
         let allocation_rate = stats.get_allocation_rate();
 
         // Base frequency on allocation rate
@@ -267,7 +276,7 @@ impl MemoryInterface {
     /// Initialize the memory interface
     pub fn initialize(&self) -> RuntimeResult<()> {
         // Reset statistics
-        let mut stats = self.stats.lock().unwrap();
+        let mut stats = self.stats.lock().unwrap_or_else(|e| e.into_inner());
         *stats = MemoryStats::default();
         Ok(())
     }

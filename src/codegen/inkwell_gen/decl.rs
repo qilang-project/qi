@@ -88,6 +88,7 @@ impl<'ctx> CodegenBackend<'ctx> {
             super::type_check::GenericFnTemplate {
                 decl,
                 pkg: self.current_pkg.clone(),
+                file: self.current_file.clone(),
                 constraints: constraint_table,
             },
         );

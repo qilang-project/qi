@@ -72,11 +72,11 @@ impl Future {
 
     /// 把 pending future 标记为完成，唤醒 awaiter
     pub fn complete(&self, value: FutureValue) {
-        *self.value.lock().unwrap() = Some(value);
-        *self.state.lock().unwrap() = FutureState::Completed;
+        *self.value.lock().unwrap_or_else(|e| e.into_inner()) = Some(value);
+        *self.state.lock().unwrap_or_else(|e| e.into_inner()) = FutureState::Completed;
         self.notify.notify_waiters();
         // 触发所有状态机 wakers — 调用方应该在 spawn / 异步上下文里 invoke poll
-        let wakers = std::mem::take(&mut *self.sm_wakers.lock().unwrap());
+        let wakers = std::mem::take(&mut *self.sm_wakers.lock().unwrap_or_else(|e| e.into_inner()));
         for w in wakers {
             (w.poll_fn)(w.frame as *mut u8);
         }
@@ -84,10 +84,10 @@ impl Future {
 
     /// 标记失败，唤醒 awaiter
     pub fn fail(&self, error: String) {
-        *self.error.lock().unwrap() = Some(error);
-        *self.state.lock().unwrap() = FutureState::Failed;
+        *self.error.lock().unwrap_or_else(|e| e.into_inner()) = Some(error);
+        *self.state.lock().unwrap_or_else(|e| e.into_inner()) = FutureState::Failed;
         self.notify.notify_waiters();
-        let wakers = std::mem::take(&mut *self.sm_wakers.lock().unwrap());
+        let wakers = std::mem::take(&mut *self.sm_wakers.lock().unwrap_or_else(|e| e.into_inner()));
         for w in wakers {
             (w.poll_fn)(w.frame as *mut u8);
         }
@@ -95,7 +95,7 @@ impl Future {
 
     /// State-machine waker 注册：pending 时 push，已完成则立即调用
     pub fn register_sm_waker(&self, waker: StateMachineWaker) {
-        let st = self.state.lock().unwrap().clone();
+        let st = self.state.lock().unwrap_or_else(|e| e.into_inner()).clone();
         match st {
             FutureState::Completed | FutureState::Failed => {
                 drop(st);
@@ -103,7 +103,10 @@ impl Future {
             }
             FutureState::Pending => {
                 drop(st);
-                self.sm_wakers.lock().unwrap().push(waker);
+                self.sm_wakers
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(waker);
             }
         }
     }
@@ -141,7 +144,7 @@ impl Future {
     }
 
     pub fn is_completed(&self) -> bool {
-        let state = self.state.lock().unwrap();
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         *state == FutureState::Completed
     }
 
@@ -156,7 +159,7 @@ impl Future {
             notified.as_mut().enable();
             // 然后检查 state
             {
-                let state = self.state.lock().unwrap();
+                let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
                 match *state {
                     FutureState::Completed => {
                         return Ok(self
@@ -198,16 +201,16 @@ impl Future {
     #[allow(dead_code)]
     fn _legacy_busy_wait_await(&self) -> Result<FutureValue, String> {
         loop {
-            let state = self.state.lock().unwrap();
+            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             match *state {
                 FutureState::Completed => {
                     drop(state);
-                    let value = self.value.lock().unwrap();
+                    let value = self.value.lock().unwrap_or_else(|e| e.into_inner());
                     return Ok(value.clone().unwrap_or(FutureValue::None));
                 }
                 FutureState::Failed => {
                     drop(state);
-                    let error = self.error.lock().unwrap();
+                    let error = self.error.lock().unwrap_or_else(|e| e.into_inner());
                     return Err(error.clone().unwrap_or_else(|| "Unknown error".to_string()));
                 }
                 FutureState::Pending => {
@@ -426,7 +429,7 @@ pub extern "C-unwind" fn qi_future_await_ptr(future: *mut Future) -> *mut u8 {
             Ok(FutureValue::Pointer(_)) => {
                 // take：在锁内原子取走所有权并置空 —— 并发双 await 时只有
                 // 一方拿到指针，另一方得 null（绝不双释放）。
-                let mut guard = future_ref.value.lock().unwrap();
+                let mut guard = future_ref.value.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(FutureValue::Pointer(p)) = *guard {
                     *guard = None;
                     p

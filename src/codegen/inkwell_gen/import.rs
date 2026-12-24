@@ -24,6 +24,9 @@ impl<'ctx> CodegenBackend<'ctx> {
     /// 阶段报「模块没有这个函数」，而错误信息指着一个压根不存在的模块名，
     /// 让人以为是函数少了。在导入这一行就拦住，错在哪一目了然。
     pub(super) fn collect_import_aliases(&mut self, program: &Program) -> Result<(), String> {
+        let key = (program.source_path.clone(), program.package_name.clone());
+        let mut local = self.program_aliases.remove(&key).unwrap_or_default();
+
         for imp in &program.imports {
             let is_stdlib = imp.module_path.first().map(|s| s.as_str()) == Some("标准库");
             if !is_stdlib {
@@ -33,10 +36,10 @@ impl<'ctx> CodegenBackend<'ctx> {
                 // 就会解析到错的包或直接歧义失败。
                 if let Some(alias) = &imp.alias {
                     let pkg_name = imp.module_path.join(".");
-                    self.pkg_alias.insert(alias.clone(), pkg_name.clone());
-                    // 类型推断那边也得知道 —— 否则 `变量 x = 查.取一条(q)`
-                    // 推不出返回类型，变量槽会退化成整数（见 符号表.包别名）
-                    self.symbol.pkg_alias.insert(alias.clone(), pkg_name);
+                    local.pkg_alias.insert(alias.clone(), pkg_name.clone());
+                    self.global_pkg_alias
+                        .entry(alias.clone())
+                        .or_insert(pkg_name);
                 }
                 continue;
             }
@@ -49,6 +52,7 @@ impl<'ctx> CodegenBackend<'ctx> {
             // 的 FFI 条目撤掉，那之后 has_module 是 false，但导入完全合法。
             let has_qi_impl = crate::qi_stdlib::source(&module_name).is_some();
             if !has_qi_impl && !self.registry_map.has_module(&module_name) {
+                self.program_aliases.insert(key, local);
                 return Err(format!(
                     "标准库里没有模块「{}」{}",
                     module_name,
@@ -59,22 +63,35 @@ impl<'ctx> CodegenBackend<'ctx> {
                 // 别名要按**用户包**登记，`导入 标准库.JSON 作为 J` 之后
                 // `J.编码(x)` 才走得到包限定解析（表达式.rs 分支 3）。
                 let alias = imp.alias.clone().unwrap_or_else(|| module_name.clone());
-                self.pkg_alias.insert(alias.clone(), module_name.clone());
-                self.symbol.pkg_alias.insert(alias, module_name.clone());
+                local.pkg_alias.insert(alias.clone(), module_name.clone());
+                self.global_pkg_alias
+                    .entry(alias)
+                    .or_insert_with(|| module_name.clone());
                 if !self.registry_map.has_module(&module_name) {
                     continue; // 纯 qi 实现，没有 FFI 别名可登记
                 }
             }
             // 别名（作为 X）优先；否则用模块名自身
             let alias = imp.alias.clone().unwrap_or_else(|| module_name.clone());
-            self.import_alias.insert(alias.clone(), module_name.clone());
-            // 类型推断那边也得知道别名，否则 `J.获取字符串(…)` 推不出返回类型
-            self.symbol
-                .stdlib_aliases
-                .insert(alias, module_name.clone());
-            // 模块名本身也可直接用（无别名时的 IO.xxx / 时间.xxx）
-            self.import_alias.insert(module_name.clone(), module_name);
+            local
+                .import_alias
+                .insert(alias.clone(), module_name.clone());
+            self.global_import_alias
+                .entry(alias)
+                .or_insert_with(|| module_name.clone());
+            // 模块名本身也可直接用（无别名时的 IO.xxx / 时间.xxx）；
+            // 用 entry().or_insert 避免覆盖本文件显式声明的同名别名。
+            local
+                .import_alias
+                .entry(module_name.clone())
+                .or_insert_with(|| module_name.clone());
+            self.global_import_alias
+                .entry(module_name.clone())
+                .or_insert(module_name);
         }
+
+        self.program_aliases.insert(key, local);
+        self.activate_program_context(program.package_name.clone(), program.source_path.clone());
         Ok(())
     }
 

@@ -18,7 +18,7 @@ static NEXT_JSON_ID: AtomicU64 = AtomicU64::new(1);
 
 /// 初始化JSON存储
 fn init_json_storage() {
-    let mut storage = JSON_VALUES.lock().unwrap();
+    let mut storage = JSON_VALUES.lock().unwrap_or_else(|e| e.into_inner());
     if storage.is_none() {
         *storage = Some(HashMap::new());
     }
@@ -47,7 +47,7 @@ pub extern "C" fn qi_json_create_object() -> i64 {
     init_json_storage();
     let id = next_json_id();
 
-    let mut storage = JSON_VALUES.lock().unwrap();
+    let mut storage = JSON_VALUES.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(ref mut map) = *storage {
         map.insert(id, Value::Object(Map::new()));
     }
@@ -61,7 +61,7 @@ pub extern "C" fn qi_json_create_array() -> i64 {
     init_json_storage();
     let id = next_json_id();
 
-    let mut storage = JSON_VALUES.lock().unwrap();
+    let mut storage = JSON_VALUES.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(ref mut map) = *storage {
         map.insert(id, Value::Array(Vec::new()));
     }
@@ -94,7 +94,7 @@ pub extern "C" fn qi_json_set_string(obj_id: i64, key: *const c_char, value: *co
         }
     };
 
-    let mut storage = JSON_VALUES.lock().unwrap();
+    let mut storage = JSON_VALUES.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(ref mut map) = *storage {
         if let Some(Value::Object(ref mut obj)) = map.get_mut(&(obj_id as u64)) {
             obj.insert(key_str, Value::String(value_str));
@@ -118,7 +118,7 @@ pub extern "C" fn qi_json_set_int(obj_id: i64, key: *const c_char, value: i64) -
         }
     };
 
-    let mut storage = JSON_VALUES.lock().unwrap();
+    let mut storage = JSON_VALUES.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(ref mut map) = *storage {
         if let Some(Value::Object(ref mut obj)) = map.get_mut(&(obj_id as u64)) {
             obj.insert(key_str, Value::Number(Number::from(value)));
@@ -142,7 +142,7 @@ pub extern "C" fn qi_json_set_float(obj_id: i64, key: *const c_char, value: f64)
         }
     };
 
-    let mut storage = JSON_VALUES.lock().unwrap();
+    let mut storage = JSON_VALUES.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(ref mut map) = *storage {
         if let Some(Value::Object(ref mut obj)) = map.get_mut(&(obj_id as u64)) {
             if let Some(num) = Number::from_f64(value) {
@@ -168,7 +168,7 @@ pub extern "C" fn qi_json_set_bool(obj_id: i64, key: *const c_char, value: i64) 
         }
     };
 
-    let mut storage = JSON_VALUES.lock().unwrap();
+    let mut storage = JSON_VALUES.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(ref mut map) = *storage {
         if let Some(Value::Object(ref mut obj)) = map.get_mut(&(obj_id as u64)) {
             obj.insert(key_str, Value::Bool(value != 0));
@@ -192,7 +192,7 @@ pub extern "C" fn qi_json_set_object(obj_id: i64, key: *const c_char, sub_obj_id
         }
     };
 
-    let mut storage = JSON_VALUES.lock().unwrap();
+    let mut storage = JSON_VALUES.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(ref mut map) = *storage {
         // 获取子对象的克隆
         if let Some(sub_obj) = map.get(&(sub_obj_id as u64)).cloned() {
@@ -219,7 +219,7 @@ pub extern "C" fn qi_json_set_array(obj_id: i64, key: *const c_char, array_id: i
         }
     };
 
-    let mut storage = JSON_VALUES.lock().unwrap();
+    let mut storage = JSON_VALUES.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(ref mut map) = *storage {
         // 获取数组的克隆
         if let Some(array) = map.get(&(array_id as u64)).cloned() {
@@ -251,7 +251,7 @@ pub extern "C" fn qi_json_get_string(obj_id: i64, key: *const c_char) -> *mut c_
             Err(_) => return empty(),
         }
     };
-    let storage = JSON_VALUES.lock().unwrap();
+    let storage = JSON_VALUES.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(ref map) = *storage {
         if let Some(Value::Object(ref obj)) = map.get(&(obj_id as u64)) {
             if let Some(Value::String(ref s)) = obj.get(key_str) {
@@ -276,7 +276,7 @@ pub extern "C" fn qi_json_get_int(obj_id: i64, key: *const c_char) -> i64 {
         }
     };
 
-    let storage = JSON_VALUES.lock().unwrap();
+    let storage = JSON_VALUES.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(ref map) = *storage {
         if let Some(Value::Object(ref obj)) = map.get(&(obj_id as u64)) {
             if let Some(Value::Number(ref n)) = obj.get(key_str) {
@@ -305,7 +305,7 @@ pub extern "C" fn qi_json_get_float(obj_id: i64, key: *const c_char) -> f64 {
         }
     };
 
-    let storage = JSON_VALUES.lock().unwrap();
+    let storage = JSON_VALUES.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(ref map) = *storage {
         if let Some(Value::Object(ref obj)) = map.get(&(obj_id as u64)) {
             if let Some(Value::Number(ref n)) = obj.get(key_str) {
@@ -330,7 +330,7 @@ pub extern "C" fn qi_json_get_bool(obj_id: i64, key: *const c_char) -> i64 {
         }
     };
 
-    let storage = JSON_VALUES.lock().unwrap();
+    let storage = JSON_VALUES.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(ref map) = *storage {
         if let Some(Value::Object(ref obj)) = map.get(&(obj_id as u64)) {
             if let Some(Value::Bool(b)) = obj.get(key_str) {
@@ -357,7 +357,7 @@ pub extern "C" fn qi_json_get_object(obj_id: i64, key: *const c_char) -> i64 {
 
     // 先获取对象的克隆
     let cloned_obj = {
-        let storage = JSON_VALUES.lock().unwrap();
+        let storage = JSON_VALUES.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(ref map) = *storage {
             if let Some(Value::Object(ref obj)) = map.get(&(obj_id as u64)) {
                 if let Some(sub_obj) = obj.get(key_str) {
@@ -380,7 +380,7 @@ pub extern "C" fn qi_json_get_object(obj_id: i64, key: *const c_char) -> i64 {
     // 如果成功获取，创建新ID并存储
     if let Some(obj) = cloned_obj {
         let new_id = next_json_id();
-        let mut storage = JSON_VALUES.lock().unwrap();
+        let mut storage = JSON_VALUES.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(ref mut map) = *storage {
             map.insert(new_id, obj);
             return new_id as i64;
@@ -405,7 +405,7 @@ pub extern "C" fn qi_json_get_array(obj_id: i64, key: *const c_char) -> i64 {
 
     // 先获取数组的克隆
     let cloned_array = {
-        let storage = JSON_VALUES.lock().unwrap();
+        let storage = JSON_VALUES.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(ref map) = *storage {
             if let Some(Value::Object(ref obj)) = map.get(&(obj_id as u64)) {
                 if let Some(array) = obj.get(key_str) {
@@ -428,7 +428,7 @@ pub extern "C" fn qi_json_get_array(obj_id: i64, key: *const c_char) -> i64 {
     // 如果成功获取，创建新ID并存储
     if let Some(array) = cloned_array {
         let new_id = next_json_id();
-        let mut storage = JSON_VALUES.lock().unwrap();
+        let mut storage = JSON_VALUES.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(ref mut map) = *storage {
             map.insert(new_id, array);
             return new_id as i64;
@@ -449,7 +449,7 @@ pub extern "C" fn qi_json_array_get_array(array_id: i64, index: i64) -> i64 {
     }
 
     let cloned = {
-        let storage = JSON_VALUES.lock().unwrap();
+        let storage = JSON_VALUES.lock().unwrap_or_else(|e| e.into_inner());
         match *storage {
             Some(ref map) => match map.get(&(array_id as u64)) {
                 Some(Value::Array(array)) => match array.get(index as usize) {
@@ -464,7 +464,7 @@ pub extern "C" fn qi_json_array_get_array(array_id: i64, index: i64) -> i64 {
 
     if let Some(inner) = cloned {
         let new_id = next_json_id();
-        let mut storage = JSON_VALUES.lock().unwrap();
+        let mut storage = JSON_VALUES.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(ref mut map) = *storage {
             map.insert(new_id, inner);
             return new_id as i64;
@@ -491,7 +491,7 @@ pub extern "C" fn qi_json_array_push_string(array_id: i64, value: *const c_char)
         }
     };
 
-    let mut storage = JSON_VALUES.lock().unwrap();
+    let mut storage = JSON_VALUES.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(ref mut map) = *storage {
         if let Some(Value::Array(ref mut array)) = map.get_mut(&(array_id as u64)) {
             array.push(Value::String(value_str));
@@ -508,7 +508,7 @@ pub extern "C" fn qi_json_array_push_int(array_id: i64, value: i64) -> i64 {
         return 0;
     }
 
-    let mut storage = JSON_VALUES.lock().unwrap();
+    let mut storage = JSON_VALUES.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(ref mut map) = *storage {
         if let Some(Value::Array(ref mut array)) = map.get_mut(&(array_id as u64)) {
             array.push(Value::Number(Number::from(value)));
@@ -525,7 +525,7 @@ pub extern "C" fn qi_json_array_push_float(array_id: i64, value: f64) -> i64 {
         return 0;
     }
 
-    let mut storage = JSON_VALUES.lock().unwrap();
+    let mut storage = JSON_VALUES.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(ref mut map) = *storage {
         if let Some(Value::Array(ref mut array)) = map.get_mut(&(array_id as u64)) {
             if let Some(num) = Number::from_f64(value) {
@@ -544,7 +544,7 @@ pub extern "C" fn qi_json_array_push_bool(array_id: i64, value: i64) -> i64 {
         return 0;
     }
 
-    let mut storage = JSON_VALUES.lock().unwrap();
+    let mut storage = JSON_VALUES.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(ref mut map) = *storage {
         if let Some(Value::Array(ref mut array)) = map.get_mut(&(array_id as u64)) {
             array.push(Value::Bool(value != 0));
@@ -561,7 +561,7 @@ pub extern "C" fn qi_json_array_push_object(array_id: i64, obj_id: i64) -> i64 {
         return 0;
     }
 
-    let mut storage = JSON_VALUES.lock().unwrap();
+    let mut storage = JSON_VALUES.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(ref mut map) = *storage {
         // 获取对象的克隆
         if let Some(obj) = map.get(&(obj_id as u64)).cloned() {
@@ -586,7 +586,7 @@ pub extern "C" fn qi_json_array_get_string(array_id: i64, index: i64) -> *mut c_
     if array_id <= 0 || index < 0 {
         return empty();
     }
-    let storage = JSON_VALUES.lock().unwrap();
+    let storage = JSON_VALUES.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(ref map) = *storage {
         if let Some(Value::Array(ref array)) = map.get(&(array_id as u64)) {
             if let Some(Value::String(ref s)) = array.get(index as usize) {
@@ -604,7 +604,7 @@ pub extern "C" fn qi_json_array_get_int(array_id: i64, index: i64) -> i64 {
         return 0;
     }
 
-    let storage = JSON_VALUES.lock().unwrap();
+    let storage = JSON_VALUES.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(ref map) = *storage {
         if let Some(Value::Array(ref array)) = map.get(&(array_id as u64)) {
             if let Some(Value::Number(ref n)) = array.get(index as usize) {
@@ -622,7 +622,7 @@ pub extern "C" fn qi_json_array_get_float(array_id: i64, index: i64) -> f64 {
         return 0.0;
     }
 
-    let storage = JSON_VALUES.lock().unwrap();
+    let storage = JSON_VALUES.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(ref map) = *storage {
         if let Some(Value::Array(ref array)) = map.get(&(array_id as u64)) {
             if let Some(Value::Number(ref n)) = array.get(index as usize) {
@@ -640,7 +640,7 @@ pub extern "C" fn qi_json_array_get_bool(array_id: i64, index: i64) -> i64 {
         return 0;
     }
 
-    let storage = JSON_VALUES.lock().unwrap();
+    let storage = JSON_VALUES.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(ref map) = *storage {
         if let Some(Value::Array(ref array)) = map.get(&(array_id as u64)) {
             if let Some(Value::Bool(b)) = array.get(index as usize) {
@@ -660,7 +660,7 @@ pub extern "C" fn qi_json_array_get_object(array_id: i64, index: i64) -> i64 {
 
     // 先获取对象的克隆
     let cloned_obj = {
-        let storage = JSON_VALUES.lock().unwrap();
+        let storage = JSON_VALUES.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(ref map) = *storage {
             if let Some(Value::Array(ref array)) = map.get(&(array_id as u64)) {
                 if let Some(obj) = array.get(index as usize) {
@@ -683,7 +683,7 @@ pub extern "C" fn qi_json_array_get_object(array_id: i64, index: i64) -> i64 {
     // 如果成功获取，创建新ID并存储
     if let Some(obj) = cloned_obj {
         let new_id = next_json_id();
-        let mut storage = JSON_VALUES.lock().unwrap();
+        let mut storage = JSON_VALUES.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(ref mut map) = *storage {
             map.insert(new_id, obj);
             return new_id as i64;
@@ -703,7 +703,7 @@ pub extern "C" fn qi_json_array_length(array_id: i64) -> i64 {
         return 0;
     }
 
-    let storage = JSON_VALUES.lock().unwrap();
+    let storage = JSON_VALUES.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(ref map) = *storage {
         if let Some(Value::Array(ref array)) = map.get(&(array_id as u64)) {
             return array.len() as i64;
@@ -727,7 +727,7 @@ pub extern "C" fn qi_json_has_key(obj_id: i64, key: *const c_char) -> i64 {
         }
     };
 
-    let storage = JSON_VALUES.lock().unwrap();
+    let storage = JSON_VALUES.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(ref map) = *storage {
         if let Some(Value::Object(ref obj)) = map.get(&(obj_id as u64)) {
             return match obj.get(key_str) {
@@ -779,7 +779,7 @@ pub extern "C" fn qi_json_equal(a_id: i64, b_id: i64) -> i64 {
     if a_id <= 0 || b_id <= 0 {
         return 0;
     }
-    let storage = JSON_VALUES.lock().unwrap();
+    let storage = JSON_VALUES.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(ref map) = *storage {
         if let (Some(a), Some(b)) = (map.get(&(a_id as u64)), map.get(&(b_id as u64))) {
             return json_semantic_eq(a, b) as i64;
@@ -795,7 +795,7 @@ pub extern "C" fn qi_json_to_string(json_id: i64) -> *mut c_char {
         return std::ptr::null_mut();
     }
 
-    let storage = JSON_VALUES.lock().unwrap();
+    let storage = JSON_VALUES.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(ref map) = *storage {
         if let Some(value) = map.get(&(json_id as u64)) {
             if let Ok(json_str) = serde_json::to_string(value) {
@@ -813,7 +813,7 @@ pub extern "C" fn qi_json_to_string_pretty(json_id: i64) -> *mut c_char {
         return std::ptr::null_mut();
     }
 
-    let storage = JSON_VALUES.lock().unwrap();
+    let storage = JSON_VALUES.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(ref map) = *storage {
         if let Some(value) = map.get(&(json_id as u64)) {
             if let Ok(json_str) = serde_json::to_string_pretty(value) {
@@ -842,7 +842,7 @@ pub extern "C" fn qi_json_decode(json_str: *const c_char) -> i64 {
         init_json_storage();
         let id = next_json_id();
 
-        let mut storage = JSON_VALUES.lock().unwrap();
+        let mut storage = JSON_VALUES.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(ref mut map) = *storage {
             map.insert(id, value);
             return id as i64;
@@ -924,7 +924,7 @@ pub extern "C" fn qi_json_free(json_id: i64) -> i64 {
         return 0;
     }
 
-    let mut storage = JSON_VALUES.lock().unwrap();
+    let mut storage = JSON_VALUES.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(ref mut map) = *storage {
         if map.remove(&(json_id as u64)).is_some() {
             return 1;

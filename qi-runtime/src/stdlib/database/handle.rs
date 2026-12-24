@@ -40,7 +40,7 @@ impl ConnHandle {
 
     fn name(&self) -> String {
         match self {
-            ConnHandle::Single(state) => state.lock().unwrap().conn.name().to_string(),
+            ConnHandle::Single(state) => state.lock().unwrap_or_else(|e| e.into_inner()).conn.name().to_string(),
             #[cfg(any(feature = "db-postgres", feature = "db-mysql"))]
             ConnHandle::Pool(pool) => pool.name().to_string(),
         }
@@ -53,7 +53,7 @@ impl ConnHandle {
     fn exec(&self, sql: &str) -> Result<usize, DbError> {
         match self {
             ConnHandle::Single(state) => {
-                let mut state = state.lock().unwrap();
+                let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
                 if matches!(state.active_transaction, Some(tx_id) if tx_id > 0) {
                     return Err(DbError::new("连接正被事务句柄占用"));
                 }
@@ -67,7 +67,7 @@ impl ConnHandle {
     fn query(&self, sql: &str) -> Result<String, DbError> {
         match self {
             ConnHandle::Single(state) => {
-                let mut state = state.lock().unwrap();
+                let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
                 if matches!(state.active_transaction, Some(tx_id) if tx_id > 0) {
                     return Err(DbError::new("连接正被事务句柄占用"));
                 }
@@ -81,7 +81,7 @@ impl ConnHandle {
     fn exec_params(&self, sql: &str, params: &[ParamValue]) -> Result<(usize, i64), DbError> {
         match self {
             ConnHandle::Single(state) => {
-                let mut state = state.lock().unwrap();
+                let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
                 if state.active_transaction.is_some() {
                     return Err(DbError::new("数据库连接正被事务占用"));
                 }
@@ -95,7 +95,7 @@ impl ConnHandle {
     fn query_params(&self, sql: &str, params: &[ParamValue]) -> Result<String, DbError> {
         match self {
             ConnHandle::Single(state) => {
-                let mut state = state.lock().unwrap();
+                let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
                 if state.active_transaction.is_some() {
                     return Err(DbError::new("数据库连接正被事务占用"));
                 }
@@ -108,7 +108,7 @@ impl ConnHandle {
 
     fn last_insert_id(&self) -> i64 {
         match self {
-            ConnHandle::Single(state) => state.lock().unwrap().conn.last_insert_id(),
+            ConnHandle::Single(state) => state.lock().unwrap_or_else(|e| e.into_inner()).conn.last_insert_id(),
             #[cfg(any(feature = "db-postgres", feature = "db-mysql"))]
             ConnHandle::Pool(pool) => pool.last_insert_id(),
         }
@@ -119,7 +119,7 @@ impl ConnHandle {
     fn begin_conn_tx(&self) -> Result<(), DbError> {
         match self {
             ConnHandle::Single(state) => {
-                let mut state = state.lock().unwrap();
+                let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
                 if state.active_transaction.is_some() {
                     return Err(DbError::new("连接上已有活动事务"));
                 }
@@ -135,7 +135,7 @@ impl ConnHandle {
     fn end_conn_tx(&self, action: TxAction) -> Result<(), DbError> {
         match self {
             ConnHandle::Single(state) => {
-                let mut state = state.lock().unwrap();
+                let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
                 if state.active_transaction != Some(0) {
                     return Err(DbError::new("连接上没有活动的连接级事务"));
                 }
@@ -153,7 +153,7 @@ impl ConnHandle {
     fn begin_tx(&self, tx_id: i64) -> Result<(), DbError> {
         match self {
             ConnHandle::Single(state) => {
-                let mut state = state.lock().unwrap();
+                let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
                 if state.active_transaction.is_some() {
                     return Err(DbError::new("连接上已有活动事务"));
                 }
@@ -174,7 +174,7 @@ impl ConnHandle {
     ) -> Result<(usize, i64), DbError> {
         match self {
             ConnHandle::Single(state) => {
-                let mut state = state.lock().unwrap();
+                let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
                 if state.active_transaction != Some(tx_id) {
                     return Err(DbError::new("事务已结束"));
                 }
@@ -193,7 +193,7 @@ impl ConnHandle {
     ) -> Result<String, DbError> {
         match self {
             ConnHandle::Single(state) => {
-                let mut state = state.lock().unwrap();
+                let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
                 if state.active_transaction != Some(tx_id) {
                     return Err(DbError::new("事务已结束"));
                 }
@@ -207,7 +207,7 @@ impl ConnHandle {
     fn end_tx(&self, tx_id: i64, action: TxAction) -> Result<(), DbError> {
         match self {
             ConnHandle::Single(state) => {
-                let mut state = state.lock().unwrap();
+                let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
                 if state.active_transaction != Some(tx_id) {
                     return Err(DbError::new("事务已结束"));
                 }
@@ -226,7 +226,7 @@ impl ConnHandle {
     fn close(&self) -> Vec<i64> {
         match self {
             ConnHandle::Single(state) => {
-                let mut state = state.lock().unwrap();
+                let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
                 if state.active_transaction.is_some() {
                     let _ = state.conn.run_tx(TxAction::Rollback);
                 }

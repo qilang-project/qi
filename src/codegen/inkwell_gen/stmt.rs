@@ -22,6 +22,22 @@ impl<'ctx> CodegenBackend<'ctx> {
         self.dbg_stmt(node);
         match node {
             AstNode::VarDecl(vd) => {
+                // 丢弃绑定：`变量 _ = 表达式;` / `常量 _ = 表达式;`
+                // 仅求值副作用并释放 OWNED RC 临时值，不占槽位、不进符号表（允许同作用域多次写）。
+                if vd.name == "_" {
+                    if let Some(init) = &vd.initializer {
+                        let annot_known = vd
+                            .type_annotation
+                            .as_ref()
+                            .map(|ann| self.symbol.resolve_type(ann))
+                            .filter(|t| *t != QiType::Unknown);
+                        if let Some((v, t)) = self.emit_with_expected(init, annot_known)? {
+                            self.arc_release_if_owned(v, t, init);
+                        }
+                    }
+                    return Ok(());
+                }
+
                 // 类型：注解优先（结构体感知），否则由初值推断。
                 // 注解解析出结构体/基础类型即用；解析不出（未知）再退回初值推断。
                 let annot_known = vd

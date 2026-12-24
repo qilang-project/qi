@@ -131,7 +131,7 @@ pub extern "C" fn qi_network_tcp_read(handle: i64, buffer: *mut u8, buffer_size:
 
     // 先克隆 Arc 放掉 shard guard，再做阻塞 read —— 不挡池上的 insert/remove
     if let Some(conn_arc) = get_conn(handle) {
-        let mut conn = conn_arc.lock().unwrap();
+        let mut conn = conn_arc.lock().unwrap_or_else(|e| e.into_inner());
         let buffer = unsafe { std::slice::from_raw_parts_mut(buffer, buffer_size as usize) };
         match conn.read(buffer) {
             Ok(byte_count) => byte_count as i64,
@@ -151,7 +151,7 @@ pub extern "C" fn qi_network_tcp_write(handle: i64, data: *const u8, data_size: 
     }
 
     if let Some(conn_arc) = get_conn(handle) {
-        let mut conn = conn_arc.lock().unwrap();
+        let mut conn = conn_arc.lock().unwrap_or_else(|e| e.into_inner());
         let data = unsafe { std::slice::from_raw_parts(data, data_size as usize) };
         match conn.write(data) {
             Ok(byte_count) => byte_count as i64,
@@ -177,7 +177,7 @@ pub extern "C" fn qi_network_tcp_read_string(handle: i64, buffer_size: i64) -> *
     let mut buffer = vec![0u8; buffer_size as usize];
 
     if let Some(conn_arc) = get_conn(handle) {
-        let mut conn = conn_arc.lock().unwrap();
+        let mut conn = conn_arc.lock().unwrap_or_else(|e| e.into_inner());
         if let Ok(size) = conn.read(&mut buffer) {
             if size > 0 {
                 if let Ok(string_val) = String::from_utf8(buffer[..size].to_vec()) {
@@ -208,7 +208,7 @@ pub extern "C" fn qi_network_tcp_write_string(handle: i64, data: *const c_char) 
         let data_bytes = data_str.as_bytes();
 
         if let Some(conn_arc) = get_conn(handle) {
-            let mut conn = conn_arc.lock().unwrap();
+            let mut conn = conn_arc.lock().unwrap_or_else(|e| e.into_inner());
             match conn.write(data_bytes) {
                 Ok(byte_count) => {
                     let _ = conn.flush();
@@ -245,7 +245,7 @@ pub extern "C" fn qi_network_tcp_flush(handle: i64) -> i64 {
         return 1; // TLS 每次写都已刷出
     }
     if let Some(conn_arc) = get_conn(handle) {
-        let mut conn = conn_arc.lock().unwrap();
+        let mut conn = conn_arc.lock().unwrap_or_else(|e| e.into_inner());
         match conn.flush() {
             Ok(_) => 1,
             Err(_) => 0,
@@ -259,7 +259,7 @@ pub extern "C" fn qi_network_tcp_flush(handle: i64) -> i64 {
 #[no_mangle]
 pub extern "C" fn qi_network_tcp_bytes_read(handle: i64) -> i64 {
     if let Some(conn_arc) = get_conn(handle) {
-        let conn = conn_arc.lock().unwrap();
+        let conn = conn_arc.lock().unwrap_or_else(|e| e.into_inner());
         conn.bytes_read() as i64
     } else {
         -1
@@ -270,7 +270,7 @@ pub extern "C" fn qi_network_tcp_bytes_read(handle: i64) -> i64 {
 #[no_mangle]
 pub extern "C" fn qi_network_tcp_bytes_written(handle: i64) -> i64 {
     if let Some(conn_arc) = get_conn(handle) {
-        let conn = conn_arc.lock().unwrap();
+        let conn = conn_arc.lock().unwrap_or_else(|e| e.into_inner());
         conn.bytes_written() as i64
     } else {
         -1
@@ -447,7 +447,7 @@ pub extern "C" fn qi_network_tcp_read_bytes(handle: i64, buffer_size: i64) -> i6
     } else {
         match get_conn(handle) {
             Some(conn_arc) => {
-                let mut conn = conn_arc.lock().unwrap();
+                let mut conn = conn_arc.lock().unwrap_or_else(|e| e.into_inner());
                 match conn.read(&mut buf) {
                     Ok(n) => n,
                     Err(_) => return -1,
@@ -497,7 +497,7 @@ pub extern "C" fn qi_network_tcp_write_bytes(handle: i64, bytes_handle: i64) -> 
     }
 
     if let Some(conn_arc) = get_conn(handle) {
-        let mut c = conn_arc.lock().unwrap();
+        let mut c = conn_arc.lock().unwrap_or_else(|e| e.into_inner());
         let mut written = 0usize;
         while written < data.len() {
             match c.write(&data[written..]) {

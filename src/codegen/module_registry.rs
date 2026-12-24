@@ -4895,7 +4895,7 @@ impl ModuleRegistry {
             "设置采样处理",
             "qi_mcpc_set_sampling_handler",
             vec!["整数".to_string(), "指针".to_string()], // conn_id, Qi 闭包对象指针
-            "整数",
+            "i32",
         ));
 
         // 注册 elicitation/create 处理器（Qi 闭包对象指针）
@@ -4911,7 +4911,7 @@ impl ModuleRegistry {
             "设置根目录",
             "qi_mcpc_set_roots",
             vec!["整数".to_string(), "字符串".to_string()], // conn_id, roots_json
-            "整数",
+            "i32",
         ));
 
         // 排空缓冲的 server→client 通知（JSON 数组串）
@@ -6276,7 +6276,7 @@ impl ModuleRegistry {
             "写入行",
             "qi_subprocess_write_line",
             vec!["i64".to_string(), "字符串".to_string()], // 句柄, 行内容
-            "整数",
+            "i32",
         ));
         m.add_function(ModuleFunction::new(
             "读取行",

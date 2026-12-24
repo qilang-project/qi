@@ -250,84 +250,84 @@ VariableDeclaration: AstNode = {
         is_mutable: true,
         span: Span::new(sp_l, sp_r),
     }),
-    <sp_l:@L> "变量" <name:Identifier> ":" <type_annotation:Type> "=" <value:Expr> ";" <sp_r:@R> => AstNode::VarDecl(VariableDeclaration {
+    <sp_l:@L> "变量" <name:BindName> ":" <type_annotation:Type> "=" <value:Expr> ";" <sp_r:@R> => AstNode::VarDecl(VariableDeclaration {
         name,
         type_annotation: Some(type_annotation),
         initializer: Some(Box::new(value)),
         is_mutable: true,
         span: Span::new(sp_l, sp_r),
     }),
-    <sp_l:@L> "变量" <name:Identifier> "：" <type_annotation:Type> "=" <value:Expr> ";" <sp_r:@R> => AstNode::VarDecl(VariableDeclaration {
+    <sp_l:@L> "变量" <name:BindName> "：" <type_annotation:Type> "=" <value:Expr> ";" <sp_r:@R> => AstNode::VarDecl(VariableDeclaration {
         name,
         type_annotation: Some(type_annotation),
         initializer: Some(Box::new(value)),
         is_mutable: true,
         span: Span::new(sp_l, sp_r),
     }),
-    <sp_l:@L> "变量" <name:Identifier> ":" <type_annotation:Type> "=" <value:Expr> "；" <sp_r:@R> => AstNode::VarDecl(VariableDeclaration {
+    <sp_l:@L> "变量" <name:BindName> ":" <type_annotation:Type> "=" <value:Expr> "；" <sp_r:@R> => AstNode::VarDecl(VariableDeclaration {
         name,
         type_annotation: Some(type_annotation),
         initializer: Some(Box::new(value)),
         is_mutable: true,
         span: Span::new(sp_l, sp_r),
     }),
-    <sp_l:@L> "变量" <name:Identifier> "：" <type_annotation:Type> "=" <value:Expr> "；" <sp_r:@R> => AstNode::VarDecl(VariableDeclaration {
+    <sp_l:@L> "变量" <name:BindName> "：" <type_annotation:Type> "=" <value:Expr> "；" <sp_r:@R> => AstNode::VarDecl(VariableDeclaration {
         name,
         type_annotation: Some(type_annotation),
         initializer: Some(Box::new(value)),
         is_mutable: true,
         span: Span::new(sp_l, sp_r),
     }),
-    <sp_l:@L> "变量" <name:Identifier> "=" <value:Expr> ";" <sp_r:@R> => AstNode::VarDecl(VariableDeclaration {
+    <sp_l:@L> "变量" <name:BindName> "=" <value:Expr> ";" <sp_r:@R> => AstNode::VarDecl(VariableDeclaration {
         name,
         type_annotation: None,
         initializer: Some(Box::new(value)),
         is_mutable: true,
         span: Span::new(sp_l, sp_r),
     }),
-    <sp_l:@L> "变量" <name:Identifier> "=" <value:Expr> "；" <sp_r:@R> => AstNode::VarDecl(VariableDeclaration {
+    <sp_l:@L> "变量" <name:BindName> "=" <value:Expr> "；" <sp_r:@R> => AstNode::VarDecl(VariableDeclaration {
         name,
         type_annotation: None,
         initializer: Some(Box::new(value)),
         is_mutable: true,
         span: Span::new(sp_l, sp_r),
     }),
-    <sp_l:@L> "常量" <name:Identifier> ":" <type_annotation:Type> "=" <value:Expr> ";" <sp_r:@R> => AstNode::VarDecl(VariableDeclaration {
+    <sp_l:@L> "常量" <name:BindName> ":" <type_annotation:Type> "=" <value:Expr> ";" <sp_r:@R> => AstNode::VarDecl(VariableDeclaration {
         name,
         type_annotation: Some(type_annotation),
         initializer: Some(Box::new(value)),
         is_mutable: false,
         span: Span::new(sp_l, sp_r),
     }),
-    <sp_l:@L> "常量" <name:Identifier> "：" <type_annotation:Type> "=" <value:Expr> ";" <sp_r:@R> => AstNode::VarDecl(VariableDeclaration {
+    <sp_l:@L> "常量" <name:BindName> "：" <type_annotation:Type> "=" <value:Expr> ";" <sp_r:@R> => AstNode::VarDecl(VariableDeclaration {
         name,
         type_annotation: Some(type_annotation),
         initializer: Some(Box::new(value)),
         is_mutable: false,
         span: Span::new(sp_l, sp_r),
     }),
-    <sp_l:@L> "常量" <name:Identifier> ":" <type_annotation:Type> "=" <value:Expr> "；" <sp_r:@R> => AstNode::VarDecl(VariableDeclaration {
+    <sp_l:@L> "常量" <name:BindName> ":" <type_annotation:Type> "=" <value:Expr> "；" <sp_r:@R> => AstNode::VarDecl(VariableDeclaration {
         name,
         type_annotation: Some(type_annotation),
         initializer: Some(Box::new(value)),
         is_mutable: false,
         span: Span::new(sp_l, sp_r),
     }),
-    <sp_l:@L> "常量" <name:Identifier> "：" <type_annotation:Type> "=" <value:Expr> "；" <sp_r:@R> => AstNode::VarDecl(VariableDeclaration {
+    <sp_l:@L> "常量" <name:BindName> "：" <type_annotation:Type> "=" <value:Expr> "；" <sp_r:@R> => AstNode::VarDecl(VariableDeclaration {
         name,
         type_annotation: Some(type_annotation),
         initializer: Some(Box::new(value)),
         is_mutable: false,
         span: Span::new(sp_l, sp_r),
     }),
-    <sp_l:@L> "常量" <name:Identifier> "=" <value:Expr> ";" <sp_r:@R> => AstNode::VarDecl(VariableDeclaration {
+    <sp_l:@L> "常量" <name:BindName> "=" <value:Expr> ";" <sp_r:@R> => AstNode::VarDecl(VariableDeclaration {
         name,
         type_annotation: None,
         initializer: Some(Box::new(value)),
         is_mutable: false,
         span: Span::new(sp_l, sp_r),
     }),
-    <sp_l:@L> "常量" <name:Identifier> "=" <value:Expr> "；" <sp_r:@R> => AstNode::VarDecl(VariableDeclaration {
+    <sp_l:@L> "常量" <name:BindName> "=" <value:Expr> "；" <sp_r:@R> => AstNode::VarDecl(VariableDeclaration {
         name,
         type_annotation: None,
         initializer: Some(Box::new(value)),
@@ -382,6 +382,7 @@ VariableDeclaration: AstNode = {
     },
 };
 
+#[inline]
 BindName: String = {
     <id:Identifier> => id,
     "_" => "_".to_string(),

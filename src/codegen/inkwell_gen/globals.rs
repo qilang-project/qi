@@ -19,6 +19,10 @@ impl<'ctx> CodegenBackend<'ctx> {
     pub(super) fn register_globals(&mut self, program: &Program) -> Result<(), String> {
         for stmt in &program.statements {
             if let AstNode::VarDecl(vd) = stmt {
+                // 丢弃绑定不建全局槽
+                if vd.name == "_" {
+                    continue;
+                }
                 // 幂等：同名全局已登记则跳过（跨文件合并）
                 if self.global_vars.contains_key(&vd.name) {
                     continue;
@@ -54,13 +58,22 @@ impl<'ctx> CodegenBackend<'ctx> {
     /// 在 main 序言里初始化所有带初值的全局：`生成表达式(init)` → store 到 global。
     /// 调用点：`生成入口` 里、进入 body 之前。
     pub(super) fn emit_global_inits(&mut self, programs: &[Program]) -> Result<(), String> {
+        let saved_pkg = self.current_pkg.clone();
+        let saved_file = self.current_file.clone();
         for program in programs {
+            self.set_current_program(program);
             for stmt in &program.statements {
                 if let AstNode::VarDecl(vd) = stmt {
                     let init = match &vd.initializer {
                         Some(i) => i,
                         None => continue,
                     };
+                    if vd.name == "_" {
+                        if let Some((v, t)) = self.emit_expr(init)? {
+                            self.arc_release_if_owned(v, t, init);
+                        }
+                        continue;
+                    }
                     let (g, gt) = match self.global_vars.get(&vd.name) {
                         Some(x) => (x.0, x.1),
                         None => continue,
@@ -97,6 +110,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                 }
             }
         }
+        self.activate_program_context(saved_pkg, saved_file);
         Ok(())
     }
 

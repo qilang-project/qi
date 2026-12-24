@@ -586,11 +586,13 @@ impl UnitChecker {
             }
             // 顶层全局变量/常量：类型 = 注解，否则字面量直推，否则未知
             AstNode::VarDecl(d) => {
-                let t: Inferred = d
-                    .type_annotation
-                    .clone()
-                    .or_else(|| d.initializer.as_deref().and_then(literal_direct_type));
-                self.global_var.insert(d.name.clone(), t);
+                if d.name != "_" {
+                    let t: Inferred = d
+                        .type_annotation
+                        .clone()
+                        .or_else(|| d.initializer.as_deref().and_then(literal_direct_type));
+                    self.global_var.insert(d.name.clone(), t);
+                }
             }
             _ => {}
         }
@@ -615,7 +617,7 @@ impl UnitChecker {
                 // `导入 标准库.JSON 作为 J` → J 与 JSON 都解析到注册表模块
                 let alias = imp.alias.clone().unwrap_or_else(|| last_seg.clone());
                 self.mod_alias.insert(alias, last_seg.clone());
-                self.mod_alias.insert(last_seg.clone(), last_seg);
+                self.mod_alias.entry(last_seg.clone()).or_insert(last_seg);
             } else {
                 // 用户包 / qi_packages / 相对导入：别名与全路径都记为不透明模块
                 if let Some(items) = &imp.items {
@@ -1191,13 +1193,15 @@ impl UnitChecker {
                 });
             }
         }
-        self.bind_var(&d.name, decl_ty.or(init_ty));
-        if reportable {
-            self.mark_literal_var(&d.name, true); // 字面量初始化 → 变量成为字面量来源载体
-        }
-        if !d.is_mutable {
-            if let Some(top) = self.const_set.last_mut() {
-                top.insert(d.name.clone());
+        if d.name != "_" {
+            self.bind_var(&d.name, decl_ty.or(init_ty));
+            if reportable {
+                self.mark_literal_var(&d.name, true); // 字面量初始化 → 变量成为字面量来源载体
+            }
+            if !d.is_mutable {
+                if let Some(top) = self.const_set.last_mut() {
+                    top.insert(d.name.clone());
+                }
             }
         }
     }

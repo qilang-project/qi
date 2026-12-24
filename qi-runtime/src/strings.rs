@@ -172,7 +172,7 @@ impl StringInterface {
 
     /// Compare two strings
     pub fn compare(&self, a: &str, b: &str) -> RuntimeResult<i32> {
-        let config = self.config.lock().unwrap();
+        let config = self.config.lock().unwrap_or_else(|e| e.into_inner());
         let result = if config.case_sensitive {
             a.cmp(b)
         } else {
@@ -219,27 +219,30 @@ impl StringInterface {
     /// Initialize the string interface
     pub fn initialize(&self) -> RuntimeResult<()> {
         // Reset statistics
-        let mut stats = self.stats.lock().unwrap();
+        let mut stats = self.stats.lock().unwrap_or_else(|e| e.into_inner());
         *stats = StringStats::default();
         Ok(())
     }
 
     /// Get configuration
     pub fn get_config(&self) -> RuntimeResult<StringConfig> {
-        let config = self.config.lock().unwrap();
+        let config = self.config.lock().unwrap_or_else(|e| e.into_inner());
         Ok(config.clone())
     }
 
     /// Set case sensitivity
     pub fn set_case_sensitive(&self, enabled: bool) -> RuntimeResult<()> {
-        self.config.lock().unwrap().case_sensitive = enabled;
+        self.config
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .case_sensitive = enabled;
         Ok(())
     }
 
     /// Private helper methods
 
     fn check_string_lengths(&self, strings: &[String]) -> RuntimeResult<()> {
-        let config = self.config.lock().unwrap();
+        let config = self.config.lock().unwrap_or_else(|e| e.into_inner());
         let total_length: usize = strings.iter().map(|s| s.len()).sum();
 
         if total_length > config.max_string_length {
@@ -256,7 +259,7 @@ impl StringInterface {
     }
 
     fn record_operation(&self, operation: &str) {
-        let mut stats = self.stats.lock().unwrap();
+        let mut stats = self.stats.lock().unwrap_or_else(|e| e.into_inner());
         stats.total_operations += 1;
 
         match operation {
@@ -268,17 +271,17 @@ impl StringInterface {
     }
 
     fn record_characters_processed(&self, count: usize) {
-        let mut stats = self.stats.lock().unwrap();
+        let mut stats = self.stats.lock().unwrap_or_else(|e| e.into_inner());
         stats.total_characters += count as u64;
     }
 
     fn record_bytes_processed(&self, count: usize) {
-        let mut stats = self.stats.lock().unwrap();
+        let mut stats = self.stats.lock().unwrap_or_else(|e| e.into_inner());
         stats.total_bytes += count as u64;
     }
 
     fn record_case_conversion(&self) {
-        let mut stats = self.stats.lock().unwrap();
+        let mut stats = self.stats.lock().unwrap_or_else(|e| e.into_inner());
         stats.case_conversions += 1;
     }
 }

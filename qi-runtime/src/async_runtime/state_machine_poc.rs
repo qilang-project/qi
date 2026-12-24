@@ -99,7 +99,11 @@ extern "C" fn poll_add_one_async(frame_ptr: *mut u8) {
                 // 取出 awaited future 的值
                 let fut = frame.awaited_future;
                 let value = unsafe {
-                    let v = (*fut).value.lock().unwrap().clone();
+                    let v = (*fut)
+                        .value
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clone();
                     match v {
                         Some(FutureValue::Integer(i)) => i,
                         _ => 0,
@@ -183,7 +187,11 @@ pub extern "C" fn qi_async_state_machine_poc_run() -> i64 {
         }
 
         let value = unsafe {
-            let v = (*ret_fut).value.lock().unwrap().clone();
+            let v = (*ret_fut)
+                .value
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
             match v {
                 Some(FutureValue::Integer(i)) => i,
                 _ => -1,

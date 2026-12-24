@@ -40,18 +40,25 @@ lazy_static::lazy_static! {
 }
 
 fn next_id(counter: &Mutex<i64>) -> i64 {
-    let mut value = counter.lock().unwrap();
+    let mut value = counter.lock().unwrap_or_else(|e| e.into_inner());
     let id = *value;
     *value += 1;
     id
 }
 
 fn connection(conn_id: i64) -> Option<Arc<ConnHandle>> {
-    CONNECTIONS.lock().unwrap().get(&conn_id).cloned()
+    CONNECTIONS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&conn_id)
+        .cloned()
 }
 
 fn transaction(tx_id: i64) -> Option<Arc<ConnHandle>> {
-    let conn_id = *TRANSACTIONS.lock().unwrap().get(&tx_id)?;
+    let conn_id = *TRANSACTIONS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&tx_id)?;
     connection(conn_id)
 }
 
@@ -155,7 +162,10 @@ pub extern "C" fn qi_db_connect(path: *const c_char) -> i64 {
     match ConnHandle::open(path.as_ref()) {
         Ok(handle) => {
             let id = next_id(&NEXT_CONNECTION_ID);
-            CONNECTIONS.lock().unwrap().insert(id, Arc::new(handle));
+            CONNECTIONS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(id, Arc::new(handle));
             id
         }
         Err(_) => -1,
@@ -243,13 +253,16 @@ pub extern "C" fn qi_db_query_params(
 /// 关闭数据库连接；有活动事务时先回滚并令事务句柄失效。
 #[no_mangle]
 pub extern "C" fn qi_db_close(conn_id: i64) -> i64 {
-    let handle = CONNECTIONS.lock().unwrap().remove(&conn_id);
+    let handle = CONNECTIONS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&conn_id);
     let Some(handle) = handle else {
         return -1;
     };
     let aborted_tx = handle.close();
     if !aborted_tx.is_empty() {
-        let mut tx_map = TRANSACTIONS.lock().unwrap();
+        let mut tx_map = TRANSACTIONS.lock().unwrap_or_else(|e| e.into_inner());
         for tx_id in aborted_tx {
             tx_map.remove(&tx_id);
         }
@@ -342,7 +355,10 @@ pub extern "C" fn qi_db_transaction_open(conn_id: i64) -> i64 {
     if handle.begin_tx(tx_id).is_err() {
         return -1;
     }
-    TRANSACTIONS.lock().unwrap().insert(tx_id, conn_id);
+    TRANSACTIONS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(tx_id, conn_id);
     tx_id
 }
 
@@ -401,7 +417,10 @@ fn finish_transaction(tx_id: i64, action: TxAction) -> i32 {
     if handle.end_tx(tx_id, action).is_err() {
         return -1;
     }
-    TRANSACTIONS.lock().unwrap().remove(&tx_id);
+    TRANSACTIONS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&tx_id);
     0
 }
 

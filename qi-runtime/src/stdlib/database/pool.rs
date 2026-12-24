@@ -192,7 +192,7 @@ impl NetPool {
         &self,
         op: impl FnOnce(&mut DbBackend) -> Result<T, DbError>,
     ) -> Result<T, DbError> {
-        let mut pinned = self.conn_tx.lock().unwrap();
+        let mut pinned = self.conn_tx.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(conn) = pinned.as_mut() {
             return op(conn);
         }
@@ -217,7 +217,7 @@ impl NetPool {
     /// 参数化语句在连接级事务期间一律拒绝 —— 与池化前的单连接语义一字不差
     /// （`ConnectionState.active_transaction.is_some()` 时直接失败）。
     fn reject_conn_tx(&self) -> Result<(), DbError> {
-        if self.conn_tx.lock().unwrap().is_some() {
+        if self.conn_tx.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
             return Err(DbError::new("数据库连接正被事务占用"));
         }
         Ok(())
@@ -244,11 +244,11 @@ impl NetPool {
     // ── 旧 API：事务开在连接句柄上 ──────────────────────────────────────────
 
     fn begin_conn_tx(&self) -> Result<(), DbError> {
-        let mut pinned = self.conn_tx.lock().unwrap();
+        let mut pinned = self.conn_tx.lock().unwrap_or_else(|e| e.into_inner());
         if pinned.is_some() {
             return Err(DbError::new("连接上已有活动事务"));
         }
-        if !self.tx_map.lock().unwrap().is_empty() {
+        if !self.tx_map.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
             return Err(DbError::new("连接正被事务句柄占用"));
         }
         let mut conn = self.checkout()?;
@@ -258,7 +258,7 @@ impl NetPool {
     }
 
     fn end_conn_tx(&self, action: TxAction) -> Result<(), DbError> {
-        let mut pinned = self.conn_tx.lock().unwrap();
+        let mut pinned = self.conn_tx.lock().unwrap_or_else(|e| e.into_inner());
         let Some(conn) = pinned.as_mut() else {
             return Err(DbError::new("连接上没有活动事务"));
         };
@@ -272,7 +272,7 @@ impl NetPool {
     // ── 新 API：事务句柄独占一条连接 ────────────────────────────────────────
 
     fn begin_tx(&self, tx_id: i64) -> Result<(), DbError> {
-        if self.conn_tx.lock().unwrap().is_some() {
+        if self.conn_tx.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
             return Err(DbError::new("连接正被连接级事务占用"));
         }
         let mut conn = self.checkout()?;
@@ -300,7 +300,7 @@ impl NetPool {
         params: &[ParamValue],
     ) -> Result<(usize, i64), DbError> {
         let slot = self.get_tx_slot(tx_id)?;
-        let mut guard = slot.lock().unwrap();
+        let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
         let conn = guard.as_mut().ok_or_else(|| DbError::new("事务已结束"))?;
         let result = conn.exec_params(sql, params)?;
         drop(guard);
@@ -315,7 +315,7 @@ impl NetPool {
         params: &[ParamValue],
     ) -> Result<String, DbError> {
         let slot = self.get_tx_slot(tx_id)?;
-        let mut guard = slot.lock().unwrap();
+        let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
         let conn = guard.as_mut().ok_or_else(|| DbError::new("事务已结束"))?;
         conn.query(sql, params)
     }
@@ -327,7 +327,7 @@ impl NetPool {
             .unwrap()
             .remove(&tx_id)
             .ok_or_else(|| DbError::new("事务句柄无效"))?;
-        let mut guard = slot.lock().unwrap();
+        let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
         let mut conn = guard.take().ok_or_else(|| DbError::new("事务已结束"))?;
         let result = conn.run_tx(action);
         // 提交失败的连接可能还挂着事务，直接还回池子会污染下一个借它的人。
@@ -340,14 +340,14 @@ impl NetPool {
     /// 关闭句柄：把所有被事务独占的连接回滚并还回池子（否则池子慢慢漏干），
     /// 返回需要作废的事务句柄号。
     fn close(&self) -> Vec<i64> {
-        if let Some(mut conn) = self.conn_tx.lock().unwrap().take() {
+        if let Some(mut conn) = self.conn_tx.lock().unwrap_or_else(|e| e.into_inner()).take() {
             let _ = conn.run_tx(TxAction::Rollback);
         }
-        let tx_map = std::mem::take(&mut *self.tx_map.lock().unwrap());
+        let tx_map = std::mem::take(&mut *self.tx_map.lock().unwrap_or_else(|e| e.into_inner()));
         tx_map
             .into_iter()
             .map(|(tx_id, slot)| {
-                if let Some(mut conn) = slot.lock().unwrap().take() {
+                if let Some(mut conn) = slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
                     let _ = conn.run_tx(TxAction::Rollback);
                 }
                 tx_id

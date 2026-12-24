@@ -445,7 +445,7 @@ pub const TOOL_CONTROL_ABI: &[StdlibAbiFunction] = &[
         "释放控制",
         "qi_tool_control_release",
         ["整数"],
-        "整数",
+        "i32",
         ["i64"],
         "i32"
     ),
@@ -453,7 +453,7 @@ pub const TOOL_CONTROL_ABI: &[StdlibAbiFunction] = &[
         "取消",
         "qi_tool_control_cancel",
         ["整数", "字符串"],
-        "整数",
+        "i32",
         ["i64", "*const c_char"],
         "i32"
     ),
@@ -461,7 +461,7 @@ pub const TOOL_CONTROL_ABI: &[StdlibAbiFunction] = &[
         "是否已取消",
         "qi_tool_control_is_cancelled",
         ["整数"],
-        "整数",
+        "i32",
         ["i64"],
         "i32"
     ),
@@ -485,7 +485,7 @@ pub const TOOL_CONTROL_ABI: &[StdlibAbiFunction] = &[
         "发送进度",
         "qi_tool_control_progress_push",
         ["整数", "字符串"],
-        "整数",
+        "i32",
         ["i64", "*const c_char"],
         "i32"
     ),
@@ -509,7 +509,7 @@ pub const TOOL_CONTROL_ABI: &[StdlibAbiFunction] = &[
         "完成",
         "qi_tool_control_finish",
         ["整数", "整数", "字符串"],
-        "整数",
+        "i32",
         ["i64", "i64", "*const c_char"],
         "i32"
     ),
@@ -517,7 +517,7 @@ pub const TOOL_CONTROL_ABI: &[StdlibAbiFunction] = &[
         "是否已完成",
         "qi_tool_control_is_finished",
         ["整数"],
-        "整数",
+        "i32",
         ["i64"],
         "i32"
     ),
@@ -541,7 +541,7 @@ pub const TOOL_CONTROL_ABI: &[StdlibAbiFunction] = &[
         "等待状态",
         "qi_tool_control_wait",
         ["整数", "整数"],
-        "整数",
+        "i32",
         ["i64", "i64"],
         "i32"
     ),

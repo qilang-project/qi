@@ -144,7 +144,7 @@ impl GarbageCollector {
     }
 
     pub fn initialize(&self) -> MemoryResult<()> {
-        self.stats.lock().unwrap().reset();
+        self.stats.lock().unwrap_or_else(|e| e.into_inner()).reset();
         self.roots.clear();
         self.references.clear();
         self.marked_objects.clear();
@@ -217,7 +217,7 @@ impl GarbageCollector {
     }
 
     pub fn get_stats(&self) -> GcStats {
-        self.stats.lock().unwrap().clone()
+        self.stats.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     pub fn current_cycle(&self) -> u64 {
@@ -281,11 +281,10 @@ impl GarbageCollector {
             collected_objects,
         };
 
-        self.stats.lock().unwrap().record_collection(
-            result.objects_collected,
-            result.bytes_collected,
-            time_ms,
-        );
+        self.stats
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .record_collection(result.objects_collected, result.bytes_collected, time_ms);
 
         Ok(result)
     }

@@ -141,25 +141,11 @@ impl<'ctx> CodegenBackend<'ctx> {
         let param_name: Vec<String> = c.parameters.iter().map(|p| p.name.clone()).collect();
         let ret_type = if let Some(t) = c.return_type.as_ref() {
             self.symbol.resolve_type(t)
-        } else if let [AstNode::ReturnStmt(ret)] = c.body.as_slice() {
-            // 单表达式箭头闭包 `闭包(x: 整数) => x * 2` 自动推断返回类型
-            if let Some(expr) = &ret.value {
-                self.symbol.enter_scope();
-                for (nm, ty) in param_name.iter().zip(param_types.iter()) {
-                    self.symbol.declare_var(nm, *ty);
-                }
-                let inferred = super::type_check::infer_expr_type(expr, &self.symbol);
-                self.symbol.exit_scope();
-                if inferred == QiType::Unknown {
-                    QiType::Void
-                } else {
-                    inferred
-                }
-            } else {
-                QiType::Void
-            }
         } else {
-            QiType::Void
+            // 无返回类型注解时自动从闭包体中的 `返回 <值>` 推导返回类型
+            // （同时覆盖单表达式箭头闭包 `=> expr` 与多语句块闭包 `{ ... 返回 v; }`）；
+            // 无带值返回语句时仍默认 空，完全兼容现有无返回值闭包。
+            self.infer_closure_ret_type(&c.body, &param_name, &param_types)
         };
 
         // 扫自由变量（捕获）：body 里引用、且当前 变量表 有记录、非参数/非 body 内声明/非函数/非模块。
@@ -665,10 +651,8 @@ impl<'ctx> CodegenBackend<'ctx> {
         let saved_try_depth = self.try_depth;
         let saved_pkg = self.current_pkg.clone();
         let saved_file = self.current_file.clone();
-        self.set_current_pkg(cl.pkg.clone());
-        // 调试信息按「登记闭包时那个文件」算行号 —— 体是在所有函数之后统一
-        // 合成的，此刻 当前文件 指向最后处理的那个模块，用它算行号会串文件。
-        self.current_file = cl.file.clone();
+        // 还原包、文件与该文件的导入别名表（体是在所有函数之后统一合成的）。
+        self.activate_program_context(cl.pkg.clone(), cl.file.clone());
 
         self.symbol.enter_scope();
         self.current_ret_type = cl.ret_type;
@@ -781,8 +765,7 @@ impl<'ctx> CodegenBackend<'ctx> {
         self.in_defer = saved_in_defer;
         self.current_ret_type = saved_ret;
         self.try_depth = saved_try_depth;
-        self.set_current_pkg(saved_pkg);
-        self.current_file = saved_file;
+        self.activate_program_context(saved_pkg, saved_file);
         if let Some(bb) = saved_pos {
             self.builder.position_at_end(bb);
         }
@@ -1162,6 +1145,125 @@ impl<'ctx> CodegenBackend<'ctx> {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// 推导无返回注解闭包的返回类型（支持单表达式箭头闭包和多语句块闭包）。
+    /// 遍历闭包体内的 `返回 <值>` 语句，同时跟踪体内的局部 `变量` 声明以便推断返回表达式类型；
+    /// 不深入嵌套闭包 / 嵌套函数体。未找到带值 `返回` 时回退 `QiType::Void`。
+    fn infer_closure_ret_type(
+        &mut self,
+        body: &[AstNode],
+        param_names: &[String],
+        param_types: &[QiType],
+    ) -> QiType {
+        self.symbol.enter_scope();
+        for (nm, ty) in param_names.iter().zip(param_types.iter()) {
+            self.symbol.declare_var(nm, *ty);
+        }
+        let mut found: Option<QiType> = None;
+        self.scan_block_return_types(body, &mut found);
+        self.symbol.exit_scope();
+        match found {
+            Some(t) if t != QiType::Unknown => t,
+            _ => QiType::Void,
+        }
+    }
+
+    fn scan_block_return_types(&mut self, stmts: &[AstNode], found: &mut Option<QiType>) {
+        for s in stmts {
+            match s {
+                AstNode::VarDecl(vd) => {
+                    if vd.name != "_" {
+                        let annot = vd
+                            .type_annotation
+                            .as_ref()
+                            .map(|a| self.symbol.resolve_type(a))
+                            .filter(|t| *t != QiType::Unknown);
+                        let ty = annot.unwrap_or_else(|| {
+                            vd.initializer
+                                .as_deref()
+                                .map(|e| super::type_check::infer_expr_type(e, &self.symbol))
+                                .unwrap_or(QiType::Unknown)
+                        });
+                        if ty != QiType::Unknown {
+                            self.symbol.declare_var(&vd.name, ty);
+                        }
+                    }
+                }
+                AstNode::ReturnStmt(ret) => {
+                    if let Some(expr) = &ret.value {
+                        let t = super::type_check::infer_expr_type(expr, &self.symbol);
+                        if t != QiType::Unknown && t != QiType::Void {
+                            if found.is_none() || *found == Some(QiType::Unknown) {
+                                *found = Some(t);
+                            }
+                        }
+                    }
+                }
+                AstNode::IfStmt(ifs) => {
+                    self.symbol.enter_scope();
+                    self.scan_block_return_types(&ifs.then_branch, found);
+                    self.symbol.exit_scope();
+                    if let Some(el) = &ifs.else_branch {
+                        self.symbol.enter_scope();
+                        match el.as_ref() {
+                            AstNode::BlockStmt(b) => {
+                                self.scan_block_return_types(&b.statements, found);
+                            }
+                            other => {
+                                self.scan_block_return_types(std::slice::from_ref(other), found)
+                            }
+                        }
+                        self.symbol.exit_scope();
+                    }
+                }
+                AstNode::WhileStmt(w) => {
+                    self.symbol.enter_scope();
+                    self.scan_block_return_types(&w.body, found);
+                    self.symbol.exit_scope();
+                }
+                AstNode::LoopStmt(l) => {
+                    self.symbol.enter_scope();
+                    self.scan_block_return_types(&l.body, found);
+                    self.symbol.exit_scope();
+                }
+                AstNode::ForStmt(f) => {
+                    self.symbol.enter_scope();
+                    self.scan_block_return_types(&f.body, found);
+                    self.symbol.exit_scope();
+                }
+                AstNode::BlockStmt(b) => {
+                    self.symbol.enter_scope();
+                    self.scan_block_return_types(&b.statements, found);
+                    self.symbol.exit_scope();
+                }
+                AstNode::MatchExpr(m) => {
+                    for arm in &m.arms {
+                        self.symbol.enter_scope();
+                        self.scan_block_return_types(&arm.body, found);
+                        self.symbol.exit_scope();
+                    }
+                }
+                AstNode::TryStmt(t) => {
+                    self.symbol.enter_scope();
+                    self.scan_block_return_types(&t.try_body, found);
+                    self.symbol.exit_scope();
+                    for cc in &t.catch_clauses {
+                        self.symbol.enter_scope();
+                        self.scan_block_return_types(&cc.body, found);
+                        self.symbol.exit_scope();
+                    }
+                    if let Some(fin) = &t.finally_body {
+                        self.symbol.enter_scope();
+                        self.scan_block_return_types(fin, found);
+                        self.symbol.exit_scope();
+                    }
+                }
+                // 不深入嵌套闭包 / 嵌套函数（其 返回 属于内层函数）
+                AstNode::FnDecl(_) | AstNode::ClosureExpr(_) => {}
+                _ => {}
+            }
         }
     }
 }

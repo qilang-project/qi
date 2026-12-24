@@ -68,7 +68,7 @@ pub extern "C" fn qi_coro_register_ops(
     destroy: extern "C" fn(*mut c_void),
     promise: extern "C" fn(*mut c_void) -> i64,
 ) {
-    *OPS.lock().unwrap() = Some(CoroOps {
+    *OPS.lock().unwrap_or_else(|e| e.into_inner()) = Some(CoroOps {
         resume,
         done,
         destroy,
@@ -187,7 +187,7 @@ pub extern "C" fn qi_coro_sleep(ms: i64) {
 /// 全醒、N-1 个抢不到活白白再睡 → 通道密集场景 O(N) 浪费）。漏醒由 worker wait 的
 /// 2ms 超时兜底（醒来重查队列）。
 fn push_ready(c: Cptr) {
-    READY.lock().unwrap().push_back(c);
+    READY.lock().unwrap_or_else(|e| e.into_inner()).push_back(c);
     SCHEDULABLE.fetch_add(1, Ordering::Release);
     // 仅当有 worker 真的 park 在 Condvar 上才 notify。忙碌/自旋中的 worker 会自己
     // 探测 SCHEDULABLE 抢活 —— 免去 handoff 密集场景（高扇入）的 futex 唤醒风暴。
@@ -198,7 +198,10 @@ fn push_ready(c: Cptr) {
 
 /// 入本 worker 的本地就绪队列（可被偷）。wake 溢出（NEXT 已占）时用。
 fn push_local(wid: usize, c: Cptr) {
-    LOCALQ[wid].lock().unwrap().push_back(c);
+    LOCALQ[wid]
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push_back(c);
     SCHEDULABLE.fetch_add(1, Ordering::Release);
     if IDLE.load(Ordering::Acquire) > 0 {
         CV.notify_one();
@@ -271,7 +274,11 @@ fn pick() -> Option<Result<Cptr, u64>> {
     let wid = WORKER_ID.with(|w| w.get());
     // 本 worker 本地队列（LIFO 保 handoff 局部性；本队列锁几乎无争用）。
     if wid != usize::MAX {
-        if let Some(c) = LOCALQ[wid].lock().unwrap().pop_back() {
+        if let Some(c) = LOCALQ[wid]
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pop_back()
+        {
             SCHEDULABLE.fetch_sub(1, Ordering::Release);
             RUNNING.fetch_add(1, Ordering::AcqRel);
             return Some(Ok(c));
@@ -280,7 +287,7 @@ fn pick() -> Option<Result<Cptr, u64>> {
     // 全局 READY（含定时器：只取到点的；否则记最早时刻，落到偷取后再决定）。
     let mut timer: Option<u64> = None;
     {
-        let mut q = READY.lock().unwrap();
+        let mut q = READY.lock().unwrap_or_else(|e| e.into_inner());
         if !q.is_empty() {
             let now = now_ms();
             let mut earliest = u64::MAX;
@@ -318,7 +325,7 @@ fn pick() -> Option<Result<Cptr, u64>> {
                 }
                 let take = len.div_ceil(2); // 偷一半（向上取整，至少 1）
                                             // 搬 take 个到本地队列，返回其中一个直接跑。
-                let mut mine = LOCALQ[wid].lock().unwrap();
+                let mut mine = LOCALQ[wid].lock().unwrap_or_else(|e| e.into_inner());
                 let mut first = None;
                 for _ in 0..take {
                     if let Some(c) = vq.pop_front() {
@@ -360,7 +367,7 @@ fn run_one(c: Cptr) {
         // 供 `等待` 时在调用方重抛，避免直接 SIGABRT 崩进程。
         (ops.destroy)(hdl);
         unsafe {
-            *(*c.0).error.lock().unwrap() = Some(err_msg);
+            *(*c.0).error.lock().unwrap_or_else(|e| e.into_inner()) = Some(err_msg);
             (*c.0).value = 0;
             (*c.0).done.store(true, Ordering::Release);
         }
@@ -429,7 +436,7 @@ fn worker_loop() {
                     continue; // 回去 pick 抢活 / 或退出
                 }
                 // 自旋耗尽仍无活 → 等待新 work，或判死锁/完成。
-                let guard = READY.lock().unwrap();
+                let guard = READY.lock().unwrap_or_else(|e| e.into_inner());
                 // SCHEDULABLE 含本地队列：全局 READY 空但某本地队列仍有活（可偷）→ 别 park。
                 if SCHEDULABLE.load(Ordering::Acquire) > 0 || SHUTDOWN.load(Ordering::Acquire) {
                     continue;
@@ -460,7 +467,9 @@ fn worker_loop() {
                 // 知道有人在睡、需要 notify（在锁内改 IDLE，与 push_ready 的 lock 顺序一致，
                 // 无丢唤醒）。带超时兜底防错过。
                 IDLE.fetch_add(1, Ordering::Release);
-                let (guard, _) = CV.wait_timeout(guard, Duration::from_millis(2)).unwrap();
+                let (guard, _) = CV
+                    .wait_timeout(guard, Duration::from_millis(2))
+                    .unwrap_or_else(|e| e.into_inner());
                 IDLE.fetch_sub(1, Ordering::Release);
                 drop(guard);
             }
@@ -574,7 +583,7 @@ pub extern "C-unwind" fn qi_coro_await_i64(c: *mut QiCoro) -> i64 {
         return 0;
     }
     qi_coro_run_until_done(c);
-    if let Some(err) = unsafe { (*c).error.lock().unwrap().clone() } {
+    if let Some(err) = unsafe { (*c).error.lock().unwrap_or_else(|e| e.into_inner()).clone() } {
         crate::stdlib::exception_ffi::throw_string_no_leak(err);
     }
     unsafe { (*c).value }
@@ -591,7 +600,7 @@ pub extern "C-unwind" fn qi_coro_take_ptr(c: *mut QiCoro) -> *mut u8 {
         return std::ptr::null_mut();
     }
     qi_coro_run_until_done(c);
-    if let Some(err) = unsafe { (*c).error.lock().unwrap().clone() } {
+    if let Some(err) = unsafe { (*c).error.lock().unwrap_or_else(|e| e.into_inner()).clone() } {
         crate::stdlib::exception_ffi::throw_string_no_leak(err);
     }
     unsafe {
@@ -627,7 +636,7 @@ pub extern "C" fn qi_coro_await_poll(fut: *const c_void) -> i32 {
     }
     use crate::async_runtime::future::{Future, FutureState};
     let f = unsafe { &*(fut as *const Future) };
-    let st = f.state.lock().unwrap().clone();
+    let st = f.state.lock().unwrap_or_else(|e| e.into_inner()).clone();
     match st {
         FutureState::Pending => 0,
         _ => 1,
@@ -678,7 +687,7 @@ pub extern "C" fn qi_coro_cancel(c: *mut QiCoro) {
         return;
     }
     {
-        let mut q = READY.lock().unwrap();
+        let mut q = READY.lock().unwrap_or_else(|e| e.into_inner());
         let before = q.len();
         q.retain(|x| x.0 != c);
         let removed = before - q.len();

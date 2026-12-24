@@ -31,7 +31,7 @@ static HANDLE_COUNTER: OnceLock<Mutex<i64>> = OnceLock::new();
 
 fn next_handle() -> i64 {
     let counter = HANDLE_COUNTER.get_or_init(|| Mutex::new(0));
-    let mut guard = counter.lock().unwrap();
+    let mut guard = counter.lock().unwrap_or_else(|e| e.into_inner());
     *guard += 1;
     *guard
 }
@@ -61,21 +61,25 @@ pub(crate) fn is_stream_handle(handle: i64) -> bool {
 /// 读一段明文字节；对端关闭或句柄无效返回 Ok(0) / Err。
 pub(crate) fn stream_read(handle: i64, buf: &mut [u8]) -> std::io::Result<usize> {
     let s = get_stream(handle).ok_or(std::io::ErrorKind::NotConnected)?;
-    let n = s.lock().unwrap().read(buf)?;
+    let n = s.lock().unwrap_or_else(|e| e.into_inner()).read(buf)?;
     Ok(n)
 }
 
 /// 把整段明文写完。
 pub(crate) fn stream_write_all(handle: i64, data: &[u8]) -> std::io::Result<()> {
     let s = get_stream(handle).ok_or(std::io::ErrorKind::NotConnected)?;
-    let mut s = s.lock().unwrap();
+    let mut s = s.lock().unwrap_or_else(|e| e.into_inner());
     s.write_all(data)?;
     s.flush()
 }
 
 /// 取出一条连接（只短暂持有池锁）。
 fn get_stream(handle: i64) -> Option<Arc<Mutex<Stream>>> {
-    stream_pool().lock().unwrap().get(&handle).cloned()
+    stream_pool()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&handle)
+        .cloned()
 }
 
 fn cstr_to_string(p: *const c_char) -> Option<String> {
@@ -167,7 +171,10 @@ pub extern "C" fn qi_tls_create_config(cert_path: *const c_char, key_path: *cons
 /// 释放 TLS 配置
 #[no_mangle]
 pub extern "C" fn qi_tls_free_config(handle: i64) -> i64 {
-    config_pool().lock().unwrap().remove(&handle);
+    config_pool()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&handle);
     0
 }
 
@@ -189,7 +196,7 @@ pub extern "C" fn qi_tls_listen(
     };
 
     let config = {
-        let pool = config_pool().lock().unwrap();
+        let pool = config_pool().lock().unwrap_or_else(|e| e.into_inner());
         match pool.get(&config_handle) {
             Some(c) => c.clone(),
             None => return -1,
@@ -219,7 +226,7 @@ pub extern "C" fn qi_tls_listen(
 pub extern "C" fn qi_tls_accept(server_handle: i64) -> i64 {
     // 复制出 listener 引用 + config，避免 accept 时持锁阻塞别的连接
     let (stream, config) = {
-        let pool = listener_pool().lock().unwrap();
+        let pool = listener_pool().lock().unwrap_or_else(|e| e.into_inner());
         let (listener, config) = match pool.get(&server_handle) {
             Some(v) => v,
             None => return -1,
@@ -306,9 +313,12 @@ pub extern "C" fn qi_tls_write_string(handle: i64, data: *const c_char) -> i64 {
 /// 关闭 TLS 连接
 #[no_mangle]
 pub extern "C" fn qi_tls_close(handle: i64) -> i64 {
-    let removed = stream_pool().lock().unwrap().remove(&handle);
+    let removed = stream_pool()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&handle);
     if let Some(s) = removed {
-        let mut s = s.lock().unwrap();
+        let mut s = s.lock().unwrap_or_else(|e| e.into_inner());
         // 发送 close_notify。握手没完成就别发：flush 会先去等对端把握手走完
         if !s.conn.is_handshaking() {
             s.conn.send_close_notify();
@@ -321,7 +331,10 @@ pub extern "C" fn qi_tls_close(handle: i64) -> i64 {
 /// 关闭 TLS 监听器
 #[no_mangle]
 pub extern "C" fn qi_tls_server_close(server_handle: i64) -> i64 {
-    listener_pool().lock().unwrap().remove(&server_handle);
+    listener_pool()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&server_handle);
     0
 }
 

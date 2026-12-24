@@ -635,7 +635,9 @@ pub extern "C" fn qi_websocket_accept(host: *const c_char, port: u16) -> i64 {
     // 创建 WebSocket 连接
     let ws_conn = WebSocketConnection::from_upgraded_stream(stream, true);
 
-    let mut handle_counter = get_ws_handle_counter().lock().unwrap();
+    let mut handle_counter = get_ws_handle_counter()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     *handle_counter += 1;
     let handle = *handle_counter;
 
@@ -686,7 +688,9 @@ pub extern "C" fn qi_websocket_upgrade_connection(
     // 创建 WebSocket 连接
     let ws_conn = WebSocketConnection::from_upgraded_stream(stream, true);
 
-    let mut handle_counter = get_ws_handle_counter().lock().unwrap();
+    let mut handle_counter = get_ws_handle_counter()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     *handle_counter += 1;
     let handle = *handle_counter;
 
@@ -836,7 +840,9 @@ fn connect_inner(url: *const c_char, headers_json: *const c_char) -> i64 {
     // 创建 WebSocket 连接
     let ws_conn = WebSocketConnection::from_transport(transport_val, false, prefetch);
 
-    let mut handle_counter = get_ws_handle_counter().lock().unwrap();
+    let mut handle_counter = get_ws_handle_counter()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     *handle_counter += 1;
     let handle = *handle_counter;
 
@@ -1213,7 +1219,9 @@ pub extern "C" fn qi_websocket_register_tcp(tcp_handle: i64, is_server: i64) -> 
     // 创建 WebSocket 连接
     let ws_conn = WebSocketConnection::from_upgraded_stream(stream, is_server == 1);
 
-    let mut handle_counter = get_ws_handle_counter().lock().unwrap();
+    let mut handle_counter = get_ws_handle_counter()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     *handle_counter += 1;
     let handle = *handle_counter;
 
@@ -1230,7 +1238,7 @@ pub extern "C" fn qi_websocket_register_tcp(tcp_handle: i64, is_server: i64) -> 
 /// 返回 1 成功, 0 失败
 #[no_mangle]
 pub extern "C" fn qi_websocket_unregister(handle: i64) -> i64 {
-    let mut ws_pool = get_ws_pool().lock().unwrap();
+    let mut ws_pool = get_ws_pool().lock().unwrap_or_else(|e| e.into_inner());
     if ws_pool.remove(&handle).is_some() {
         1
     } else {

@@ -72,7 +72,7 @@ impl MemoryManager {
         self.in_use_bytes.store(0, Ordering::Relaxed);
         self.total_allocated.store(0, Ordering::Relaxed);
         self.gc_cycles.store(0, Ordering::Relaxed);
-        *self.usage_meta.lock().unwrap() = MemoryUsage::new();
+        *self.usage_meta.lock().unwrap_or_else(|e| e.into_inner()) = MemoryUsage::new();
         self.allocations.clear();
         self.gc.initialize()?;
         Ok(())
@@ -249,7 +249,11 @@ impl MemoryManager {
 
     /// Get memory usage statistics — slow path，构造一次 snapshot
     pub fn get_usage(&self) -> MemoryUsage {
-        let mut u = self.usage_meta.lock().unwrap().clone();
+        let mut u = self
+            .usage_meta
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         u.in_use = self.in_use_bytes.load(Ordering::Relaxed);
         u.total_allocated = self.total_allocated.load(Ordering::Relaxed);
         u

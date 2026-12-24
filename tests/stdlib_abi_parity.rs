@@ -7,10 +7,16 @@ fn canonical_runtime_source(relative_path: &str) -> PathBuf {
     std::env::var_os("QI_RUNTIME_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
-            Path::new(env!("CARGO_MANIFEST_DIR"))
-                .parent()
-                .expect("compiler repository must have a parent directory")
-                .join("qi-runtime")
+            let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+            let in_repo = manifest.join("qi-runtime");
+            if in_repo.is_dir() {
+                in_repo
+            } else {
+                manifest
+                    .parent()
+                    .expect("compiler repository must have a parent directory")
+                    .join("qi-runtime")
+            }
         })
         .join(relative_path)
 }
