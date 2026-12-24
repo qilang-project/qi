@@ -4,7 +4,7 @@
 
 ```text
 qi/
-├── stdlib/                      # 纯奇语自举层（13 个模块，编译期 include_str! 嵌入）
+├── stdlib/                      # 纯奇语自举层（16 个模块，编译期 include_str! 嵌入）
 │   ├── 大模型.qi                 # OpenAI / Anthropic 对话、流式、工具调用与嵌入封装
 │   ├── 时间.qi                   # 日期时间日历运算、加减月年与本地墙钟转换
 │   ├── 事件流.qi                 # SSE (Server-Sent Events) 逐帧解析与封装
@@ -17,6 +17,8 @@ qi/
 │   ├── 配置.qi                   # INI 配置文件读写（TOML 读写回落至 Rust FFI）
 │   ├── 测试.qi                   # 内置基础断言与测试输出
 │   ├── MCP服务器.qi              # JSON-RPC 2.0 派发、工具/资源/提示管理、stdio/HTTP 与 P2 通知
+│   ├── 货币.qi                   # 带币种的金额，不同币种相加会报错
+│   ├── 数据库.qi                 # 数据库类型化接口（插入拿行号、出错拿原因）
 │   └── MCP客户端.qi              # JSON-RPC 响应解包、自动分页与高层 MCP 协议（底层传输回落 Rust）
 ├── qi-runtime/src/
 │   ├── stdlib/                  # 原生标准库模块（数据、并发、加密、数据库、GUI、AI 等）
@@ -29,9 +31,9 @@ qi/
 
 ---
 
-## 完整模块导航（共 54 个内置模块）
+## 完整模块导航（共 56 个内置模块）
 
-### 1. 纯奇语自举模块（`stdlib/`，13 个）
+### 1. 纯奇语自举模块（`stdlib/`，16 个）
 
 | 模块 | 源码 | 说明 |
 | --- | --- | --- |
@@ -46,6 +48,9 @@ qi/
 | `多段表单` | [`stdlib/多段表单.qi`](多段表单.qi) | `multipart/form-data` 二进制安全表单与文件上传解析 |
 | `配置`（INI） | [`stdlib/配置.qi`](配置.qi) | INI 配置文件读写（TOML 读写回落 `qi-runtime/src/stdlib/config_ffi.rs`） |
 | `测试` | [`stdlib/测试.qi`](测试.qi) | 内置基础测试断言与结果输出 |
+| `文件` | [`stdlib/文件.qi`](文件.qi) | 返回 `结果` / `选项` 的文件读写 |
+| `货币` | [`stdlib/货币.qi`](货币.qi) | 带币种的金额：同币种精确加减，不同币种必须先 `换算`，否则抛出错误 |
+| `数据库`（类型化） | [`stdlib/数据库.qi`](数据库.qi) | `插入` / `更新` / `查行` / `写入` 与参数拼接（连接、事务与驱动见 `database_ffi.rs`） |
 | `MCP服务器` | [`stdlib/MCP服务器.qi`](MCP服务器.qi) | 完整 MCP 服务端（工具/资源/提示管理、JSON-RPC 2.0 派发、stdio/Streamable HTTP、P2 通知） |
 | `MCP客户端`（高层） | [`stdlib/MCP客户端.qi`](MCP客户端.qi) | JSON-RPC 解包、游标自动分页与高层 MCP 协议（底层 stdio/HTTPS 传输回落 `mcp_client_ffi.rs`） |
 
@@ -102,6 +107,7 @@ qi/
 | `进程统计` | [`qi-runtime/src/stdlib/process_stats_ffi.rs`](../qi-runtime/src/stdlib/process_stats_ffi.rs) | 进程 CPU%、RSS 内存、协程数与实时剖析数据 |
 | `内存` | [`qi-runtime/src/stdlib/mem_ffi.rs`](../qi-runtime/src/stdlib/mem_ffi.rs) | 底层内存分配与指针辅助 |
 | `同步` | [`qi-runtime/src/stdlib/sync_ffi.rs`](../qi-runtime/src/stdlib/sync_ffi.rs) | 互斥锁、原子整数与协程异常通道 |
+| `任务存储` | [`qi-runtime/src/stdlib/task_local_ffi.rs`](../qi-runtime/src/stdlib/task_local_ffi.rs) | 每个任务一份的键值；子任务继承副本，互不回写 |
 | `取消` | [`qi-runtime/src/stdlib/cancel_ffi.rs`](../qi-runtime/src/stdlib/cancel_ffi.rs) | 树形取消令牌与超时传播（Rust `llm_ffi` 线程直接轮询句柄） |
 | `邮箱` | [`qi-runtime/src/stdlib/mailbox_ffi.rs`](../qi-runtime/src/stdlib/mailbox_ffi.rs) | 并发消息队列 / Actor 邮箱原语 |
 | `插件` | [`qi-runtime/src/stdlib/plugin_ffi.rs`](../qi-runtime/src/stdlib/plugin_ffi.rs) | 动态库（`.so` / `.dylib` / `.dll`）热加载 |
@@ -132,7 +138,7 @@ qi/
 1. **已完成（纯奇语自举，13 个 `stdlib/*.qi`）**：`大模型`（高层）、`时间`（日历）、`事件流`、`路径`（词法）、`CSV`、`JWT`、`日志`、`定时`、`多段表单`、`配置`（INI）、`测试`、`MCP服务器`、`MCP客户端`（高层协议与分页）
 2. **中优先级（拆分高层协议到奇语，底层传输留 Rust）**：`大模型`（继续拆分 `llm_ffi.rs` 非传输逻辑）、`词法索引`、`YAML`
 3. **长期保留在 Rust（`qi-runtime`）**：
-   - 操作系统与运行时句柄（`输入输出`、`操作系统`、`环境`、`进程`、`子进程`、`信号`、`内存`、`同步`、`取消`、`插件`）
+   - 操作系统与运行时句柄（`输入输出`、`操作系统`、`环境`、`进程`、`子进程`、`信号`、`内存`、`同步`、`任务存储`、`取消`、`插件`）
    - 密码学与压缩（`加密`、`TLS`、`压缩`）
    - 高性能网络与驱动（`网络`、`HTTP`、`HTTP2`、`WebSocket`、`gRPC`、`数据库`、`Redis`、`Web运行时`）
    - 基础容器与 SIMD/GUI 内核（`字符串`、`字节切片`、`列表`、`哈希表`、`正则`、`JSON`、`向量`、`张量`、`图形化`）

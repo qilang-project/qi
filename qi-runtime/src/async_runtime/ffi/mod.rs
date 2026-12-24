@@ -281,8 +281,10 @@ pub extern "C" fn qi_runtime_spawn_goroutine(function_ptr: *const c_void) {
     // sync wrapper → spawn_blocking 走 tokio 的 blocking pool（默认上限可调）。
     // 这样 sync 的 goroutine body 不会 pin 主 worker pool；同时 blocking pool
     // 自己能伸缩到 max_blocking_threads。
+    let locals = crate::stdlib::task_local_ffi::snapshot();
     global_async_runtime().spawn_blocking(move || {
         let _live = LiveGoroutineTicket::new();
+        let _locals = crate::stdlib::task_local_ffi::TaskScope::enter(locals);
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
             let _g = crate::stdlib::exception_ffi::GoroutineGuard::new();
             let func = std::mem::transmute::<usize, fn()>(func_addr);
@@ -326,8 +328,10 @@ pub extern "C" fn qi_runtime_spawn_goroutine_with_args(
         }
     };
 
+    let locals = crate::stdlib::task_local_ffi::snapshot();
     global_async_runtime().spawn_blocking(move || {
         let _live = LiveGoroutineTicket::new();
+        let _locals = crate::stdlib::task_local_ffi::TaskScope::enter(locals);
         let copied = copied;
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
             let _g = crate::stdlib::exception_ffi::GoroutineGuard::new();
@@ -477,8 +481,10 @@ pub extern "C" fn qi_runtime_spawn_goroutine_handle(closure_obj: *const c_void) 
     }
 
     let obj_addr = closure_obj as usize;
+    let locals = crate::stdlib::task_local_ffi::snapshot();
     global_async_runtime().spawn_blocking(move || {
         let _live = LiveGoroutineTicket::new();
+        let _locals = crate::stdlib::task_local_ffi::TaskScope::enter(locals);
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
             let _g = crate::stdlib::exception_ffi::GoroutineGuard::new();
             let obj = obj_addr as *const c_void;

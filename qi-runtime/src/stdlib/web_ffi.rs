@@ -66,6 +66,8 @@ pub extern "C-unwind" fn qi_web_safe_process_request(
     let process_addr = process_fn as usize;
     let app_addr = app_ptr as usize;
     let raw_addr = raw_request_ptr as usize;
+    // One connection serves many requests on the same task.
+    let _locals = super::task_local_ffi::TaskScope::enter(None);
 
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
         // process_fn 是闭包对象，不是裸函数指针（见 closure_trampoline）

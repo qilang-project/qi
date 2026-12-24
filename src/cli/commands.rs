@@ -1540,16 +1540,26 @@ impl Cli {
         // 否则 `qi check` 过了 `qi run` 却编不过，比不检查还难受。
         let mut type_warn_count = 0usize;
         let tier = std::env::var("QI_TYPECHECK").unwrap_or_else(|_| "strict".to_string());
-        if all_passed && tier != "off" {
+        if all_passed {
             let strict = tier == "strict";
             let compiler = crate::QiCompiler::with_config(config.clone());
             for file in &files {
-                // 导入解析失败等一律静默跳过——check 的语义警告是尽力而为。
                 // 用「不跑内置检查」版本：strict 语义由本函数统一管理，
                 // 避免 collect 内部先 Err 被吞掉导致 strict 漏报。
-                let Ok(programs) = compiler.collect_programs_checked(file, false) else {
-                    continue;
+                let programs = match compiler.collect_programs_checked(file, false) {
+                    Ok(programs) => programs,
+                    // Imports that do not resolve fail `qi run` at every tier, so they
+                    // must fail here too instead of silently skipping the type check.
+                    Err(error) => {
+                        all_passed = false;
+                        eprintln!("文件: {}", file.display());
+                        eprintln!("{}", error);
+                        continue;
+                    }
                 };
+                if tier == "off" {
+                    continue;
+                }
                 // 库文件（包名不是「主程序」）以前整个跳过类型检查，于是库作者
                 // 永远只看到「语法检查通过」—— 类型错误要等到别人写个主程序导入
                 // 它才暴露。2026-09-12 就这么放跑过一个：文件工具.qi 的

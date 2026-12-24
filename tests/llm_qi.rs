@@ -29,20 +29,17 @@ fn qi_binary() -> PathBuf {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     ["release", "debug"]
         .iter()
-        .map(|c| manifest.join("../target").join(c).join("qi"))
+        .flat_map(|c| ["target", "../target"].map(|t| manifest.join(t).join(c).join("qi")))
         .find(|p| p.exists())
         .expect("找不到 qi 二进制（先 cargo build --release）")
 }
 
 fn runtime_ready() -> bool {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    ["release", "debug"].iter().any(|c| {
-        manifest
-            .join("../qi-runtime/target")
-            .join(c)
-            .join("libqi_runtime.a")
-            .exists()
-    })
+    ["qi-runtime/target", "../qi-runtime/target"]
+        .iter()
+        .flat_map(|t| ["release", "debug"].map(|c| manifest.join(t).join(c)))
+        .any(|dir| dir.join("libqi_runtime.a").exists())
 }
 
 /// 起一个假 LLM 服务：按路径分辨三家，回固定响应。常驻直到进程退出。
@@ -98,6 +95,12 @@ fn start_fake_llm() -> String {
                         11 + 7 * n_choices
                     )
                 };
+                // Usage is only reported when the request asks for it, as OpenAI does.
+                let usage_frame = if req.contains("\"include_usage\":true") {
+                    "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":21,\"completion_tokens\":9,\"total_tokens\":30}}\n\n"
+                } else {
+                    ": no usage\n\n"
+                };
                 // 流式：按 SSE 逐帧写出（chunked）。这里必须真的分块 + 有心跳 +
                 // 有「只有 role 没有内容」的首帧，那三种正是分帧最容易写错的地方。
                 if req.contains("\"stream\":true") && (wants_tools || has_tool_result) {
@@ -111,6 +114,8 @@ fn start_fake_llm() -> String {
                         vec![
                             "data: {\"choices\":[{\"delta\":{\"content\":\"最终\"}}]}\n\n",
                             "data: {\"choices\":[{\"delta\":{\"content\":\"答案\"}}]}\n\n",
+                            // OpenAI shape: usage arrives alone, with an empty choices array
+                            usage_frame,
                             "data: [DONE]\n\n",
                         ]
                     } else {
@@ -119,6 +124,7 @@ fn start_fake_llm() -> String {
                             "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_9\",\"function\":{\"name\":\"qi_tool_e69fa5e5a4a9e6b094\",\"arguments\":\"\"}}]}}]}\n\n",
                             "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"{\\\"城市\\\":\"}}]}}]}\n\n",
                             "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\\\"北京\\\"}\"}}]}}]}\n\n",
+                            usage_frame,
                             "data: [DONE]\n\n",
                         ]
                     };
@@ -144,6 +150,7 @@ fn start_fake_llm() -> String {
                         ": keep-alive\n\n",
                         "data: {\"choices\":[{\"delta\":{\"content\":\"好，\"}}]}\n\n",
                         "data: {\"choices\":[{\"delta\":{\"content\":\"世界\"}}]}\n\n",
+                        usage_frame,
                         "data: [DONE]\n\n",
                     ] {
                         let b = frame.as_bytes();
@@ -280,6 +287,36 @@ fn image_chat_matches_ffi() {
 #[test]
 fn streaming_matches_ffi() {
     compare("流式.qi");
+}
+
+/// A stream that cannot be opened reports why, and a later success clears it.
+#[test]
+fn stream_open_failure_reports_reason() {
+    if !runtime_ready() {
+        eprintln!("跳过：未找到 qi-runtime 归档");
+        return;
+    }
+    let (out, _) = run_qi("流式出错.qi", &start_fake_llm(), &[], false);
+    assert_eq!(out, "开流=失败\n有原因=是\n清掉旧原因=[]\n");
+}
+
+/// Token counts of a stream are recorded, including the round after a tool call.
+#[test]
+fn streaming_records_usage() {
+    if !runtime_ready() {
+        eprintln!("跳过：未找到 qi-runtime 归档");
+        return;
+    }
+    let endpoint = start_fake_llm();
+    let usage = r#"用量={"prompt":21,"completion":9,"total":30}"#;
+    let (plain, _) = run_qi("流式.qi", &endpoint, &[], false);
+    assert_eq!(plain.matches(usage).count(), 2, "{plain}");
+    assert!(
+        plain.contains(r#"半途用量={"prompt":0,"completion":0,"total":0}"#),
+        "{plain}"
+    );
+    let (tools, _) = run_qi("流式工具.qi", &endpoint, &[], false);
+    assert!(tools.contains(usage), "{tools}");
 }
 
 /// 工具调用：带工具的请求成形（三家形状全不同）、tool_calls 读取、

@@ -91,6 +91,8 @@ pub struct QiCoro {
     done: AtomicBool,
     value: i64,                   // 完成值（标量位模式）
     error: Mutex<Option<String>>, // 未捕获异常消息（等待时重抛）
+    /// Task-local values, installed in the worker thread while this coroutine runs.
+    locals: crate::stdlib::task_local_ffi::TaskLocals,
 }
 
 /// R6：可跨 worker 传递的 QiCoro 指针（frame 任一时刻仅一个 worker 持有 → Send 安全）。
@@ -222,6 +224,7 @@ pub extern "C" fn qi_coro_spawn(hdl: *mut c_void) -> *mut QiCoro {
         done: AtomicBool::new(false),
         value: 0,
         error: Mutex::new(None),
+        locals: crate::stdlib::task_local_ffi::ramp_end(),
     }));
     // **关键修复**：协程可能在 ramp 期间就跑到 final suspend（body 无中途挂起点，如通道
     // 未满/未空、无 让出 —— 一路跑完）。此时 handle 已 done，**绝不能再入就绪队列让 worker
@@ -231,6 +234,7 @@ pub extern "C" fn qi_coro_spawn(hdl: *mut c_void) -> *mut QiCoro {
         if (o.done)(hdl) {
             let v = (o.promise)(hdl);
             unsafe {
+                (*c).locals = None;
                 (*c).value = v;
                 (*c).done.store(true, Ordering::Release);
             }
@@ -353,6 +357,11 @@ fn pick() -> Option<Result<Cptr, u64>> {
     }
 }
 
+/// Called under the channel lock, right before `c` joins a waiter list.
+fn save_locals_for_park(c: *mut QiCoro) {
+    unsafe { (*c).locals = crate::stdlib::task_local_ffi::snapshot() };
+}
+
 /// resume 一个协程一次，处理 done/park/requeue + 计数。调用者已在 RUNNING 里 +1。
 fn run_one(c: Cptr) {
     let ops = ops();
@@ -360,7 +369,14 @@ fn run_one(c: Cptr) {
     CURRENT.with(|x| x.set(c.0));
     PARKED.with(|p| p.set(false));
     let hdl = unsafe { (*c.0).hdl };
+    let caller_locals = crate::stdlib::task_local_ffi::swap(unsafe { (*c.0).locals.take() });
     let uncaught = crate::stdlib::exception_ffi::run_catching_qi_exception(ops.resume, hdl);
+    let task_locals = crate::stdlib::task_local_ffi::swap(caller_locals);
+    // A parked coroutine saved its values before joining the waiter list
+    // (`save_locals_for_park`); another worker may already be running it.
+    if uncaught.is_none() && !PARKED.with(|p| p.get()) && !(ops.done)(hdl) {
+        unsafe { (*c.0).locals = task_locals };
+    }
     CURRENT.with(|x| x.set(std::ptr::null_mut()));
     if let Some(err_msg) = uncaught {
         // 协程体内未捕获的 `抛出`：销毁 frame 释放 RC 局部，记录错误并标完成，

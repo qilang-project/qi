@@ -95,6 +95,8 @@ struct LlmSession {
     /// 缓存量另立两个计数器，谁要算真实输入量自己加，见 qi_llm_record_cache 的注释。
     cache_read_total: i64,
     cache_write_total: i64,
+    /// Why the most recent stream failed to open or was cut off; empty if it did not.
+    stream_error: String,
     /// 提供商："openai"（默认，OpenAI-compatible chat completions）/"anthropic"/"gemini"。
     /// 经 设置配置(会话,"provider",..) 切换。历史始终以 OpenAI 消息格式为内部规范表示，
     /// 请求时按提供商翻译形状，响应再归一化回 OpenAI assistant 消息。
@@ -119,6 +121,7 @@ impl LlmSession {
             last_cache: (0, 0),
             cache_read_total: 0,
             cache_write_total: 0,
+            stream_error: String::new(),
             provider: "openai".to_string(),
         }
     }
@@ -1340,6 +1343,8 @@ struct LlmStream {
     with_tools: bool,
     is_continuation: bool,
     tool_chunks: Vec<(String, String, String)>,
+    /// Last chunk that carried a `usage` object; Null until one arrives.
+    usage: Value,
     // 流式磁带：磁带键 Some = 录制中（RECORD/CACHE 真调路径），读出的每个内容片段
     // 进 录制块，关流且读尽时整体落盘（见 流式磁带落盘）。回放流两者都不用。
     tape_key: Option<String>,
@@ -1366,6 +1371,7 @@ impl LlmStream {
             with_tools,
             is_continuation,
             tool_chunks: Vec::new(),
+            usage: Value::Null,
             tape_key: None,
             recorded_chunks: Vec::new(),
             cancel_token: None,
@@ -1469,6 +1475,9 @@ impl LlmStream {
             }
 
             if let Ok(JSON) = serde_json::from_str::<Value>(&data) {
+                if JSON.get("usage").is_some_and(Value::is_object) {
+                    self.usage = json!({ "usage": JSON["usage"] });
+                }
                 let delta = JSON
                     .get("choices")
                     .and_then(|choices| choices.get(0))
@@ -1947,9 +1956,53 @@ fn sanitize_tool_name(name: &str) -> String {
     safe_name
 }
 
+/// Ask an OpenAI-compatible server to report token usage in the last stream chunk.
+/// Applied after the tape key is computed, so existing recordings still match.
+/// Opt out with config `stream_usage` = "0" for servers that reject the field.
+fn request_stream_usage(session: &LlmSession, req_body: &mut Value) {
+    let disabled = session
+        .config
+        .get("stream_usage")
+        .is_some_and(|v| v.trim() == "0");
+    if session.provider == "openai" && !disabled && req_body.get("stream_options").is_none() {
+        req_body["stream_options"] = json!({"include_usage": true});
+    }
+}
+
+fn set_stream_error(session_handle: i64, message: &str) {
+    let mut pool = get_session_pool().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(session) = pool.get_mut(&session_handle) {
+        session.stream_error = message.to_string();
+    }
+}
+
+/// Why the session's most recent stream failed; empty string if it did not.
+#[no_mangle]
+pub extern "C" fn qi_llm_stream_error(session_handle: i64) -> *mut c_char {
+    let pool = get_session_pool().lock().unwrap_or_else(|e| e.into_inner());
+    let text = pool
+        .get(&session_handle)
+        .map(|s| s.stream_error.clone())
+        .unwrap_or_default();
+    crate::stdlib::qi_str::rc_cstr_from_string(text)
+}
+
+/// Record a failure detected by the Qi side of the stream (read errors, tape misses).
+#[no_mangle]
+pub extern "C" fn qi_llm_set_stream_error(session_handle: i64, message: *const c_char) -> i64 {
+    if message.is_null() {
+        return 0;
+    }
+    let text = unsafe { CStr::from_ptr(message) }.to_string_lossy();
+    set_stream_error(session_handle, &text);
+    1
+}
+
 fn save_stream_history(stream: &LlmStream) {
     let mut session_pool = get_session_pool().lock().unwrap_or_else(|e| e.into_inner());
     if let Some(session) = session_pool.get_mut(&stream.session_handle) {
+        // Unknown usage is recorded as 0, never as the previous request's numbers.
+        session.record_response_usage(&stream.usage);
         if stream.with_tools {
             // 工具流：assistant 消息要带 tool_calls，否则后续 continue / tool 结果无法对齐。
             // 续传流历史里已有 user 消息，不再重复 push。
@@ -2080,6 +2133,8 @@ fn open_stream_with_tape(
         // 缓存模式 miss：继续真调，关流时写回
     }
 
+    let mut req_body = req_body;
+    request_stream_usage(session, &mut req_body);
     let response = session.send_request_body(req_body)?;
     let mut stream = LlmStream::new(
         session_handle,
@@ -2088,6 +2143,7 @@ fn open_stream_with_tape(
         with_tools,
         is_continuation,
     );
+    set_stream_error(session_handle, "");
     stream.cancel_token = session.cancel_token_handle();
     if recorded || cache {
         stream.tape_key = Some(key);
@@ -2417,9 +2473,7 @@ pub extern "C" fn qi_llm_stream_v2_open(session_handle: i64, request_json: *cons
         req_body["max_tokens"] = json!(max_tokens);
     }
     req_body["stream"] = json!(true);
-    if req_body.get("stream_options").is_none() {
-        req_body["stream_options"] = json!({"include_usage": true});
-    }
+    request_stream_usage(&session, &mut req_body);
 
     let stream = ReliableStream::new(session_handle, history_ver, pending_commit_msgs);
     let handle = alloc_reliable_stream_handle();
@@ -2708,6 +2762,7 @@ pub extern "C" fn qi_llm_stream_chat(session_handle: i64, prompt: *const c_char)
             Ok(stream) => stream,
             Err(err) => {
                 eprintln!("流式对话失败: {}", err);
+                set_stream_error(session_handle, &err);
                 return -1;
             }
         };
@@ -2753,6 +2808,7 @@ pub extern "C" fn qi_llm_stream_chat_with_tools(session_handle: i64, prompt: *co
             Ok(stream) => stream,
             Err(err) => {
                 eprintln!("流式工具对话失败: {}", err);
+                set_stream_error(session_handle, &err);
                 return -1;
             }
         };
@@ -2792,6 +2848,7 @@ pub extern "C" fn qi_llm_stream_continue_with_tools(session_handle: i64) -> i64 
         Ok(stream) => stream,
         Err(err) => {
             eprintln!("流式续传失败: {}", err);
+            set_stream_error(session_handle, &err);
             return -1;
         }
     };
@@ -3624,7 +3681,7 @@ pub extern "C" fn qi_llm_stream_open(session_handle: i64, request_json: *const c
     let req_text = unsafe { CStr::from_ptr(request_json) }
         .to_string_lossy()
         .to_string();
-    let Ok(req_body) = serde_json::from_str::<Value>(&req_text) else {
+    let Ok(mut req_body) = serde_json::from_str::<Value>(&req_text) else {
         return -1;
     };
     let session = {
@@ -3634,10 +3691,15 @@ pub extern "C" fn qi_llm_stream_open(session_handle: i64, request_json: *const c
             None => return -2,
         }
     };
+    request_stream_usage(&session, &mut req_body);
     match session.send_request_body(req_body) {
-        Ok(resp) => crate::io::http_stream_ffi::register_response(resp),
+        Ok(resp) => {
+            set_stream_error(session_handle, "");
+            crate::io::http_stream_ffi::register_response(resp)
+        }
         Err(e) => {
             eprintln!("[qi-llm] 流式请求失败: {}", e);
+            set_stream_error(session_handle, &e);
             -3
         }
     }

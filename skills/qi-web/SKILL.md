@@ -599,6 +599,38 @@ wrk -t4 -c100 -d10s http://127.0.0.1:6790/
   - `Qi.ai.stream({ url, target })`（渐进 Markdown + Tool Call 进度）与 `Qi.ai.workflow({ runUrl, resumeUrl })`（`qi-harness` HITL 中断/审批恢复状态机）
 - **路由与 UI**：`Qi.createRouter({ mode, routes, beforeEach })`、`Qi.toast(msg, kind)`、`Qi.confirm(msg)`、`Qi.createModal()`
 
+### 会话记录、用户偏好、版本检查
+
+**会话记录（AI历史.qi）**：保存每次 AI 运行的完整过程，失败的也保存。`初始化AI历史表(库)` 建好 `ai_history` 和 `ai_sessions`（已有缺 `error` 列的旧表会补列）。
+
+```qi
+变量 答: 字符串 = Harness::流式运行转JSON帧(代理值, 提问, 推送);
+变量 会话号: 字符串 = Web::保存AI会话(库, 新建 Web.AI会话 {
+    用户ID: 用户ID, 类别: "chat", 标签: "", 标题: "", 提问: 提问, 回复: 答, 模型名: 模型名,
+    消息JSON: Web::截取本轮消息(大模型.历史JSON(代理值.会话句柄)),   // 关闭代理 之前取
+    耗时毫秒: 耗时, 错误: Harness::取流式错误(代理值)
+});
+```
+
+- `读AI会话JSON(库, 用户ID, 会话号)`：提问、工具参数、工具原始返回、回答、`error`；只能读自己的，找不到返回空串。
+- `列AI历史JSON` 每行带 `session_id` 和 `error`；`删除AI历史` 连过程一起删；`保存AI历史` 返回新记录 id。
+
+**用户偏好（用户偏好.qi）**：`初始化用户偏好表(库)` 后 `应用值.启用用户偏好(库, 取用户ID, 取汇率JSON)`，得到 `GET/POST /_qi/prefs`。浏览器端：
+
+```js
+await Qi.prefs.load();
+Qi.prefs.money(1200, 'USD');                 // 换算成用户选的币种；缺汇率时按原币种显示
+await Qi.prefs.save({ currency: 'CNY', color_scheme: 'red_up' });
+```
+
+涨跌用 `--qi-rise` / `--qi-fall`（类 `qi-rise` / `qi-fall`），成败用 `--qi-ok` / `--qi-danger`。两套分开，选红涨绿跌时「失败」仍是红色。
+
+**版本检查（版本检查.qi）**：`<html data-qi-version-check>` 打开。网页文件换新时提示刷新；接口 404 且服务器启动后网页文件变过时，提示重启服务器。`托管单页应用` 已自带 `/_qi/version`，其他应用调 `应用值.启用版本检查("./static")`。
+
+**代理流**：浏览器端 `Qi.ai` 的句柄有 `usage`（令牌用量），工具项有 `output`（服务端打开 `配置流事件带工具输出` 时）。不认识的事件类型会忽略，不会混进正文。
+
+**请求之间的隔离**：每个请求开始时 `任务存储.清空()`，中间件可以放心用 `标准库.任务存储` 存当前用户，长连接的下一个请求看不到。
+
 ## 已知边界
 
 - handler 必须返回 `响应`，不能返回裸字符串

@@ -536,6 +536,9 @@ impl<'ctx> CodegenBackend<'ctx> {
         }
 
         let ret = sig.as_ref().map(|s| s.ret).unwrap_or(QiType::Int);
+        if self.is_coro_fn(f) {
+            self.coro_ramp_begin()?;
+        }
         let cs = self
             .builder
             .build_call(f, &call_args, "call")

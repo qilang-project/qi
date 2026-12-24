@@ -173,6 +173,7 @@ impl ModuleRegistry {
         self.register_tls_module();
         self.register_sync_module();
         self.register_cancel_module();
+        self.register_task_local_module();
         self.register_mailbox_module();
         self.register_reflect_module();
         self.register_plugin_module();
@@ -2342,6 +2343,20 @@ impl ModuleRegistry {
             "qi_llm_stream_open",
             vec!["整数".to_string(), "字符串".to_string()],
             "整数", // HTTP 流句柄（标准库.HTTP 那套）；负数为错误
+        ));
+
+        // 流打不开或读到一半断掉的原因；没出错为空串
+        llm_module.add_function(ModuleFunction::new(
+            "流错误",
+            "qi_llm_stream_error",
+            vec!["整数".to_string()], // 会话句柄
+            "字符串",
+        ));
+        llm_module.add_function(ModuleFunction::new(
+            "记流错误",
+            "qi_llm_set_stream_error",
+            vec!["整数".to_string(), "字符串".to_string()],
+            "整数",
         ));
 
         llm_module.add_function(ModuleFunction::new(
@@ -7440,6 +7455,45 @@ impl ModuleRegistry {
 
         self.modules.insert("取消".to_string(), m.clone());
         self.modules.insert("标准库.取消".to_string(), m);
+    }
+
+    /// Per-task key/value storage (`标准库.任务存储`).
+    fn register_task_local_module(&mut self) {
+        let mut m = Module::new("任务存储");
+        let text = || "字符串".to_string();
+        m.add_function(ModuleFunction::new(
+            "设置",
+            "qi_task_local_set",
+            vec![text(), text()],
+            "整数",
+        ));
+        m.add_function(ModuleFunction::new(
+            "获取",
+            "qi_task_local_get",
+            vec![text()],
+            "字符串",
+        ));
+        m.add_function(ModuleFunction::new(
+            "包含",
+            "qi_task_local_has",
+            vec![text()],
+            "整数",
+        ));
+        m.add_function(ModuleFunction::new(
+            "删除",
+            "qi_task_local_remove",
+            vec![text()],
+            "整数",
+        ));
+        m.add_function(ModuleFunction::new(
+            "清空",
+            "qi_task_local_clear",
+            vec![],
+            "整数",
+        ));
+
+        self.modules.insert("任务存储".to_string(), m.clone());
+        self.modules.insert("标准库.任务存储".to_string(), m);
     }
 
     /// 标准库.邮箱 —— 单消费者消息队列 + 定时投递。

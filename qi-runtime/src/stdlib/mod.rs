@@ -69,6 +69,7 @@ pub mod string_ffi;
 pub mod subprocess_ffi;
 pub mod sync_ffi;
 pub mod system;
+pub mod task_local_ffi;
 pub mod tensor;
 pub mod tensor_ffi;
 pub mod test_ffi;

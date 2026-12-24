@@ -412,6 +412,9 @@ impl<'ctx> CodegenBackend<'ctx> {
             args.push(v.into());
         }
 
+        if self.is_coro_fn(func) {
+            self.coro_ramp_begin()?;
+        }
         let cs = self
             .builder
             .build_call(func, &args, "mcall")
