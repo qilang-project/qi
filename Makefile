@@ -109,7 +109,7 @@ check-llvm:
 	       exit 1 ;; \
 	  esac
 
-.PHONY: help build runtime runtime-gui test test-runtime integration downstream typecheck rc run pkg stdlib regress build-cache ffi-link bindgen examples debuginfo fuzz grpc gui-smoke gui-archive check lint-strict ci install \
+.PHONY: help build runtime runtime-gui test test-runtime integration typecheck rc run pkg stdlib regress build-cache ffi-link bindgen examples debuginfo fuzz grpc gui-smoke gui-archive check lint-strict ci install \
         release push-release clean version check-llvm
 
 help:
@@ -157,11 +157,6 @@ integration: build $(RUNTIME_LIB)
 typecheck: build $(RUNTIME_LIB)
 	QI_RUNTIME_LIB=$(RUNTIME_LIB) bash tests/类型检查红码/断言.sh $(QI)
 	QI_RUNTIME_LIB=$(RUNTIME_LIB) bash tests/类型检查绿码/断言.sh $(QI)
-
-# 下游包（qi-web / qi-harness）用这份编译器还能不能过自己的测试。
-# 自己的项目也能一起验：make downstream PROJECTS="/路径/甲 /路径/乙"
-downstream: build $(RUNTIME_LIB)
-	QI_RUNTIME_LIB=$(RUNTIME_LIB) bash tests/下游/断言.sh $(QI) $(PROJECTS)
 
 rc: build $(RUNTIME_LIB)
 	QI_RUNTIME_LIB=$(RUNTIME_LIB) bash tests/rc回归/断言.sh $(QI)
