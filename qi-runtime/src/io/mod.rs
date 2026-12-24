@@ -15,6 +15,7 @@ pub mod http_stream_ffi;
 pub mod interface;
 pub mod io_ffi;
 pub mod network_ffi;
+pub mod serve_ffi;
 pub mod stdio;
 pub mod tls_client;
 pub mod tls_ffi;

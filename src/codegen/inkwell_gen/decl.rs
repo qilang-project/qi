@@ -13,9 +13,14 @@ use inkwell::values::FunctionValue;
 impl<'ctx> CodegenBackend<'ctx> {
     /// 第一趟：登记所有顶层函数签名 + 声明 LLVM function 原型。
     /// 泛型函数（带 <T>）不声明原型 —— AST 模板进注册表，按调用点单态实例化。
-    pub(super) fn register_fns(&mut self, program: &Program) -> Result<(), String> {
+    ///
+    /// 分两轮：先登记所有文件的公开函数，再登记私有函数。
+    pub(super) fn register_fns(&mut self, program: &Program, public: bool) -> Result<(), String> {
         for stmt in &program.statements {
             if let crate::parser::ast::AstNode::FnDecl(f) = stmt {
+                if public != matches!(f.visibility, crate::parser::ast::Visibility::Public) {
+                    continue;
+                }
                 if f.name == "入口" {
                     continue; // 入口单独变 main
                 }
@@ -220,6 +225,33 @@ impl<'ctx> CodegenBackend<'ctx> {
             }
         }
 
+        // 包里已有**别的文件**的同名函数、又放不进同一个重载集（元数相同 / 返回类型不同 /
+        // 有默认参数或变参）→ 我是私有的，我走文件符号。放得进的照旧进重载集：
+        // Qi 允许跨文件调用别人的私有函数，不能把它们藏起来。
+        if let (Some(pkg), true, false) = (self.current_pkg.clone(), def_is_private, use_file_sym) {
+            let clashes = self
+                .symbol
+                .fns_by_pkg
+                .get(&(pkg.clone(), f.name.clone()))
+                .is_some_and(|v| {
+                    v.iter()
+                        .any(|s| s.params.len() == arity || s.ret != ret_type)
+                });
+            let same_file = self
+                .fn_first_file
+                .get(&(pkg, f.name.clone()))
+                .is_some_and(|x| Some(x.as_str()) == self.current_file.as_deref());
+            if clashes && !same_file {
+                use_file_sym = true;
+            }
+        }
+        if let Some(pkg) = self.current_pkg.clone() {
+            let file = self.current_file.clone().unwrap_or_default();
+            self.fn_first_file
+                .entry((pkg, f.name.clone()))
+                .or_insert(file);
+        }
+
         if let Some(pkg) = self.current_pkg.clone() {
             if let Some(existing) = self.symbol.fns_by_pkg.get(&(pkg.clone(), f.name.clone())) {
                 if !existing.is_empty() && !use_file_sym {
@@ -271,15 +303,17 @@ impl<'ctx> CodegenBackend<'ctx> {
         // 头一个占位者撞元数了。它的签名单独记在 私有签名 里，调用点先查那儿。
         if use_file_sym {
             if let Some(pkg) = self.current_pkg.clone() {
-                self.symbol.private_sigs.insert(
-                    (
+                // 当函数值用时要能按签名找到索引
+                self.symbol.register_fn_value_sig(sig.clone());
+                self.symbol
+                    .private_sigs
+                    .entry((
                         pkg,
                         self.current_file.clone().unwrap_or_default(),
                         f.name.clone(),
-                        arity,
-                    ),
-                    sig.clone(),
-                );
+                    ))
+                    .or_default()
+                    .push(sig.clone());
             }
         } else if let Some(pkg) = self.current_pkg.clone() {
             self.symbol
@@ -342,12 +376,7 @@ impl<'ctx> CodegenBackend<'ctx> {
     /// 这个 (当前包, 当前文件, 名, 元数) 是不是走文件作用域符号。
     /// 登记那一趟往 私有签名 里塞过就是。
     pub(super) fn uses_file_scoped_symbol(&self, nm: &str, arity: usize) -> bool {
-        let (Some(pkg), Some(file)) = (self.current_pkg.clone(), self.current_file.clone()) else {
-            return false;
-        };
-        self.symbol
-            .private_sigs
-            .contains_key(&(pkg, file, nm.to_string(), arity))
+        self.symbol.own_private_sig(nm, arity).is_some()
     }
 
     /// 第二趟：生成一个用户函数的函数体。

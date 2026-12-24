@@ -50,13 +50,10 @@ impl<'ctx> CodegenBackend<'ctx> {
         // 它们是各自的局部助手。声明侧给第二个及以后的加了文件前缀（见
         // 声明.rs 的 用文件符号），这里对应地先查本文件那份 —— 查不到再按
         // 老路走包级符号，所以跨文件调用别人的私有函数照旧能用。
-        if let (Some(pkg), Some(file)) = (self.current_pkg.clone(), self.current_file.clone()) {
-            let key = (pkg, file, name.to_string(), arg_count);
-            if let Some(priv_sig) = self.symbol.private_sigs.get(&key).cloned() {
-                let sym = self.private_symbol_name(name, arg_count);
-                if let Some(f) = self.module.get_function(&sym) {
-                    return Some((f, Some(priv_sig)));
-                }
+        if let Some(priv_sig) = self.symbol.own_private_sig(name, arg_count).cloned() {
+            let sym = self.private_symbol_name(name, arg_count);
+            if let Some(f) = self.module.get_function(&sym) {
+                return Some((f, Some(priv_sig)));
             }
         }
 

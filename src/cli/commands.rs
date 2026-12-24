@@ -7,7 +7,7 @@ use std::path::PathBuf;
 #[derive(Parser)]
 #[command(name = "qi")]
 #[command(about = "奇语言编译器 | Qi Language Compiler")]
-#[command(version = concat!("v", env!("CARGO_PKG_VERSION")))]
+#[command(version = concat!("v", env!("QI_VERSION")))]
 #[command(disable_help_flag = true)]
 #[command(disable_version_flag = true)]
 #[command(
@@ -1676,7 +1676,7 @@ impl Cli {
         targets: bool,
     ) -> Result<(), CliError> {
         if version || (!language && !targets) {
-            println!("Qi 编译器 v{}", env!("CARGO_PKG_VERSION"));
+            println!("Qi 编译器 v{}", env!("QI_VERSION"));
             // 把**实际链接进来的** LLVM 打出来。llvm-sys 在没设
             // LLVM_SYS_211_STRICT_VERSIONING 时会接受 PATH 上更新的 llvm-config，
             // 于是 Cargo.toml 写着 llvm21-1、编出来的却链着 LLVM 22 —— 这种漂移

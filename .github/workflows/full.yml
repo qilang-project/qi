@@ -160,6 +160,11 @@ jobs:
           # MSYS 只转换命令行参数，**不转环境变量**，传 /d/a/... 过去它认不出。
           echo "QI_RUNTIME_LIB=$(cygpath -w "$PWD/qi-runtime/target/release/qi_runtime.lib")" >> "$GITHUB_ENV"
 
+      # Windows 没有 kqueue / epoll，HTTP 连接服务走另一条实现
+      - name: HTTP 连接服务
+        shell: bash
+        run: cd qi-runtime && cargo test --release --lib serve_ffi
+
       # 三套都是硬门禁（排错阶段挂过 continue-on-error，现已撤掉）。
       # DWARF 那套在 Windows 上会跳过「调试器端到端」一节 ——
       # 产物是 DWARF-in-COFF，Windows 调试器走 PDB/CodeView，脚本会打印理由。
