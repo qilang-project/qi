@@ -42,7 +42,7 @@ impl StandardIo {
 
         io::stdin()
             .read_line(&mut input)
-            .map_err(|e| IoError::SystemIoError(e))?;
+            .map_err(IoError::SystemIoError)?;
 
         // Remove trailing newline
         if input.ends_with('\n') {
@@ -61,7 +61,7 @@ impl StandardIo {
 
         io::stdin()
             .read_to_string(&mut input)
-            .map_err(|e| IoError::SystemIoError(e))?;
+            .map_err(IoError::SystemIoError)?;
 
         Ok(input)
     }
@@ -74,7 +74,7 @@ impl StandardIo {
         } else {
             io::stdout()
                 .write_all(text.as_bytes())
-                .map_err(|e| IoError::SystemIoError(e))
+                .map_err(IoError::SystemIoError)
         }
     }
 
@@ -85,7 +85,7 @@ impl StandardIo {
             self.output_buffer.push('\n');
             Ok(())
         } else {
-            writeln!(io::stdout(), "{}", text).map_err(|e| IoError::SystemIoError(e))
+            writeln!(io::stdout(), "{}", text).map_err(IoError::SystemIoError)
         }
     }
 
@@ -97,7 +97,7 @@ impl StandardIo {
         } else {
             io::stderr()
                 .write_all(text.as_bytes())
-                .map_err(|e| IoError::SystemIoError(e))
+                .map_err(IoError::SystemIoError)
         }
     }
 
@@ -108,7 +108,7 @@ impl StandardIo {
             self.error_buffer.push('\n');
             Ok(())
         } else {
-            writeln!(io::stderr(), "{}", text).map_err(|e| IoError::SystemIoError(e))
+            writeln!(io::stderr(), "{}", text).map_err(IoError::SystemIoError)
         }
     }
 
@@ -149,11 +149,9 @@ impl StandardIo {
         if !self.output_buffer.is_empty() {
             io::stdout()
                 .write_all(self.output_buffer.as_bytes())
-                .map_err(|e| IoError::SystemIoError(e))?;
+                .map_err(IoError::SystemIoError)?;
 
-            io::stdout()
-                .flush()
-                .map_err(|e| IoError::SystemIoError(e))?;
+            io::stdout().flush().map_err(IoError::SystemIoError)?;
 
             self.output_buffer.clear();
         }
@@ -165,11 +163,9 @@ impl StandardIo {
         if !self.error_buffer.is_empty() {
             io::stderr()
                 .write_all(self.error_buffer.as_bytes())
-                .map_err(|e| IoError::SystemIoError(e))?;
+                .map_err(IoError::SystemIoError)?;
 
-            io::stderr()
-                .flush()
-                .map_err(|e| IoError::SystemIoError(e))?;
+            io::stderr().flush().map_err(IoError::SystemIoError)?;
 
             self.error_buffer.clear();
         }
@@ -463,13 +459,13 @@ impl Write for StandardIo {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let s = String::from_utf8_lossy(buf);
         self.print(&s)
-            .map_err(|_| std::io::Error::new(std::io::ErrorKind::Other, "I/O error"))?;
+            .map_err(|_| std::io::Error::other("I/O error"))?;
         Ok(s.len())
     }
 
     fn flush(&mut self) -> io::Result<()> {
         self.flush_all()
-            .map_err(|_| std::io::Error::new(std::io::ErrorKind::Other, "I/O error"))
+            .map_err(|_| std::io::Error::other("I/O error"))
     }
 }
 
@@ -504,7 +500,7 @@ mod tests {
         let result = io.print_int(42);
         assert!(result.is_ok());
 
-        let result = io.println_float(3.14);
+        let result = io.println_float(3.25);
         assert!(result.is_ok());
 
         let result = io.print_bool(true);

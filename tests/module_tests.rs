@@ -14,7 +14,7 @@ fn test_package_declaration() {
 "#;
 
     let parser = Parser::new();
-    let program = parser.parse_source(&source.to_string()).unwrap();
+    let program = parser.parse_source(source).unwrap();
 
     assert_eq!(program.package_name, Some("测试包".to_string()));
 }
@@ -32,7 +32,7 @@ fn test_import_statement() {
 "#;
 
     let parser = Parser::new();
-    let program = parser.parse_source(&source.to_string()).unwrap();
+    let program = parser.parse_source(source).unwrap();
 
     assert_eq!(program.package_name, Some("主程序".to_string()));
     assert_eq!(program.imports.len(), 1);
@@ -52,7 +52,7 @@ fn test_import_with_alias() {
 "#;
 
     let parser = Parser::new();
-    let program = parser.parse_source(&source.to_string()).unwrap();
+    let program = parser.parse_source(source).unwrap();
 
     assert_eq!(program.imports[0].alias, Some("IO".to_string()));
 }
@@ -68,7 +68,7 @@ fn test_public_function() {
 "#;
 
     let parser = Parser::new();
-    let program = parser.parse_source(&source.to_string()).unwrap();
+    let program = parser.parse_source(source).unwrap();
 
     assert_eq!(program.statements.len(), 1);
     match &program.statements[0] {
@@ -91,7 +91,7 @@ fn test_private_function_default() {
 "#;
 
     let parser = Parser::new();
-    let program = parser.parse_source(&source.to_string()).unwrap();
+    let program = parser.parse_source(source).unwrap();
 
     assert_eq!(program.statements.len(), 1);
     match &program.statements[0] {
@@ -115,7 +115,7 @@ fn test_public_struct() {
 "#;
 
     let parser = Parser::new();
-    let program = parser.parse_source(&source.to_string()).unwrap();
+    let program = parser.parse_source(source).unwrap();
 
     match &program.statements[0] {
         AstNode::StructDecl(struct_decl) => {
@@ -144,7 +144,7 @@ fn test_multiple_imports() {
 "#;
 
     let parser = Parser::new();
-    let program = parser.parse_source(&source.to_string()).unwrap();
+    let program = parser.parse_source(source).unwrap();
 
     assert_eq!(program.imports.len(), 3);
     assert_eq!(program.imports[0].module_path, vec!["标准库", "输入输出"]);

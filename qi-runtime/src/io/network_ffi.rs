@@ -695,15 +695,12 @@ pub extern "C" fn qi_network_udp_recv_string(handle: i64, buffer_size: i64) -> *
     let mut buffer = vec![0u8; buffer_size as usize];
     // 阻塞 recv 在池锁外做（克隆 Arc 即放锁）
     if let Some(socket) = get_udp(handle) {
-        match socket.recv_from(&mut buffer) {
-            Ok((size, _sender_addr)) => {
-                if size > 0 {
-                    if let Ok(string_val) = String::from_utf8(buffer[..size].to_vec()) {
-                        return crate::stdlib::qi_str::rc_cstr_from_string(string_val);
-                    }
+        if let Ok((size, _sender_addr)) = socket.recv_from(&mut buffer) {
+            if size > 0 {
+                if let Ok(string_val) = String::from_utf8(buffer[..size].to_vec()) {
+                    return crate::stdlib::qi_str::rc_cstr_from_string(string_val);
                 }
             }
-            Err(_) => {}
         }
     }
 
@@ -760,168 +757,6 @@ pub extern "C" fn qi_network_udp_set_broadcast(handle: i64, enable: i32) -> i64 
     match socket.set_broadcast(enable != 0) {
         Ok(_) => 1,
         Err(_) => 0,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::ffi::CString;
-
-    fn bind_udp_ephemeral(host: &CString) -> (i64, u16) {
-        let handle = qi_network_udp_bind(host.as_ptr(), 0);
-        assert!(handle > 0, "failed to bind OS-assigned UDP port");
-
-        let port = get_udp(handle)
-            .and_then(|socket| socket.local_addr().ok())
-            .map(|address| address.port())
-            .unwrap_or_else(|| {
-                qi_network_udp_close(handle);
-                panic!("failed to read OS-assigned UDP port");
-            });
-        (handle, port)
-    }
-
-    #[test]
-    fn test_network_init() {
-        qi_network_init();
-        assert!(GLOBAL_NET_IFACE.get().is_some());
-    }
-
-    #[test]
-    fn dechunk_request_normalizes_to_content_length() {
-        let req = b"POST /a HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n\
-                    3;ext=1\r\n\x00\xff\r\r\nA\r\n0123456789\r\n0\r\nT: v\r\n\r\n";
-        assert_eq!(
-            super::dechunk_request(req).unwrap(),
-            b"POST /a HTTP/1.1\r\nHost: x\r\nContent-Length: 13\r\n\r\n\x00\xff\r0123456789"
-        );
-        // 零长度分块（带 / 不带 trailer）
-        let empty = b"POST /a HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n";
-        assert_eq!(
-            super::dechunk_request(empty).unwrap(),
-            b"POST /a HTTP/1.1\r\nContent-Length: 0\r\n\r\n"
-        );
-        // 缺少结尾空行的截断分块必须拒绝
-        let truncated = b"POST /a HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n";
-        assert!(super::dechunk_request(truncated).is_none());
-        // 不是 chunked / 格式不对：交回原报文
-        assert!(super::dechunk_request(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n").is_none());
-        let bad = b"POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n\r\n";
-        assert!(super::dechunk_request(bad).is_none());
-    }
-
-    #[test]
-    fn parse_http_frame_prefers_chunked_over_content_length() {
-        let req = b"POST /a HTTP/1.1\r\nContent-Length: 2\r\nTransfer-Encoding: chunked\r\n\r\n\
-                    5\r\nhello\r\n0\r\n\r\n";
-        // 不完整分块（虽已超过 CL=2）不能提前切帧
-        assert!(super::parse_http_frame(&req[..req.len() - 4]).is_none());
-        // 完整分块按 chunked 结束边界切，与 dechunk_request 口径一致
-        assert_eq!(super::parse_http_frame(req), Some((req.len(), true)));
-    }
-
-    #[test]
-    fn parse_http_frame_malformed_chunk_disables_keep_alive() {
-        let bad = b"POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n\r\n";
-        assert_eq!(super::parse_http_frame(bad), Some((bad.len(), false)));
-    }
-
-    #[test]
-    fn http1_buffer_exceeds_limit_catches_header_and_body_overflow() {
-        let big_header = vec![b'A'; super::HTTP_MAX_HEADER_BYTES + 1];
-        assert!(super::http1_buffer_exceeds_limit(&big_header, 1024));
-
-        let big_cl = b"POST / HTTP/1.1\r\nContent-Length: 2048\r\n\r\n";
-        assert!(super::http1_buffer_exceeds_limit(big_cl, 1024));
-
-        let ok_cl = b"POST / HTTP/1.1\r\nContent-Length: 512\r\n\r\nhi";
-        assert!(!super::http1_buffer_exceeds_limit(ok_cl, 1024));
-    }
-
-    #[test]
-    fn test_port_available() {
-        // 测试一个不太可能被占用的端口
-        let result = qi_network_port_available(54321);
-        assert!(result == 1 || result == 0); // 可能可用或不可用
-    }
-
-    #[test]
-    fn test_get_local_ip() {
-        let ip_ptr = qi_network_get_local_ip();
-        assert!(!ip_ptr.is_null());
-
-        let ip_str = unsafe { CStr::from_ptr(ip_ptr).to_string_lossy() };
-        assert!(!ip_str.is_empty());
-
-        qi_network_free_string(ip_ptr);
-    }
-
-    #[test]
-    fn test_resolve_host() {
-        let host = CString::new("localhost").unwrap();
-        let ip_ptr = qi_network_resolve_host(host.as_ptr());
-
-        if !ip_ptr.is_null() {
-            let ip_str = unsafe { CStr::from_ptr(ip_ptr).to_string_lossy() };
-            println!("Resolved localhost to: {}", ip_str);
-            qi_network_free_string(ip_ptr);
-        }
-    }
-
-    /// 回归测试：一个套接字阻塞在 recv_from 时，其它 UDP 操作不得被冻结。
-    /// 旧实现（Mutex<HashMap<i64, UdpSocket>> 持全局锁做阻塞 IO）下本测试会
-    /// 卡死在 B 的 send/recv 上直到 A 收到包；Arc 化修复后应毫秒级完成。
-    #[test]
-    fn test_udp_blocked_recv_does_not_freeze_pool() {
-        let host = CString::new("127.0.0.1").unwrap();
-        let (a, port_a) = bind_udp_ephemeral(&host);
-        let (b, port_b) = bind_udp_ephemeral(&host);
-
-        // 线程 1：A 无超时阻塞等包（旧实现会在此攥住全局池锁）
-        let recv_thread = std::thread::spawn(move || {
-            let mut buf = [0u8; 64];
-            qi_network_udp_recv_from(
-                a,
-                buf.as_mut_ptr(),
-                buf.len() as i64,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-            )
-        });
-        // 确保线程 1 已进入阻塞 recv
-        std::thread::sleep(std::time::Duration::from_millis(150));
-
-        // 主线程：B 自发自收一个包——必须在 A 仍阻塞期间完成
-        let start = std::time::Instant::now();
-        assert_eq!(qi_network_udp_set_timeout(b, 2000), 1);
-        let msg = CString::new("ping").unwrap();
-        let send_side = qi_network_udp_send_string(b, msg.as_ptr(), host.as_ptr(), port_b);
-        assert_eq!(send_side, 4, "B send 失败");
-        let mut buf = [0u8; 64];
-        let recv_side = qi_network_udp_recv_from(
-            b,
-            buf.as_mut_ptr(),
-            buf.len() as i64,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-        );
-        assert_eq!(recv_side, 4, "B recv 失败");
-        assert!(
-            start.elapsed() < std::time::Duration::from_secs(1),
-            "B 的收发被 A 的阻塞 recv 冻结了 {:?} —— 池锁又被持锁 IO 攥住了",
-            start.elapsed()
-        );
-
-        // 给 A 发一个包解除阻塞，回收线程与句柄
-        let decoded = CString::new("bye").unwrap();
-        assert_eq!(
-            qi_network_udp_send_string(b, decoded.as_ptr(), host.as_ptr(), port_a),
-            3
-        );
-        assert_eq!(recv_thread.join().unwrap(), 3);
-        assert_eq!(qi_network_udp_close(a), 1);
-        assert_eq!(qi_network_udp_close(b), 1);
     }
 }
 
@@ -1119,10 +954,8 @@ async fn handle_conn_async(
             close_after_write = true;
         }
 
-        if !write_buf.is_empty() {
-            if stream.write_all(&write_buf).await.is_err() {
-                return;
-            }
+        if !write_buf.is_empty() && stream.write_all(&write_buf).await.is_err() {
+            return;
         }
         if streaming_closed || close_after_write {
             return;
@@ -1323,15 +1156,13 @@ pub(crate) fn parse_http_frame(bytes: &[u8]) -> Option<(usize, bool)> {
                         }
                     }
                 }
-                b't' => {
-                    if line.len() > 18 && line[..18].eq_ignore_ascii_case(b"transfer-encoding:") {
-                        if line[18..]
-                            .windows(7)
-                            .any(|w| w.eq_ignore_ascii_case(b"chunked"))
-                        {
-                            is_chunked = true;
-                        }
-                    }
+                b't' if line.len() > 18
+                    && line[..18].eq_ignore_ascii_case(b"transfer-encoding:")
+                    && line[18..]
+                        .windows(7)
+                        .any(|w| w.eq_ignore_ascii_case(b"chunked")) =>
+                {
+                    is_chunked = true;
                 }
                 _ => {}
             }
@@ -1416,14 +1247,17 @@ fn next_tokio_handle() -> i64 {
     TOKIO_TCP_NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
-/// 创建一个新的 pending Future + 拿到它的字段 Arc 给 task 用
-fn new_pending_future() -> (
+/// The future handed to Qi, then its state, value, error and notify fields.
+type PendingFuture = (
     *mut crate::async_runtime::future::Future,
     std::sync::Arc<std::sync::Mutex<crate::async_runtime::future::FutureState>>,
     std::sync::Arc<std::sync::Mutex<Option<crate::async_runtime::future::FutureValue>>>,
     std::sync::Arc<std::sync::Mutex<Option<String>>>,
     std::sync::Arc<tokio::sync::Notify>,
-) {
+);
+
+/// 创建一个新的 pending Future + 拿到它的字段 Arc 给 task 用
+fn new_pending_future() -> PendingFuture {
     use crate::async_runtime::future::Future;
     let f = Box::new(Future::pending());
     let f_ptr = Box::into_raw(f);
@@ -1689,5 +1523,167 @@ pub extern "C" fn qi_network_async_tcp_listener_close(server_handle: i64) -> i64
             1
         }
         None => 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::CString;
+
+    fn bind_udp_ephemeral(host: &CString) -> (i64, u16) {
+        let handle = qi_network_udp_bind(host.as_ptr(), 0);
+        assert!(handle > 0, "failed to bind OS-assigned UDP port");
+
+        let port = get_udp(handle)
+            .and_then(|socket| socket.local_addr().ok())
+            .map(|address| address.port())
+            .unwrap_or_else(|| {
+                qi_network_udp_close(handle);
+                panic!("failed to read OS-assigned UDP port");
+            });
+        (handle, port)
+    }
+
+    #[test]
+    fn test_network_init() {
+        qi_network_init();
+        assert!(GLOBAL_NET_IFACE.get().is_some());
+    }
+
+    #[test]
+    fn dechunk_request_normalizes_to_content_length() {
+        let req = b"POST /a HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n\
+                    3;ext=1\r\n\x00\xff\r\r\nA\r\n0123456789\r\n0\r\nT: v\r\n\r\n";
+        assert_eq!(
+            super::dechunk_request(req).unwrap(),
+            b"POST /a HTTP/1.1\r\nHost: x\r\nContent-Length: 13\r\n\r\n\x00\xff\r0123456789"
+        );
+        // 零长度分块（带 / 不带 trailer）
+        let empty = b"POST /a HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n";
+        assert_eq!(
+            super::dechunk_request(empty).unwrap(),
+            b"POST /a HTTP/1.1\r\nContent-Length: 0\r\n\r\n"
+        );
+        // 缺少结尾空行的截断分块必须拒绝
+        let truncated = b"POST /a HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n";
+        assert!(super::dechunk_request(truncated).is_none());
+        // 不是 chunked / 格式不对：交回原报文
+        assert!(super::dechunk_request(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n").is_none());
+        let bad = b"POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n\r\n";
+        assert!(super::dechunk_request(bad).is_none());
+    }
+
+    #[test]
+    fn parse_http_frame_prefers_chunked_over_content_length() {
+        let req = b"POST /a HTTP/1.1\r\nContent-Length: 2\r\nTransfer-Encoding: chunked\r\n\r\n\
+                    5\r\nhello\r\n0\r\n\r\n";
+        // 不完整分块（虽已超过 CL=2）不能提前切帧
+        assert!(super::parse_http_frame(&req[..req.len() - 4]).is_none());
+        // 完整分块按 chunked 结束边界切，与 dechunk_request 口径一致
+        assert_eq!(super::parse_http_frame(req), Some((req.len(), true)));
+    }
+
+    #[test]
+    fn parse_http_frame_malformed_chunk_disables_keep_alive() {
+        let bad = b"POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n\r\n";
+        assert_eq!(super::parse_http_frame(bad), Some((bad.len(), false)));
+    }
+
+    #[test]
+    fn http1_buffer_exceeds_limit_catches_header_and_body_overflow() {
+        let big_header = vec![b'A'; super::HTTP_MAX_HEADER_BYTES + 1];
+        assert!(super::http1_buffer_exceeds_limit(&big_header, 1024));
+
+        let big_cl = b"POST / HTTP/1.1\r\nContent-Length: 2048\r\n\r\n";
+        assert!(super::http1_buffer_exceeds_limit(big_cl, 1024));
+
+        let ok_cl = b"POST / HTTP/1.1\r\nContent-Length: 512\r\n\r\nhi";
+        assert!(!super::http1_buffer_exceeds_limit(ok_cl, 1024));
+    }
+
+    #[test]
+    fn test_port_available() {
+        // 测试一个不太可能被占用的端口
+        let result = qi_network_port_available(54321);
+        assert!(result == 1 || result == 0); // 可能可用或不可用
+    }
+
+    #[test]
+    fn test_get_local_ip() {
+        let ip_ptr = qi_network_get_local_ip();
+        assert!(!ip_ptr.is_null());
+
+        let ip_str = unsafe { CStr::from_ptr(ip_ptr).to_string_lossy() };
+        assert!(!ip_str.is_empty());
+
+        qi_network_free_string(ip_ptr);
+    }
+
+    #[test]
+    fn test_resolve_host() {
+        let host = CString::new("localhost").unwrap();
+        let ip_ptr = qi_network_resolve_host(host.as_ptr());
+
+        if !ip_ptr.is_null() {
+            let ip_str = unsafe { CStr::from_ptr(ip_ptr).to_string_lossy() };
+            println!("Resolved localhost to: {}", ip_str);
+            qi_network_free_string(ip_ptr);
+        }
+    }
+
+    /// 回归测试：一个套接字阻塞在 recv_from 时，其它 UDP 操作不得被冻结。
+    /// 旧实现（Mutex<HashMap<i64, UdpSocket>> 持全局锁做阻塞 IO）下本测试会
+    /// 卡死在 B 的 send/recv 上直到 A 收到包；Arc 化修复后应毫秒级完成。
+    #[test]
+    fn test_udp_blocked_recv_does_not_freeze_pool() {
+        let host = CString::new("127.0.0.1").unwrap();
+        let (a, port_a) = bind_udp_ephemeral(&host);
+        let (b, port_b) = bind_udp_ephemeral(&host);
+
+        // 线程 1：A 无超时阻塞等包（旧实现会在此攥住全局池锁）
+        let recv_thread = std::thread::spawn(move || {
+            let mut buf = [0u8; 64];
+            qi_network_udp_recv_from(
+                a,
+                buf.as_mut_ptr(),
+                buf.len() as i64,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        });
+        // 确保线程 1 已进入阻塞 recv
+        std::thread::sleep(std::time::Duration::from_millis(150));
+
+        // 主线程：B 自发自收一个包——必须在 A 仍阻塞期间完成
+        let start = std::time::Instant::now();
+        assert_eq!(qi_network_udp_set_timeout(b, 2000), 1);
+        let msg = CString::new("ping").unwrap();
+        let send_side = qi_network_udp_send_string(b, msg.as_ptr(), host.as_ptr(), port_b);
+        assert_eq!(send_side, 4, "B send 失败");
+        let mut buf = [0u8; 64];
+        let recv_side = qi_network_udp_recv_from(
+            b,
+            buf.as_mut_ptr(),
+            buf.len() as i64,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        );
+        assert_eq!(recv_side, 4, "B recv 失败");
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(1),
+            "B 的收发被 A 的阻塞 recv 冻结了 {:?} —— 池锁又被持锁 IO 攥住了",
+            start.elapsed()
+        );
+
+        // 给 A 发一个包解除阻塞，回收线程与句柄
+        let decoded = CString::new("bye").unwrap();
+        assert_eq!(
+            qi_network_udp_send_string(b, decoded.as_ptr(), host.as_ptr(), port_a),
+            3
+        );
+        assert_eq!(recv_thread.join().unwrap(), 3);
+        assert_eq!(qi_network_udp_close(a), 1);
+        assert_eq!(qi_network_udp_close(b), 1);
     }
 }

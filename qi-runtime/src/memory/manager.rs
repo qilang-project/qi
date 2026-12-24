@@ -28,7 +28,7 @@ pub struct MemoryManager {
     #[allow(dead_code)]
     gc_config: GcConfig,
     max_memory_bytes: usize,
-    allocations: Arc<DashMap<*const u8, AllocationInfo>>,
+    allocations: DashMap<*const u8, AllocationInfo>,
     gc: GarbageCollector,
     gc_threshold: f64,
 }
@@ -61,7 +61,7 @@ impl MemoryManager {
             allocation_strategy: AllocatorType::Hybrid,
             gc_config: gc_config.clone(),
             max_memory_bytes,
-            allocations: Arc::new(DashMap::new()),
+            allocations: DashMap::new(),
             gc: GarbageCollector::new(gc_config),
             gc_threshold: gc_threshold.clamp(0.1, 0.95),
         })
@@ -142,7 +142,7 @@ impl MemoryManager {
     /// Trigger garbage collection —— 免快照 mark-sweep。
     ///
     /// 旧实现每轮先把整个 allocations DashMap 拷进一个临时 HashMap（O(N) 哈希
-    /// + 分配，还要挨个 shard 拿读锁），map 大时一次收集能拖出几百 ms 的
+    /// 加分配，还要挨个 shard 拿读锁），map 大时一次收集能拖出几百 ms 的
     /// stop-the-world 尾尖。现在：先 begin_mark() 做可达性标记，然后直接
     /// **迭代 DashMap 本身**挑出不可达指针（shard 级短读锁、零快照分配），
     /// 最后逐个 remove + 释放。

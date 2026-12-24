@@ -191,15 +191,14 @@ fn tokenize_for_asi(s: &str) -> Vec<Tok> {
             i += 1;
             while i < n {
                 let ch = chars[i];
-                if ch.is_ascii_alphanumeric() || ch == '_' {
-                    i += 1;
-                } else if ch == '.' && i + 1 < n && chars[i + 1].is_ascii_digit() {
-                    i += 1;
-                } else if (ch == '+' || ch == '-') && i > 0 && matches!(chars[i - 1], 'e' | 'E') {
-                    i += 1;
-                } else {
+                let is_part = ch.is_ascii_alphanumeric()
+                    || ch == '_'
+                    || (ch == '.' && i + 1 < n && chars[i + 1].is_ascii_digit())
+                    || (matches!(ch, '+' | '-') && matches!(chars[i - 1], 'e' | 'E'));
+                if !is_part {
                     break;
                 }
+                i += 1;
             }
             toks.push(Tok {
                 kind: TokKind::Literal,

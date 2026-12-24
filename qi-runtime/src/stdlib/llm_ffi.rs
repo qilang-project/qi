@@ -971,6 +971,7 @@ impl LlmSession {
     /// - QI_LLM_REPLAY=1：不打 API，按请求哈希从磁带取（miss → Err）；
     /// - QI_LLM_CACHE=1：命中磁带直接返回，未命中真调并写回；
     /// - QI_LLM_RECORD=1：总是真调，落磁带。
+    ///
     /// 磁带文件由 QI_LLM_TAPE 指定（与对话共用同一文件；嵌入请求体不含 messages，
     /// 键空间自然与对话隔离，不会撞键）。
     fn embed_request_response(&self, req_body: Value) -> Result<Value, String> {
@@ -1185,6 +1186,7 @@ impl LlmSession {
     ///   让 agent 代码可确定性、离线、免费地跑测试/CI。
     /// - QI_LLM_CACHE=1：命中磁带则直接返回（省重复计费），未命中真调 API 并写回磁带。
     /// - QI_LLM_RECORD=1：总是真调 API，把 请求→响应 落磁带（供日后回放）。
+    ///
     /// 磁带文件路径由 QI_LLM_TAPE 指定（默认 ./llm_tape.json）。流式走同一磁带文件，
     /// 但键加 "stream:" 前缀、值存内容块列表（见 打开流带磁带 / 流式磁带落盘）。
     fn request_response(&self, req_body: Value) -> Result<Value, String> {
@@ -3544,7 +3546,7 @@ pub extern "C" fn qi_llm_session_view(session_handle: i64) -> *mut c_char {
 /// `用途`：
 /// - `"chat"`  → 走 请求端点()，**过预算闸**（超限直接拒，不打 API）
 /// - `"embed"` → 走 嵌入端点()，**不过预算闸也不记账**（跟原 嵌入 的语义一致：
-///               只读会话。改这条会让嵌入悄悄吃掉对话预算）
+///   只读会话。改这条会让嵌入悄悄吃掉对话预算）
 ///
 /// 返回 JSON：成功 `{"ok":true,"body":<响应体>}`，失败 `{"ok":false,"error":"..."}`。
 /// 不用「返回错误串」那种约定 —— 响应体本身就是 JSON，两者混在一个通道里

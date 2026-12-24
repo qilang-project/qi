@@ -98,11 +98,9 @@ impl Future {
         let st = self.state.lock().unwrap_or_else(|e| e.into_inner()).clone();
         match st {
             FutureState::Completed | FutureState::Failed => {
-                drop(st);
                 (waker.poll_fn)(waker.frame as *mut u8);
             }
             FutureState::Pending => {
-                drop(st);
                 self.sm_wakers
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -513,10 +511,10 @@ mod tests {
 
     #[test]
     fn test_future_ready_f64() {
-        let future = Future::ready_f64(3.14);
+        let future = Future::ready_f64(3.25);
         assert!(future.is_completed());
         match future.await_value().unwrap() {
-            FutureValue::Float(v) => assert!((v - 3.14).abs() < 0.0001),
+            FutureValue::Float(v) => assert!((v - 3.25).abs() < 0.0001),
             _ => panic!("Expected float value"),
         }
     }
@@ -526,7 +524,7 @@ mod tests {
         let future = Future::ready_bool(true);
         assert!(future.is_completed());
         match future.await_value().unwrap() {
-            FutureValue::Boolean(v) => assert_eq!(v, true),
+            FutureValue::Boolean(v) => assert!(v),
             _ => panic!("Expected boolean value"),
         }
     }
@@ -561,11 +559,11 @@ mod tests {
 
     #[test]
     fn test_ffi_future_ready_f64() {
-        let future_ptr = qi_future_ready_f64(2.718);
+        let future_ptr = qi_future_ready_f64(2.5);
         assert!(!future_ptr.is_null());
 
         let value = qi_future_await_f64(future_ptr);
-        assert!((value - 2.718).abs() < 0.0001);
+        assert!((value - 2.5).abs() < 0.0001);
 
         qi_future_free(future_ptr);
     }

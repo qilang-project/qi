@@ -26,10 +26,8 @@ fn strip_comment(line: &str) -> &str {
         match b {
             b'\'' if !in_double => in_single = !in_single,
             b'"' if !in_single => in_double = !in_double,
-            b'#' if !in_single && !in_double => {
-                if i == 0 || bytes[i - 1].is_ascii_whitespace() {
-                    return line[..i].trim_end();
-                }
+            b'#' if !in_single && !in_double && (i == 0 || bytes[i - 1].is_ascii_whitespace()) => {
+                return line[..i].trim_end();
             }
             _ => {}
         }
@@ -95,12 +93,13 @@ fn split_key_val(s: &str) -> Option<(&str, &str)> {
         match b {
             b'\'' if !in_double => in_single = !in_single,
             b'"' if !in_single => in_double = !in_double,
-            b':' if !in_single && !in_double => {
-                if i + 1 == bytes.len() || bytes[i + 1].is_ascii_whitespace() {
-                    let k = s[..i].trim().trim_matches('"').trim_matches('\'');
-                    let v = s[i + 1..].trim();
-                    return Some((k, v));
-                }
+            b':' if !in_single
+                && !in_double
+                && (i + 1 == bytes.len() || bytes[i + 1].is_ascii_whitespace()) =>
+            {
+                let k = s[..i].trim().trim_matches('"').trim_matches('\'');
+                let v = s[i + 1..].trim();
+                return Some((k, v));
             }
             _ => {}
         }

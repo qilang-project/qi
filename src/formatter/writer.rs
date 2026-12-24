@@ -204,8 +204,10 @@ mod tests {
 
     #[test]
     fn test_max_width_check() {
-        let mut config = FormatConfig::default();
-        config.max_width = 10;
+        let config = FormatConfig {
+            max_width: 10,
+            ..Default::default()
+        };
 
         let mut writer = CodeWriter::new(config);
         writer.write("12345").unwrap();

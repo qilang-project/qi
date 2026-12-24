@@ -81,7 +81,7 @@ use types::QiType;
 /// 中文函数名 → 合法 LLVM 符号。规则与 lib.rs / 旧后端一致：
 /// ASCII 原样；非 ASCII 逐字节转十六进制并加 `_Z_` 前缀。
 pub(crate) fn mangle_function_name(name: &str) -> String {
-    if name.chars().all(|c| c.is_ascii()) {
+    if name.is_ascii() {
         return name.to_string();
     }
     let hex: String = name
@@ -95,6 +95,7 @@ pub(crate) fn mangle_function_name(name: &str) -> String {
 /// 包内用户函数的唯一 LLVM 符号：把 `包名$函数名#元数` 一起 mangle。
 /// - 包名：避免跨包同名冲突（主程序.注册 vs Harness.注册）；
 /// - 元数（形参个数）：支持同名不同元数的**重载**得到互异符号（同元数在登记处已报错）。
+///
 /// `入口` 不修饰（→ main，单独处理）。无包名时退回 `名字#元数`。
 /// 路径取文件名（不含扩展名）。符号里带全路径会让同一份代码在不同机器上
 /// 产出不同的 LLVM 符号 —— 04_模块限定分发确定性 那条回归就是防这个的。
@@ -123,6 +124,18 @@ struct ProgramAliasMap {
 /// File and span of the statement whose codegen failed. Shared with `compile_to_objects`,
 /// which outlives the backend and adds the location to the error text.
 type ErrorSite = std::rc::Rc<std::cell::RefCell<Option<(String, crate::lexer::Span)>>>;
+
+type LocalSlot<'ctx> = (PointerValue<'ctx>, QiType);
+
+/// A local hidden by an inner block: its name and what the name meant before, if anything.
+type ShadowedLocal<'ctx> = (String, Option<LocalSlot<'ctx>>);
+
+/// Active flag, deferred body, and the locals it captured.
+type DeferEntry<'ctx> = (
+    PointerValue<'ctx>,
+    Vec<AstNode>,
+    HashMap<String, LocalSlot<'ctx>>,
+);
 
 struct CodegenBackend<'ctx> {
     ctx: &'ctx Context,
@@ -234,7 +247,7 @@ struct CodegenBackend<'ctx> {
     /// 块作用域遮蔽栈：每进一个块（生成块 / 对于 循环变量）压一帧；帧内记录
     /// 本块 变量声明 覆盖掉的 变量表 旧项（None = 此前无同名变量）。退块时逆序
     /// 恢复 —— 内层同名变量不再泄漏到外层（修「嵌套块遮蔽覆盖外层值」bug）。
-    scope_shadow_stack: Vec<Vec<(String, Option<(PointerValue<'ctx>, QiType)>)>>,
+    scope_shadow_stack: Vec<Vec<ShadowedLocal<'ctx>>>,
     /// 被作用域恢复移出 变量表 的内层 RC 槽（名字, 槽, 类型）。这些槽仍是
     /// entry 块 alloca + null 初始化，函数出口（弧释放局部）/ 协程 cleanup
     /// 必须继续释放它们 —— 否则内层遮蔽的字符串/结构体/数组泄漏。
@@ -259,11 +272,7 @@ struct CodegenBackend<'ctx> {
     tbaa_arr_len: Option<(u32, inkwell::values::MetadataValue<'ctx>)>,
     tbaa_arr_elem: Option<(u32, inkwell::values::MetadataValue<'ctx>)>,
     /// Per-function defer stack: (entry-block i1 active flag, body AST, captured local var table).
-    defer_stack: Vec<(
-        PointerValue<'ctx>,
-        Vec<AstNode>,
-        HashMap<String, (PointerValue<'ctx>, QiType)>,
-    )>,
+    defer_stack: Vec<DeferEntry<'ctx>>,
     /// True while emitting deferred cleanup bodies (disallows return/break/continue inside defer).
     in_defer: bool,
 }

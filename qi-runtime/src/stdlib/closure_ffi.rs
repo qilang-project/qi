@@ -328,7 +328,7 @@ mod tests {
     fn set_get_slots_roundtrip() {
         let env = qi_closure_create(std::ptr::null(), 2);
         qi_closure_set_int(env, 0, 42);
-        let s = b"x\0".as_ptr() as *const c_void;
+        let s = c"x".as_ptr() as *const c_void;
         qi_closure_set_ptr(env, 1, s);
         assert_eq!(qi_closure_get_int(env, 0), 42);
         assert_eq!(qi_closure_get_ptr(env, 1), s);

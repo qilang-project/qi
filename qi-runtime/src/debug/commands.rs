@@ -147,11 +147,7 @@ impl DebugCommandProcessor {
         }
 
         // Parse command
-        let parts: Vec<String> = command
-            .trim()
-            .split_whitespace()
-            .map(|s| s.to_string())
-            .collect();
+        let parts: Vec<String> = command.split_whitespace().map(|s| s.to_string()).collect();
         if parts.is_empty() {
             return Ok(CommandResult {
                 success: false,
@@ -228,8 +224,7 @@ impl DebugCommandHandler for HelpCommand {
         _debug_system: &DebugSystem,
     ) -> super::RuntimeResult<CommandResult> {
         let help_text = if args.is_empty() {
-            format!(
-                "Qi 运行时调试命令帮助:\n\
+            "Qi 运行时调试命令帮助:\n\
                 \n\
                 可用命令:\n\
                 \n\
@@ -248,7 +243,7 @@ impl DebugCommandHandler for HelpCommand {
                 exit/quit          - 退出调试模式\n\
                 \n\
                 使用 'help <command>' 获取具体命令的详细帮助。"
-            )
+                .to_string()
         } else {
             match args[0].as_str() {
                 "trace" => "trace - 显示当前堆栈跟踪\n  显示当前调用堆栈，包括函数名、文件位置和地址信息。".to_string(),

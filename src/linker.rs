@@ -140,7 +140,7 @@ pub fn lib_search_paths(cli_path: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
 }
 
 fn push_unique_path(list_val: &mut Vec<PathBuf>, p: PathBuf) {
-    if !list_val.iter().any(|x| *x == p) {
+    if !list_val.contains(&p) {
         list_val.push(p);
     }
 }

@@ -266,11 +266,11 @@ impl TypeChecker {
                     Ok(TypeNode::BasicType(BasicType::String))
                 } else if is_left_string || is_right_string {
                     // One operand is string, other is not - invalid operation
-                    return Err(TypeError::InvalidOperation {
+                    Err(TypeError::InvalidOperation {
                         operation: "字符串连接".to_string(),
                         type_name: format!("{:?} + {:?}", left_type, right_type),
                         span: binary.span,
-                    });
+                    })
                 } else if left_type == right_type {
                     // Both operands are the same numeric type
                     Ok(left_type)
@@ -593,7 +593,7 @@ impl TypeChecker {
             declared
         } else {
             // Type inference: use initializer type or default to 空
-            initializer_type.unwrap_or_else(|| TypeNode::BasicType(BasicType::Void))
+            initializer_type.unwrap_or(TypeNode::BasicType(BasicType::Void))
         };
 
         // Register the variable in the symbol table
@@ -664,7 +664,7 @@ impl TypeChecker {
             return_type: func
                 .return_type
                 .clone()
-                .unwrap_or_else(|| TypeNode::BasicType(BasicType::Void)),
+                .unwrap_or(TypeNode::BasicType(BasicType::Void)),
             is_defined: true,
         };
 
@@ -675,7 +675,7 @@ impl TypeChecker {
             type_node: func
                 .return_type
                 .clone()
-                .unwrap_or_else(|| TypeNode::BasicType(BasicType::Void)),
+                .unwrap_or(TypeNode::BasicType(BasicType::Void)),
             scope_level: self.symbol_table.current_scope(),
             span: func.span,
             is_mutable: false,
@@ -696,7 +696,7 @@ impl TypeChecker {
             let param_type = param
                 .type_annotation
                 .clone()
-                .unwrap_or_else(|| TypeNode::BasicType(BasicType::Void));
+                .unwrap_or(TypeNode::BasicType(BasicType::Void));
 
             let param_symbol = crate::semantic::symbol_table::Symbol {
                 name: param.name.clone(),
@@ -729,7 +729,7 @@ impl TypeChecker {
         Ok(func
             .return_type
             .clone()
-            .unwrap_or_else(|| TypeNode::BasicType(BasicType::Void)))
+            .unwrap_or(TypeNode::BasicType(BasicType::Void)))
     }
 
     fn check_array_access(
@@ -1268,7 +1268,7 @@ impl TypeChecker {
             let param_type = param
                 .type_annotation
                 .clone()
-                .unwrap_or_else(|| TypeNode::BasicType(BasicType::Void));
+                .unwrap_or(TypeNode::BasicType(BasicType::Void));
 
             let param_symbol = crate::semantic::symbol_table::Symbol {
                 name: param.name.clone(),
@@ -1303,7 +1303,7 @@ impl TypeChecker {
         Ok(method_decl
             .return_type
             .clone()
-            .unwrap_or_else(|| TypeNode::BasicType(BasicType::Void)))
+            .unwrap_or(TypeNode::BasicType(BasicType::Void)))
     }
 
     fn check_method_call(

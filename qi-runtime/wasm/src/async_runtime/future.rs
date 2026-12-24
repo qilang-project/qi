@@ -266,7 +266,7 @@ pub extern "C-unwind" fn qi_future_await_string(future: *mut Future) -> *const c
 #[no_mangle]
 pub extern "C-unwind" fn qi_future_await_ptr(future: *mut Future) -> *mut u8 {
     if !future.is_null() && unsafe { coro::is_coro(future as *const c_void) } {
-        return coro::qi_coro_take_ptr(future as *mut _) as *mut u8;
+        return coro::qi_coro_take_ptr(future as *mut _);
     }
     match take(future) {
         Ok(FutureValue::Pointer(p)) => p,

@@ -3,16 +3,11 @@
 use crate::lexer::tokens::Span;
 
 /// Visibility modifier for declarations
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Visibility {
-    Public,  // public
+    Public, // public
+    #[default]
     Private, // private (default)
-}
-
-impl Default for Visibility {
-    fn default() -> Self {
-        Visibility::Private
-    }
 }
 
 /// AST node types

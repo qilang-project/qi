@@ -423,8 +423,10 @@ mod tests {
 
     #[test]
     fn test_runtime_debug_mode() {
-        let mut config = RuntimeConfig::default();
-        config.debug_mode = true;
+        let config = RuntimeConfig {
+            debug_mode: true,
+            ..Default::default()
+        };
 
         let mut runtime = RuntimeEnvironment::new(config).unwrap();
         runtime.initialize().unwrap();

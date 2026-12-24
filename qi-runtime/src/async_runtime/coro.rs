@@ -36,6 +36,7 @@
 //! - **HANDOFF 计数修死锁误判**：NEXT 单槽里的在途协程不计入 SCHEDULABLE，R6 靠 2ms 采样
 //!   概率躲过「对端刚进 NEXT、RUNNING 归 0」窗口；R7 用 `HANDOFF` 原子精确计数，死锁检测
 //!   要求 `RUNNING==0 && HANDOFF==0`，pingpong 不再偶发假死锁。
+//!
 //! 效果：高扇入 215ms→~30ms（反超 Go 49ms），pingpong/chan/纯创建 无回退。CPU 密集非
 //!   调度器瓶颈（大负载实测扩展 5.2×≈Go 5.9×，小负载差距是单核 codegen O1 + turbo）。
 //! `QI_CORO_SPIN`（默认 0）保留 park 前自旋旋钮（当前无收益，实验用）。
@@ -261,6 +262,7 @@ pub extern "C" fn qi_coro_spawn(hdl: *mut c_void) -> *mut QiCoro {
 /// - Some(Ok(c))：取到可跑协程；
 /// - Some(Err(ms))：无到点协程但有定时器，最早还需等 ms；
 /// - None：队列真空。
+///
 /// RUNNING 在取到时同锁内 ++（与死锁检测同步）。
 fn pick() -> Option<Result<Cptr, u64>> {
     // R6 直接交接：先取本 worker 的 NEXT 槽（同线程接力，不进全局队列/不跨线程唤醒）。
@@ -347,10 +349,7 @@ fn pick() -> Option<Result<Cptr, u64>> {
             }
         }
     }
-    match timer {
-        Some(ms) => Some(Err(ms)),
-        None => None,
-    }
+    timer.map(Err)
 }
 
 /// resume 一个协程一次，处理 done/park/requeue + 计数。调用者已在 RUNNING 里 +1。
@@ -418,7 +417,7 @@ fn worker_loop() {
             }
             Some(Err(sleep_ms)) => {
                 DEADLOCK_CONFIRM.with(|d| d.set(0));
-                std::thread::sleep(Duration::from_millis(sleep_ms.min(5).max(1)));
+                std::thread::sleep(Duration::from_millis(sleep_ms.clamp(1, 5)));
             }
             None => {
                 // 就绪队列空。先自旋无锁探测（桥接 handoff 空档，免 park/notify futex 风暴），
@@ -541,7 +540,7 @@ fn step() -> bool {
             true
         }
         Some(Err(ms)) => {
-            std::thread::sleep(Duration::from_millis(ms.min(5).max(1)));
+            std::thread::sleep(Duration::from_millis(ms.clamp(1, 5)));
             true
         }
         None => LIVE.load(Ordering::Acquire) > 0,

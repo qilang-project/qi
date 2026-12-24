@@ -360,7 +360,7 @@ pub extern "C" fn qi_datetime_is_leap_year(year: i64) -> i64 {
 /// 获取某月的天数
 #[no_mangle]
 pub extern "C" fn qi_datetime_days_in_month(year: i64, month: i64) -> i64 {
-    if month < 1 || month > 12 {
+    if !(1..=12).contains(&month) {
         return 0;
     }
 
@@ -575,7 +575,7 @@ pub extern "C" fn qi_datetime_is_weekend(timestamp: i64) -> i64 {
 #[no_mangle]
 pub extern "C" fn qi_datetime_is_weekday(timestamp: i64) -> i64 {
     let weekday = qi_datetime_weekday(timestamp);
-    if weekday >= 1 && weekday <= 5 {
+    if (1..=5).contains(&weekday) {
         1
     } else {
         0

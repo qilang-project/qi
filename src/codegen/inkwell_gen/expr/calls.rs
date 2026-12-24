@@ -308,7 +308,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                 })),
                 method_name: "流式对话".to_string(),
                 arguments: call.arguments.clone(),
-                span: call.span.clone(),
+                span: call.span,
             });
             return self.emit_expr(&rewritten);
         }
@@ -329,7 +329,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                 })),
                 method_name: "嵌入".to_string(),
                 arguments: call.arguments.clone(),
-                span: call.span.clone(),
+                span: call.span,
             });
             return self.emit_expr(&rewritten);
         }
@@ -349,7 +349,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                 })),
                 method_name: "余弦相似度".to_string(),
                 arguments: call.arguments.clone(),
-                span: call.span.clone(),
+                span: call.span,
             });
             return self.emit_expr(&rewritten);
         }
@@ -732,7 +732,7 @@ impl<'ctx> CodegenBackend<'ctx> {
         match (actual, target) {
             // 整数/布尔 → 浮点数
             (QiType::Int | QiType::Bool, QiType::Float) => {
-                let f = self.to_float(v, actual)?;
+                let f = self.emit_to_float(v, actual)?;
                 Ok((f.into(), QiType::Float))
             }
             // 浮点数 → 整数（截断）

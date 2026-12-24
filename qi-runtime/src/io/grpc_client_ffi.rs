@@ -237,13 +237,6 @@ pub extern "C" fn qi_grpc_dial_tls(target: *const c_char, ca_path: *const c_char
 }
 
 fn build_client_config(ca_path: &str) -> Result<ClientConfig, String> {
-    // 进程里只装一次默认加密后端；装两次会 panic
-    use std::sync::Once;
-    static ONCE: Once = Once::new();
-    ONCE.call_once(|| {
-        let _ = rustls::crypto::ring::default_provider().install_default();
-    });
-
     let mut roots = RootCertStore::empty();
     if ca_path.is_empty() {
         roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
@@ -259,7 +252,7 @@ fn build_client_config(ca_path: &str) -> Result<ClientConfig, String> {
         }
     }
 
-    let mut config = ClientConfig::builder()
+    let mut config = crate::io::tls_provider::client_config()
         .with_root_certificates(roots)
         .with_no_client_auth();
     // ALPN 只报 h2 —— gRPC 只跑 HTTP/2

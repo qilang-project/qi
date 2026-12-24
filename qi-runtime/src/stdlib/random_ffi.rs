@@ -78,13 +78,13 @@ mod tests {
     #[test]
     fn test_random_int() {
         let result = qi_random_int(1, 10);
-        assert!(result >= 1 && result < 10);
+        assert!((1..10).contains(&result));
     }
 
     #[test]
     fn test_random_float() {
         let result = qi_random_float(0.0, 1.0);
-        assert!(result >= 0.0 && result < 1.0);
+        assert!((0.0..1.0).contains(&result));
     }
 
     #[test]

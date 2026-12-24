@@ -18,10 +18,10 @@ pub use syscalls::{EpollEvent, EventType, SyscallResult};
 /// Task handle for C interface
 pub type TaskHandle = *mut c_void;
 
+type StoredTask = Pin<Box<dyn Future<Output = *mut c_void> + Send + 'static>>;
+
 /// Simple task storage for C interface
-static TASK_STORE: OnceLock<
-    Mutex<HashMap<u64, Pin<Box<dyn Future<Output = *mut c_void> + Send + 'static>>>>,
-> = OnceLock::new();
+static TASK_STORE: OnceLock<Mutex<HashMap<u64, StoredTask>>> = OnceLock::new();
 // 全局单调 ID 计数器：外部宿主的多个 OS 线程可能并发调 create_task /
 // create_channel / timer_create（反向 FFI 重入），必须原子自增。旧版是
 // `static mut u64 += 1`（非原子），并发下丢更新 / ID 撞车 / TSan 数据竞争。
@@ -39,7 +39,7 @@ pub(crate) fn global_async_runtime() -> &'static tokio::runtime::Runtime {
             .ok()
             .and_then(|s| s.parse::<usize>().ok())
             .filter(|n| *n > 0)
-            .unwrap_or_else(|| num_cpus::get());
+            .unwrap_or_else(num_cpus::get);
         let max_blocking = std::env::var("QI_ASYNC_MAX_BLOCKING")
             .ok()
             .and_then(|s| s.parse::<usize>().ok())
@@ -429,7 +429,7 @@ pub fn goroutines_dump_json() -> String {
         })
         .collect();
     // 按运行最久的排前面，一眼揪出卡死/泄漏协程
-    items.sort_by(|a, b| b.1.cmp(&a.1));
+    items.sort_by_key(|item| std::cmp::Reverse(item.1));
     let json_items: Vec<serde_json::Value> = items
         .into_iter()
         .take(100)
@@ -563,8 +563,8 @@ static NEXT_TIMER_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU6
 
 /// Channel instance for runtime
 struct ChannelInstance {
-    sender: Arc<Mutex<Sender<*mut c_void>>>,
-    receiver: Arc<Mutex<Receiver<*mut c_void>>>,
+    sender: Mutex<Sender<*mut c_void>>,
+    receiver: Mutex<Receiver<*mut c_void>>,
 }
 
 unsafe impl Send for ChannelInstance {}
@@ -593,8 +593,8 @@ pub extern "C" fn qi_runtime_create_channel(buffer_size: i64) -> *mut c_void {
 
     let (sender, receiver) = mpsc::channel();
     let channel = Arc::new(ChannelInstance {
-        sender: Arc::new(Mutex::new(sender)),
-        receiver: Arc::new(Mutex::new(receiver)),
+        sender: Mutex::new(sender),
+        receiver: Mutex::new(receiver),
     });
 
     let channel_id = NEXT_CHANNEL_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

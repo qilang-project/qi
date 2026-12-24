@@ -566,6 +566,192 @@ pub extern "C" fn qi_http_free_string(s: *mut c_char) {
     crate::stdlib::qi_str::rc_cstr_release(s);
 }
 
+// ==================== HTTP 服务器功能 ====================
+
+use std::net::TcpListener;
+
+// HTTP 服务器池
+static HTTP_SERVER_POOL: OnceLock<Mutex<HashMap<i64, TcpListener>>> = OnceLock::new();
+static SERVER_HANDLE_COUNTER: OnceLock<Mutex<i64>> = OnceLock::new();
+
+fn get_server_pool() -> &'static Mutex<HashMap<i64, TcpListener>> {
+    HTTP_SERVER_POOL.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn get_server_handle_counter() -> &'static Mutex<i64> {
+    SERVER_HANDLE_COUNTER.get_or_init(|| Mutex::new(0))
+}
+
+/// 创建 HTTP 服务器并开始监听
+/// 返回服务器句柄（<0 表示错误）
+#[no_mangle]
+pub extern "C" fn qi_http_server_create(host: *const c_char, port: i64) -> i64 {
+    if host.is_null() {
+        return -1;
+    }
+
+    unsafe {
+        let host = CStr::from_ptr(host).to_string_lossy().to_string();
+        let port = port as u16; // Convert i64 to u16 for TCP port
+        let addr = format!("{}:{}", host, port);
+
+        match TcpListener::bind(&addr) {
+            Ok(tcp_listener) => {
+                let mut counter = get_server_handle_counter().lock().unwrap();
+                *counter += 1;
+                let handle = *counter;
+
+                let mut server_pool = get_server_pool().lock().unwrap();
+                server_pool.insert(handle, tcp_listener);
+
+                handle
+            }
+            Err(_) => -1,
+        }
+    }
+}
+
+/// 接受客户端连接并返回请求信息（阻塞）
+/// 返回格式："METHOD /path HTTP/1.1\nHeader: value\n\nbody"
+/// 返回字符串需要调用 qi_http_free_string 释放
+#[no_mangle]
+pub extern "C" fn qi_http_server_accept(server_handle: i64) -> *mut c_char {
+    let mut server_pool = get_server_pool().lock().unwrap();
+
+    if let Some(tcp_listener) = server_pool.get_mut(&server_handle) {
+        if let Ok((mut stream, _addr)) = tcp_listener.accept() {
+            // 读取HTTP请求
+            let mut buf = vec![0u8; 8192];
+            if let Ok(size) = stream.read(&mut buf) {
+                if size > 0 {
+                    if let Ok(req_text) = String::from_utf8(buf[..size].to_vec()) {
+                        // 返回完整的HTTP请求文本
+                        return crate::stdlib::qi_str::rc_cstr_from_string(req_text);
+                    }
+                }
+            }
+        }
+    }
+
+    std::ptr::null_mut()
+}
+
+/// 接受客户端连接并处理（带响应）
+/// 返回格式："METHOD|/path|body" （使用|分隔）
+/// 响应会自动发送
+#[no_mangle]
+pub extern "C" fn qi_http_server_handle_request(
+    server_handle: i64,
+    response_body: *const c_char,
+    status_code: i64,
+) -> *mut c_char {
+    if response_body.is_null() {
+        return std::ptr::null_mut();
+    }
+
+    let mut server_pool = get_server_pool().lock().unwrap();
+
+    if let Some(tcp_listener) = server_pool.get_mut(&server_handle) {
+        if let Ok((mut stream, _addr)) = tcp_listener.accept() {
+            // 读取HTTP请求
+            let mut buf = vec![0u8; 8192];
+            let req_info = match stream.read(&mut buf) {
+                Ok(size) if size > 0 => {
+                    if let Ok(req_text) = String::from_utf8(buf[..size].to_vec()) {
+                        // 解析请求行
+                        if let Some(first_line) = req_text.lines().next() {
+                            let part_item: Vec<&str> = first_line.split_whitespace().collect();
+                            if part_item.len() >= 2 {
+                                let method = part_item[0];
+                                let path = part_item[1];
+
+                                // 查找请求体（在空行之后）
+                                let req_body = if let Some(pos) = req_text.find("\r\n\r\n") {
+                                    req_text[pos + 4..].to_string()
+                                } else if let Some(pos) = req_text.find("\n\n") {
+                                    req_text[pos + 2..].to_string()
+                                } else {
+                                    String::new()
+                                };
+
+                                Some(format!("{}|{}|{}", method, path, req_body))
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            };
+
+            // 发送响应
+            unsafe {
+                let resp_body = CStr::from_ptr(response_body).to_string_lossy();
+                let status_text = match status_code {
+                    200 => "OK",
+                    201 => "Created",
+                    400 => "Bad Request",
+                    404 => "Not Found",
+                    500 => "Internal Server Error",
+                    _ => "Unknown",
+                };
+
+                let response = format!(
+                    "HTTP/1.1 {} {}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\n\r\n{}",
+                    status_code,
+                    status_text,
+                    resp_body.len(),
+                    resp_body
+                );
+
+                let _ = stream.write_all(response.as_bytes());
+                let _ = stream.flush();
+            }
+
+            // 返回请求信息
+            if let Some(info) = req_info {
+                return crate::stdlib::qi_str::rc_cstr_from_string(info);
+            }
+        }
+    }
+
+    std::ptr::null_mut()
+}
+
+/// 发送HTTP响应到客户端
+/// 简化版本：只需要服务器句柄和响应内容
+#[no_mangle]
+pub extern "C" fn qi_http_server_send_response(
+    // 简化版直接写当前连接，不按句柄分发；留在签名里是为了 ABI 稳定
+    _server_handle: i64,
+    response_body: *const c_char,
+) -> i64 {
+    if response_body.is_null() {
+        return -1;
+    }
+
+    // 这个函数需要与 accept 配合使用
+    // 实际场景中，我们需要保存每个连接的流
+    // 这里返回成功，实际发送在 handle_request 中完成
+    1
+}
+
+/// 关闭 HTTP 服务器
+/// 返回 1 成功，0 失败
+#[no_mangle]
+pub extern "C" fn qi_http_server_close(server_handle: i64) -> i64 {
+    let mut server_pool = get_server_pool().lock().unwrap();
+    if server_pool.remove(&server_handle).is_some() {
+        1
+    } else {
+        0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -652,200 +838,5 @@ mod tests {
 
         let result = qi_http_request_set_timeout(handle, 5000);
         assert_eq!(result, 1);
-    }
-}
-
-// ==================== HTTP 服务器功能 ====================
-
-use std::net::TcpListener;
-
-// HTTP 服务器池
-static HTTP_SERVER_POOL: OnceLock<Mutex<HashMap<i64, TcpListener>>> = OnceLock::new();
-static SERVER_HANDLE_COUNTER: OnceLock<Mutex<i64>> = OnceLock::new();
-
-fn get_server_pool() -> &'static Mutex<HashMap<i64, TcpListener>> {
-    HTTP_SERVER_POOL.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-fn get_server_handle_counter() -> &'static Mutex<i64> {
-    SERVER_HANDLE_COUNTER.get_or_init(|| Mutex::new(0))
-}
-
-/// 创建 HTTP 服务器并开始监听
-/// 返回服务器句柄（<0 表示错误）
-#[no_mangle]
-pub extern "C" fn qi_http_server_create(host: *const c_char, port: i64) -> i64 {
-    if host.is_null() {
-        return -1;
-    }
-
-    unsafe {
-        let host = CStr::from_ptr(host).to_string_lossy().to_string();
-        let port = port as u16; // Convert i64 to u16 for TCP port
-        let addr = format!("{}:{}", host, port);
-
-        match TcpListener::bind(&addr) {
-            Ok(tcp_listener) => {
-                let mut counter = get_server_handle_counter().lock().unwrap();
-                *counter += 1;
-                let handle = *counter;
-
-                let mut server_pool = get_server_pool().lock().unwrap();
-                server_pool.insert(handle, tcp_listener);
-
-                handle
-            }
-            Err(_) => -1,
-        }
-    }
-}
-
-/// 接受客户端连接并返回请求信息（阻塞）
-/// 返回格式："METHOD /path HTTP/1.1\nHeader: value\n\nbody"
-/// 返回字符串需要调用 qi_http_free_string 释放
-#[no_mangle]
-pub extern "C" fn qi_http_server_accept(server_handle: i64) -> *mut c_char {
-    let mut server_pool = get_server_pool().lock().unwrap();
-
-    if let Some(tcp_listener) = server_pool.get_mut(&server_handle) {
-        match tcp_listener.accept() {
-            Ok((mut stream, _addr)) => {
-                // 读取HTTP请求
-                let mut buf = vec![0u8; 8192];
-                match stream.read(&mut buf) {
-                    Ok(size) => {
-                        if size > 0 {
-                            if let Ok(req_text) = String::from_utf8(buf[..size].to_vec()) {
-                                // 返回完整的HTTP请求文本
-                                return crate::stdlib::qi_str::rc_cstr_from_string(req_text);
-                            }
-                        }
-                    }
-                    Err(_) => {}
-                }
-            }
-            Err(_) => {}
-        }
-    }
-
-    std::ptr::null_mut()
-}
-
-/// 接受客户端连接并处理（带响应）
-/// 返回格式："METHOD|/path|body" （使用|分隔）
-/// 响应会自动发送
-#[no_mangle]
-pub extern "C" fn qi_http_server_handle_request(
-    server_handle: i64,
-    response_body: *const c_char,
-    status_code: i64,
-) -> *mut c_char {
-    if response_body.is_null() {
-        return std::ptr::null_mut();
-    }
-
-    let mut server_pool = get_server_pool().lock().unwrap();
-
-    if let Some(tcp_listener) = server_pool.get_mut(&server_handle) {
-        match tcp_listener.accept() {
-            Ok((mut stream, _addr)) => {
-                // 读取HTTP请求
-                let mut buf = vec![0u8; 8192];
-                let req_info = match stream.read(&mut buf) {
-                    Ok(size) if size > 0 => {
-                        if let Ok(req_text) = String::from_utf8(buf[..size].to_vec()) {
-                            // 解析请求行
-                            if let Some(first_line) = req_text.lines().next() {
-                                let part_item: Vec<&str> = first_line.split_whitespace().collect();
-                                if part_item.len() >= 2 {
-                                    let method = part_item[0];
-                                    let path = part_item[1];
-
-                                    // 查找请求体（在空行之后）
-                                    let req_body = if let Some(pos) = req_text.find("\r\n\r\n") {
-                                        req_text[pos + 4..].to_string()
-                                    } else if let Some(pos) = req_text.find("\n\n") {
-                                        req_text[pos + 2..].to_string()
-                                    } else {
-                                        String::new()
-                                    };
-
-                                    Some(format!("{}|{}|{}", method, path, req_body))
-                                } else {
-                                    None
-                                }
-                            } else {
-                                None
-                            }
-                        } else {
-                            None
-                        }
-                    }
-                    _ => None,
-                };
-
-                // 发送响应
-                unsafe {
-                    let resp_body = CStr::from_ptr(response_body).to_string_lossy();
-                    let status_text = match status_code {
-                        200 => "OK",
-                        201 => "Created",
-                        400 => "Bad Request",
-                        404 => "Not Found",
-                        500 => "Internal Server Error",
-                        _ => "Unknown",
-                    };
-
-                    let response = format!(
-                        "HTTP/1.1 {} {}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\n\r\n{}",
-                        status_code,
-                        status_text,
-                        resp_body.len(),
-                        resp_body
-                    );
-
-                    let _ = stream.write_all(response.as_bytes());
-                    let _ = stream.flush();
-                }
-
-                // 返回请求信息
-                if let Some(info) = req_info {
-                    return crate::stdlib::qi_str::rc_cstr_from_string(info);
-                }
-            }
-            Err(_) => {}
-        }
-    }
-
-    std::ptr::null_mut()
-}
-
-/// 发送HTTP响应到客户端
-/// 简化版本：只需要服务器句柄和响应内容
-#[no_mangle]
-pub extern "C" fn qi_http_server_send_response(
-    // 简化版直接写当前连接，不按句柄分发；留在签名里是为了 ABI 稳定
-    _server_handle: i64,
-    response_body: *const c_char,
-) -> i64 {
-    if response_body.is_null() {
-        return -1;
-    }
-
-    // 这个函数需要与 accept 配合使用
-    // 实际场景中，我们需要保存每个连接的流
-    // 这里返回成功，实际发送在 handle_request 中完成
-    1
-}
-
-/// 关闭 HTTP 服务器
-/// 返回 1 成功，0 失败
-#[no_mangle]
-pub extern "C" fn qi_http_server_close(server_handle: i64) -> i64 {
-    let mut server_pool = get_server_pool().lock().unwrap();
-    if server_pool.remove(&server_handle).is_some() {
-        1
-    } else {
-        0
     }
 }

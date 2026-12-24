@@ -89,7 +89,7 @@ impl ModuleRegistry {
         if let Some(package_name) = &module.package_name {
             self.modules_by_package
                 .entry(package_name.clone())
-                .or_insert_with(Vec::new)
+                .or_default()
                 .push(path_key.clone());
         }
 
@@ -215,18 +215,16 @@ impl ModuleRegistry {
                         );
                     }
                 }
-                AstNode::EnumDecl(enum_decl) => {
-                    if enum_decl.visibility == Visibility::Public {
-                        exports.insert(
-                            enum_decl.name.clone(),
-                            Symbol {
-                                name: enum_decl.name.clone(),
-                                visibility: enum_decl.visibility,
-                                kind: SymbolKind::Enum,
-                                function_signature: None,
-                            },
-                        );
-                    }
+                AstNode::EnumDecl(enum_decl) if enum_decl.visibility == Visibility::Public => {
+                    exports.insert(
+                        enum_decl.name.clone(),
+                        Symbol {
+                            name: enum_decl.name.clone(),
+                            visibility: enum_decl.visibility,
+                            kind: SymbolKind::Enum,
+                            function_signature: None,
+                        },
+                    );
                 }
                 _ => {}
             }

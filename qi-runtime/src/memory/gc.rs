@@ -125,9 +125,9 @@ impl GcResult {
 pub struct GarbageCollector {
     config: GcConfig,
     stats: Arc<Mutex<GcStats>>,
-    roots: Arc<DashSet<*const u8>>,
-    references: Arc<DashMap<*const u8, HashSet<*const u8>>>,
-    marked_objects: Arc<DashSet<*const u8>>,
+    roots: DashSet<*const u8>,
+    references: DashMap<*const u8, HashSet<*const u8>>,
+    marked_objects: DashSet<*const u8>,
     current_cycle: std::sync::atomic::AtomicU64,
 }
 
@@ -136,9 +136,9 @@ impl GarbageCollector {
         Self {
             config,
             stats: Arc::new(Mutex::new(GcStats::new())),
-            roots: Arc::new(DashSet::new()),
-            references: Arc::new(DashMap::new()),
-            marked_objects: Arc::new(DashSet::new()),
+            roots: DashSet::new(),
+            references: DashMap::new(),
+            marked_objects: DashSet::new(),
             current_cycle: std::sync::atomic::AtomicU64::new(0),
         }
     }
@@ -183,10 +183,7 @@ impl GarbageCollector {
         if from.is_null() || to.is_null() {
             return Ok(());
         }
-        self.references
-            .entry(from)
-            .or_insert_with(HashSet::new)
-            .insert(to);
+        self.references.entry(from).or_default().insert(to);
         Ok(())
     }
 

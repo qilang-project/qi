@@ -7,9 +7,10 @@ use std::sync::Arc;
 use std::sync::Mutex;
 
 /// String encoding types
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum StringEncoding {
     /// UTF-8 encoding (default)
+    #[default]
     Utf8,
     /// UTF-16 encoding
     Utf16,
@@ -19,25 +20,14 @@ pub enum StringEncoding {
     Ascii,
 }
 
-impl Default for StringEncoding {
-    fn default() -> Self {
-        Self::Utf8
-    }
-}
-
 /// Text direction for rendering
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TextDirection {
     /// Left to right
+    #[default]
     LeftToRight,
     /// Right to left
     RightToLeft,
-}
-
-impl Default for TextDirection {
-    fn default() -> Self {
-        Self::LeftToRight
-    }
 }
 
 /// String processing configuration
@@ -239,7 +229,7 @@ impl StringInterface {
         Ok(())
     }
 
-    /// Private helper methods
+    // Private helper methods
 
     fn check_string_lengths(&self, strings: &[String]) -> RuntimeResult<()> {
         let config = self.config.lock().unwrap_or_else(|e| e.into_inner());

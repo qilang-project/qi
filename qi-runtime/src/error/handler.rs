@@ -364,8 +364,10 @@ mod tests {
 
     #[test]
     fn test_error_limit() {
-        let mut config = ErrorHandlerConfig::default();
-        config.max_errors = 2;
+        let config = ErrorHandlerConfig {
+            max_errors: 2,
+            ..Default::default()
+        };
         let mut handler = ErrorHandler::with_config(config);
 
         let error = Error::memory_error("test", "测试");

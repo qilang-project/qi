@@ -26,6 +26,12 @@ pub struct SemanticAnalyzer {
     diagnostics: DiagnosticManager,
 }
 
+impl Default for SemanticAnalyzer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl SemanticAnalyzer {
     /// Create a new semantic analyzer
     /// 创建新的语义分析器
@@ -752,12 +758,10 @@ impl SemanticAnalyzer {
                 // Field access is valid, return field type
                 Ok(())
             }
-            _ => {
-                return Err(SemanticError::TypeMismatch(
-                    format!("期望结构体类型，实际 {:?}", object_type),
-                    "".to_string(),
-                ));
-            }
+            _ => Err(SemanticError::TypeMismatch(
+                format!("期望结构体类型，实际 {:?}", object_type),
+                "".to_string(),
+            )),
         }
     }
 

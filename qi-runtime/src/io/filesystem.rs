@@ -10,9 +10,10 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// File character encoding
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum FileEncoding {
     /// UTF-8 encoding (default)
+    #[default]
     Utf8,
     /// UTF-16 with little endian
     Utf16Le,
@@ -22,12 +23,6 @@ pub enum FileEncoding {
     Ascii,
     /// System default encoding
     System,
-}
-
-impl Default for FileEncoding {
-    fn default() -> Self {
-        Self::Utf8
-    }
 }
 
 /// File operation type
@@ -402,7 +397,6 @@ impl FileSystemInterface {
 
         // Open file for appending
         let file = OpenOptions::new()
-            .write(true)
             .create(true)
             .append(true)
             .open(&operation.path)

@@ -660,9 +660,9 @@ impl ParserErrorRecovery {
         start_pos: usize,
         target_kinds: &[TokenKind],
     ) -> usize {
-        for i in start_pos..tokens.len().min(start_pos + 50) {
+        for (i, token) in tokens.iter().enumerate().skip(start_pos).take(50) {
             // Limit lookahead to prevent infinite loops
-            if target_kinds.contains(&tokens[i].kind) {
+            if target_kinds.contains(&token.kind) {
                 return i + 1; // Return position after the found token
             }
         }
@@ -682,8 +682,8 @@ impl ParserErrorRecovery {
     /// Skip to the next line (look for newline in source)
     /// 跳到下一行（在源代码中查找换行符）
     fn skip_to_next_line(&self, tokens: &[Token], start_pos: usize) -> usize {
-        for i in start_pos..tokens.len().min(start_pos + 50) {
-            if tokens[i].line > self.current_line {
+        for (i, token) in tokens.iter().enumerate().skip(start_pos).take(50) {
+            if token.line > self.current_line {
                 return i;
             }
         }
@@ -696,14 +696,14 @@ impl ParserErrorRecovery {
         if let Some(expected_closing) = self.get_expected_closing_bracket() {
             let mut depth = 1;
 
-            for i in start_pos..tokens.len().min(start_pos + 100) {
-                match tokens[i].kind {
+            for (i, token) in tokens.iter().enumerate().skip(start_pos).take(100) {
+                match token.kind {
                     TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => {
                         depth += 1;
                     }
                     TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
                         depth -= 1;
-                        if depth == 0 && tokens[i].kind == expected_closing {
+                        if depth == 0 && token.kind == expected_closing {
                             return i + 1;
                         }
                     }
@@ -717,8 +717,8 @@ impl ParserErrorRecovery {
     /// Skip to next statement (semicolon or right brace)
     /// 跳到下一个语句（分号或右大括号）
     fn skip_to_next_statement(&self, tokens: &[Token], start_pos: usize) -> usize {
-        for i in start_pos..tokens.len().min(start_pos + 50) {
-            match tokens[i].kind {
+        for (i, token) in tokens.iter().enumerate().skip(start_pos).take(50) {
+            match token.kind {
                 TokenKind::Semicolon | TokenKind::RBrace => {
                     return i + 1;
                 }
@@ -737,8 +737,8 @@ impl ParserErrorRecovery {
         }
 
         // If no recovery point, skip to next significant token
-        for i in start_pos..tokens.len().min(start_pos + 100) {
-            match tokens[i].kind {
+        for (i, token) in tokens.iter().enumerate().skip(start_pos).take(100) {
+            match token.kind {
                 TokenKind::Function
                 | TokenKind::Variable
                 | TokenKind::Constant

@@ -898,7 +898,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                     callee: fn_name.clone(),
                     type_arguments: vec![],
                     arguments: call.arguments.clone(),
-                    span: call.span.clone(),
+                    span: call.span,
                 };
                 if self.synthesized_asks.contains(&fn_name) {
                     return Ok(rewritten);
@@ -957,7 +957,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                     callee: fn_name.clone(),
                     type_arguments: vec![],
                     arguments: call.arguments.clone(),
-                    span: call.span.clone(),
+                    span: call.span,
                 };
                 if self.synthesized_asks.contains(&fn_name) {
                     return Ok(rewritten);
@@ -1026,14 +1026,14 @@ impl<'ctx> CodegenBackend<'ctx> {
                 callee: "整数转字符串".to_string(),
                 type_arguments: vec![],
                 arguments: call.arguments.clone(),
-                span: call.span.clone(),
+                span: call.span,
             }),
             QiType::Float => Ok(FunctionCallExpression {
                 module_qualifier: None,
                 callee: "浮点数转字符串".to_string(),
                 type_arguments: vec![],
                 arguments: call.arguments.clone(),
-                span: call.span.clone(),
+                span: call.span,
             }),
             QiType::Bool => {
                 let fn_name = "__JSON编码$布尔".to_string();
@@ -1042,7 +1042,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                     callee: fn_name.clone(),
                     type_arguments: vec![],
                     arguments: call.arguments.clone(),
-                    span: call.span.clone(),
+                    span: call.span,
                 };
                 if !self.synthesized_asks.contains(&fn_name) {
                     let body = vec![
@@ -1085,7 +1085,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                     callee: fn_name.clone(),
                     type_arguments: vec![],
                     arguments: call.arguments.clone(),
-                    span: call.span.clone(),
+                    span: call.span,
                 };
                 if !self.synthesized_asks.contains(&fn_name) {
                     let body = vec![
@@ -1153,7 +1153,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                     callee: fn_name.clone(),
                     type_arguments: vec![],
                     arguments: call.arguments.clone(),
-                    span: call.span.clone(),
+                    span: call.span,
                 };
                 if !self.synthesized_asks.contains(&fn_name) {
                     let mut arms: Vec<MatchArm> = Vec::new();
@@ -1213,7 +1213,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                     callee: fn_name.clone(),
                     type_arguments: vec![],
                     arguments: call.arguments.clone(),
-                    span: call.span.clone(),
+                    span: call.span,
                 };
                 if self.synthesized_asks.contains(&fn_name) {
                     return Ok(rewritten);
@@ -1306,7 +1306,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                     callee: fn_name.clone(),
                     type_arguments: vec![],
                     arguments: call.arguments.clone(),
-                    span: call.span.clone(),
+                    span: call.span,
                 };
                 if self.synthesized_asks.contains(&fn_name) {
                     return Ok(rewritten);
@@ -1363,7 +1363,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                     callee: fn_name.clone(),
                     type_arguments: vec![],
                     arguments: call.arguments.clone(),
-                    span: call.span.clone(),
+                    span: call.span,
                 };
                 if self.synthesized_asks.contains(&fn_name) {
                     return Ok(rewritten);
@@ -1510,7 +1510,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                     callee: fn_name.clone(),
                     type_arguments: vec![],
                     arguments: call.arguments.clone(),
-                    span: call.span.clone(),
+                    span: call.span,
                 };
                 if self.synthesized_asks.contains(&fn_name) {
                     return Ok(rewritten);

@@ -35,7 +35,7 @@ const PART_RC_STR: u64 = 4;
 /// 插值的一段：字面文本或洞里的表达式。
 pub(super) enum InterpPart<'a> {
     Text(&'a str),
-    Expr(AstNode),
+    Expr(Box<AstNode>),
 }
 
 fn string_literal(s: &str) -> AstNode {
@@ -65,14 +65,19 @@ impl<'ctx> CodegenBackend<'ctx> {
             parts.push(match p {
                 FormatStringPart::Text(t) => InterpPart::Text(t),
                 FormatStringPart::Expr { expr, .. } => match &**expr {
-                    AstNode::IdentExpr(id) if needs_reparse(&id.name) => InterpPart::Expr(
-                        crate::parser::cached_expr_parser()
-                            .parse(&id.name)
-                            .map_err(|e| {
-                                format!("格式字符串插值 `{{{}}}` 不是合法表达式: {:?}", id.name, e)
-                            })?,
-                    ),
-                    other => InterpPart::Expr(other.clone()),
+                    AstNode::IdentExpr(id) if needs_reparse(&id.name) => {
+                        InterpPart::Expr(Box::new(
+                            crate::parser::cached_expr_parser()
+                                .parse(&id.name)
+                                .map_err(|e| {
+                                    format!(
+                                        "格式字符串插值 `{{{}}}` 不是合法表达式: {:?}",
+                                        id.name, e
+                                    )
+                                })?,
+                        ))
+                    }
+                    other => InterpPart::Expr(Box::new(other.clone())),
                 },
             });
         }

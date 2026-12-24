@@ -73,9 +73,11 @@ fn format_qi_code(content: &str, options: &FormattingOptions) -> String {
     debug!("Formatting Qi code using qi_tools formatter");
 
     // Use the official Qi tools formatter instead of duplicating logic
-    let mut config = qi_tools::formatter::FormatConfig::default();
-    config.indent_size = options.tab_size as usize;
-    config.use_tabs = !options.insert_spaces;
+    let config = qi_tools::formatter::FormatConfig {
+        indent_size: options.tab_size as usize,
+        use_tabs: !options.insert_spaces,
+        ..Default::default()
+    };
 
     let formatter = qi_tools::formatter::Formatter::with_config(config);
 

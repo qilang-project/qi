@@ -549,6 +549,7 @@ const _: () = assert!(std::mem::size_of::<ObjHeader>() == 24);
 /// 小/中 RC 对象两级线程本地池（覆盖绝大多数结构体、元组、装箱枚举、小数组）：
 /// - Tier 1 (64B 槽): 24B header + ≤40B 数据（1~5 字段结构体/元组/选项/结果，每线程缓存 256 槽）
 /// - Tier 2 (128B 槽): 24B header + 41..=104B 数据（6~13 字段结构体/小数组，每线程缓存 64 槽）
+///
 /// 跨线程释放可安全归还至释放线程本地池；线程退出时 Drop 统一释放，零泄漏。
 const OBJ_POOL_SMALL_MAX: usize = 40;
 const OBJ_POOL_SMALL_SLOT: usize = HEADER_SIZE + OBJ_POOL_SMALL_MAX; // 64
@@ -594,16 +595,16 @@ impl ObjPool {
 impl Drop for ObjPool {
     fn drop(&mut self) {
         let small_l = obj_pool_small_layout();
-        for i in 0..self.small_len {
+        for &slot in &self.small_slots[..self.small_len] {
             unsafe {
-                dealloc(self.small_slots[i], small_l);
+                dealloc(slot, small_l);
             }
         }
         self.small_len = 0;
         let med_l = obj_pool_med_layout();
-        for i in 0..self.med_len {
+        for &slot in &self.med_slots[..self.med_len] {
             unsafe {
-                dealloc(self.med_slots[i], med_l);
+                dealloc(slot, med_l);
             }
         }
         self.med_len = 0;
@@ -1384,7 +1385,7 @@ mod tests {
                 let n = arr_len(a);
                 *a.add(8 + n as usize) = (i & 1) as u8;
                 *(a as *mut i64) = n + 1;
-                assert!((*header_of(a)).size >= 8 + n + 1);
+                assert!((*header_of(a)).size > 8 + n);
                 assert_eq!(rc_of(a), 1);
             }
         }

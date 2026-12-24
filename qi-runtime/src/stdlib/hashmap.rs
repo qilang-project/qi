@@ -85,9 +85,9 @@ impl Borrow<str> for Key {
 
 // 哈希表值类型
 enum MapValue {
-    IntegerMap(KeyMap<i64>),
-    FloatMap(KeyMap<f64>),
-    StringMap(KeyMap<String>),
+    Integer(KeyMap<i64>),
+    Float(KeyMap<f64>),
+    String(KeyMap<String>),
 }
 
 /// 句柄 id 的哈希器。id 由 NEXT_MAP_ID 自增发放，外部控制不了，不需要抗碰撞；
@@ -175,42 +175,42 @@ fn put<V>(map: &mut KeyMap<V>, key: &str, value: V) {
 
 fn int_of(v: &MapValue) -> Option<&KeyMap<i64>> {
     match v {
-        MapValue::IntegerMap(m) => Some(m),
+        MapValue::Integer(m) => Some(m),
         _ => None,
     }
 }
 
 fn float_of(v: &MapValue) -> Option<&KeyMap<f64>> {
     match v {
-        MapValue::FloatMap(m) => Some(m),
+        MapValue::Float(m) => Some(m),
         _ => None,
     }
 }
 
 fn string_of(v: &MapValue) -> Option<&KeyMap<String>> {
     match v {
-        MapValue::StringMap(m) => Some(m),
+        MapValue::String(m) => Some(m),
         _ => None,
     }
 }
 
 fn as_int(v: &mut MapValue) -> Option<&mut KeyMap<i64>> {
     match v {
-        MapValue::IntegerMap(m) => Some(m),
+        MapValue::Integer(m) => Some(m),
         _ => None,
     }
 }
 
 fn as_float(v: &mut MapValue) -> Option<&mut KeyMap<f64>> {
     match v {
-        MapValue::FloatMap(m) => Some(m),
+        MapValue::Float(m) => Some(m),
         _ => None,
     }
 }
 
 fn as_string(v: &mut MapValue) -> Option<&mut KeyMap<String>> {
     match v {
-        MapValue::StringMap(m) => Some(m),
+        MapValue::String(m) => Some(m),
         _ => None,
     }
 }
@@ -231,7 +231,7 @@ fn flag(b: bool) -> i64 {
 /// 创建整数哈希表
 #[no_mangle]
 pub extern "C" fn qi_hashmap_int_create() -> i64 {
-    register(MapValue::IntegerMap(KeyMap::default()))
+    register(MapValue::Integer(KeyMap::default()))
 }
 
 /// 设置整数哈希表的键值
@@ -305,7 +305,7 @@ pub extern "C" fn qi_hashmap_int_clear(map_id: i64) -> i64 {
 /// 创建浮点数哈希表
 #[no_mangle]
 pub extern "C" fn qi_hashmap_float_create() -> i64 {
-    register(MapValue::FloatMap(KeyMap::default()))
+    register(MapValue::Float(KeyMap::default()))
 }
 
 /// 设置浮点数哈希表的键值
@@ -349,7 +349,7 @@ pub extern "C" fn qi_hashmap_float_size(map_id: i64) -> i64 {
 /// 创建字符串哈希表
 #[no_mangle]
 pub extern "C" fn qi_hashmap_string_create() -> i64 {
-    register(MapValue::StringMap(KeyMap::default()))
+    register(MapValue::String(KeyMap::default()))
 }
 
 /// 设置字符串哈希表的键值
@@ -453,9 +453,9 @@ pub extern "C" fn qi_hashmap_contains(map_id: i64, key: *const c_char) -> i64 {
         return 0;
     };
     let has = with_map(map_id, |v| match v {
-        MapValue::IntegerMap(m) => m.contains_key(k),
-        MapValue::FloatMap(m) => m.contains_key(k),
-        MapValue::StringMap(m) => m.contains_key(k),
+        MapValue::Integer(m) => m.contains_key(k),
+        MapValue::Float(m) => m.contains_key(k),
+        MapValue::String(m) => m.contains_key(k),
     });
     // 旧版语义：登记表已初始化时，句柄不存在也按「不含」返回 0 —— 结果相同
     has.map_or(0, flag)
@@ -472,9 +472,9 @@ pub extern "C" fn qi_hashmap_remove(map_id: i64, key: *const c_char) -> i64 {
         return 0;
     };
     let removed = with_map_mut(map_id, |v| match v {
-        MapValue::IntegerMap(m) => m.remove(k).is_some(),
-        MapValue::FloatMap(m) => m.remove(k).is_some(),
-        MapValue::StringMap(m) => m.remove(k).is_some(),
+        MapValue::Integer(m) => m.remove(k).is_some(),
+        MapValue::Float(m) => m.remove(k).is_some(),
+        MapValue::String(m) => m.remove(k).is_some(),
     });
     removed.map_or(0, flag)
 }
@@ -646,7 +646,7 @@ mod tests {
     fn float_table_roundtrip() {
         let f = qi_hashmap_float_create();
         let k = c("pi");
-        assert_eq!(qi_hashmap_float_set(f, k.as_ptr(), 3.14), 1);
+        assert_eq!(qi_hashmap_float_set(f, k.as_ptr(), 3.25), 1);
         assert_eq!(qi_hashmap_float_set(f, k.as_ptr(), 3.5), 1);
         assert_eq!(qi_hashmap_float_get(f, k.as_ptr()), 3.5);
         assert_eq!(qi_hashmap_float_size(f), 1);

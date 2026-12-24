@@ -443,6 +443,7 @@ impl SymbolTable {
 
     /// 解析一个函数名对应的**重载集**（同一 (包,名) 下按元数区分的多个签名）：
     /// 1) 当前包内；2) destructure 导入来源包；3) 全局唯一定义包。
+    ///
     /// 多包同名且无法定位 → None（不随机挑 —— 调用处按未定义/歧义报错）。
     pub fn overload_set(&self, name: &str) -> Option<&Vec<FnSignature>> {
         if let Some(pkg) = &self.current_pkg {
@@ -1194,7 +1195,7 @@ impl SymbolTable {
         }
         let n = elem_types.len();
         self.register_struct(StructInfo {
-            name: name,
+            name,
             pkg: None,
             field_name: (0..n).map(|i| i.to_string()).collect(),
             field_types: elem_types.to_vec(),

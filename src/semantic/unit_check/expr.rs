@@ -86,9 +86,9 @@ impl UnitChecker {
             AstNode::TupleLiteralExpr(tup) => {
                 let mut elems = Vec::with_capacity(tup.elements.len());
                 for e in &tup.elements {
-                    match self.infer_expr(e) {
-                        Some(t) => elems.push(t),
-                        None => return None,
+                    {
+                        let t = self.infer_expr(e)?;
+                        elems.push(t)
                     }
                 }
                 Some(TypeNode::TupleType(elems))

@@ -780,8 +780,10 @@ const PER_PROG_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20)
 
 /// 编译到可执行文件并运行，返回 stdout 的每一行
 fn compile_and_run(src_file: &Path, opt: OptimizationLevel) -> Result<Vec<String>, String> {
-    let mut cfg = CompilerConfig::default();
-    cfg.optimization_level = opt;
+    let cfg = CompilerConfig {
+        optimization_level: opt,
+        ..Default::default()
+    };
     let compiler_bin = QiCompiler::with_config(cfg);
     let result = compiler_bin
         .compile(src_file.to_path_buf())

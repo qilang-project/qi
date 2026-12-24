@@ -79,6 +79,12 @@ pub enum FileOp {
 /// 文件模块
 pub struct FileModule;
 
+impl Default for FileModule {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl FileModule {
     /// 创建新的文件模块实例
     pub fn new() -> Self {

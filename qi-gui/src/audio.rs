@@ -56,7 +56,9 @@ impl AudioPlayer {
 
     /// Set volume (0.0 to 1.0)
     pub fn set_volume(&self, volume: f32) {
-        self.sink.set_volume(volume.max(0.0).min(1.0));
+        // `clamp` would pass NaN through to the audio backend
+        let volume = if volume.is_nan() { 0.0 } else { volume };
+        self.sink.set_volume(volume.clamp(0.0, 1.0));
     }
 
     /// Check if audio is playing

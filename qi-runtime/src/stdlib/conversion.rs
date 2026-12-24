@@ -191,7 +191,7 @@ impl ConversionModule {
         match processed_input.as_str() {
             "true" | "真" | "是" | "1" | "yes" | "on" => Ok(true),
             "false" | "假" | "否" | "0" | "no" | "off" => Ok(false),
-            _ if !self.config.strict_parsing => Ok(processed_input != ""),
+            _ if !self.config.strict_parsing => Ok(!processed_input.is_empty()),
             _ => Err(RuntimeError::conversion_error(
                 format!("无法将字符串 '{}' 转换为布尔值", input),
                 "字符串转布尔值失败".to_string(),
@@ -246,7 +246,7 @@ impl ConversionModule {
             return self.int_to_string(value);
         }
 
-        if base < 2 || base > 36 {
+        if !(2..=36).contains(&base) {
             return Err(RuntimeError::conversion_error(
                 format!("无效的进制: {}, 支持范围 2-36", base),
                 "无效进制".to_string(),
@@ -399,7 +399,7 @@ impl ConversionModule {
         let mut result = self.int_to_chinese(int_part);
 
         if float_part > 0.0 {
-            result.push_str("点");
+            result.push('点');
             let mut temp_float = float_part;
             for _ in 0..6 {
                 // Limit to 6 decimal places
@@ -596,10 +596,10 @@ mod tests {
         assert_eq!(conversion.float_to_string(123.45).unwrap(), "123.45");
 
         // String to bool
-        assert_eq!(conversion.string_to_bool("true").unwrap(), true);
-        assert_eq!(conversion.string_to_bool("false").unwrap(), false);
-        assert_eq!(conversion.string_to_bool("真").unwrap(), true);
-        assert_eq!(conversion.string_to_bool("假").unwrap(), false);
+        assert!(conversion.string_to_bool("true").unwrap());
+        assert!(!conversion.string_to_bool("false").unwrap());
+        assert!(conversion.string_to_bool("真").unwrap());
+        assert!(!conversion.string_to_bool("假").unwrap());
 
         // Bool to string
         assert_eq!(conversion.bool_to_string(true).unwrap(), "true");
@@ -673,14 +673,14 @@ mod tests {
         assert_eq!(large_int, i64::MAX);
 
         // Special boolean values
-        assert_eq!(conversion.string_to_bool("1").unwrap(), true);
-        assert_eq!(conversion.string_to_bool("0").unwrap(), false);
-        assert_eq!(conversion.string_to_bool("yes").unwrap(), true);
-        assert_eq!(conversion.string_to_bool("no").unwrap(), false);
-        assert_eq!(conversion.string_to_bool("on").unwrap(), true);
-        assert_eq!(conversion.string_to_bool("off").unwrap(), false);
-        assert_eq!(conversion.string_to_bool("是").unwrap(), true);
-        assert_eq!(conversion.string_to_bool("否").unwrap(), false);
+        assert!(conversion.string_to_bool("1").unwrap());
+        assert!(!conversion.string_to_bool("0").unwrap());
+        assert!(conversion.string_to_bool("yes").unwrap());
+        assert!(!conversion.string_to_bool("no").unwrap());
+        assert!(conversion.string_to_bool("on").unwrap());
+        assert!(!conversion.string_to_bool("off").unwrap());
+        assert!(conversion.string_to_bool("是").unwrap());
+        assert!(!conversion.string_to_bool("否").unwrap());
     }
 
     #[test]
@@ -691,8 +691,8 @@ mod tests {
         let parsed_int: i32 = conversion.from_string("42").unwrap();
         assert_eq!(parsed_int, 42);
 
-        let parsed_float: f64 = conversion.from_string("3.14").unwrap();
-        assert_eq!(parsed_float, 3.14);
+        let parsed_float: f64 = conversion.from_string("3.25").unwrap();
+        assert_eq!(parsed_float, 3.25);
 
         // Generic to_string
         let stringified = conversion.to_string(42);

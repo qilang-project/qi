@@ -44,7 +44,7 @@ pub fn run(
 
     let mut items: Vec<(&String, &crate::package::ManifestDependency)> =
         project.manifest.dependencies.iter().collect();
-    items.sort_by(|(a, _), (b, _)| a.cmp(b));
+    items.sort_by_key(|(a, _)| *a);
 
     let mut remote_count = 0usize;
     for (alias, dependency) in items {

@@ -403,10 +403,10 @@ impl rodio::Source for PcmSource {
         None
     }
     fn channels(&self) -> rodio::ChannelCount {
-        rodio::ChannelCount::new(AUDIO_CHANNELS as u16).expect("声道数非零")
+        rodio::ChannelCount::new(AUDIO_CHANNELS).expect("声道数非零")
     }
     fn sample_rate(&self) -> rodio::SampleRate {
-        rodio::SampleRate::new(AUDIO_RATE as u32).expect("采样率非零")
+        rodio::SampleRate::new(AUDIO_RATE).expect("采样率非零")
     }
     fn total_duration(&self) -> Option<Duration> {
         None
@@ -442,7 +442,9 @@ pub fn spawn_audio(path: &str, start_ms: f64) -> Option<(AudioFeed, PcmSource, A
                 let usable = got - got % 4;
                 if usable > 0 {
                     let samples: Vec<i16> = bytes[..usable]
-                        .chunks_exact(2)
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
                         .map(|b| i16::from_le_bytes([b[0], b[1]]))
                         .collect();
                     if tx.send(samples).is_err() {

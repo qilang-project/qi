@@ -10,8 +10,8 @@
 //!   - HTTP：裸 std::net::TcpStream 手写 HTTP/1.1 客户端，每次 POST 读全部 body，
 //!     对 `text/event-stream` 应答解析出第一条（也通常只有一条）`data:` 行。
 //!     （历史：曾用 reqwest::blocking，但在 qi-web 进程内发大 POST body 时，
-//!      reqwest 内部 tokio runtime 与外层 hyper server runtime 交互，导致
-//!      Playwright 返回 200 空 body / 会话失效。裸 TcpStream 无 runtime，彻底规避。）
+//!     reqwest 内部 tokio runtime 与外层 hyper server runtime 交互，导致
+//!     Playwright 返回 200 空 body / 会话失效。裸 TcpStream 无 runtime，彻底规避。）
 //!
 //! 连接描述符格式（Qi 侧字符串）：
 //!   "mcpc|<conn_id>"
@@ -126,7 +126,7 @@ struct StdioChild {
 /// HTTP(Streamable) 底层持久连接：支持明文 http:// 与纯 Rust TLS https://（无嵌套 tokio runtime）。
 enum HttpWire {
     Plain(TcpStream),
-    Tls(crate::io::tls_client::TlsClientStream),
+    Tls(Box<crate::io::tls_client::TlsClientStream>),
 }
 
 impl HttpWire {
@@ -139,7 +139,7 @@ impl HttpWire {
         if use_tls {
             let tls = crate::io::tls_client::TlsClientStream::handshake(s, host)
                 .map_err(|e| format!("TLS 握手 {}:{} 失败: {}", host, port, e))?;
-            Ok(HttpWire::Tls(tls))
+            Ok(HttpWire::Tls(Box::new(tls)))
         } else {
             Ok(HttpWire::Plain(s))
         }
@@ -873,7 +873,7 @@ pub extern "C" fn qi_mcpc_connect_stdio(cmd: *const c_char, args_json: *const c_
             Err(_) => return -1,
         };
         let notif = json!({"jsonrpc":"2.0","method":"notifications/initialized"});
-        let _ = writeln!(st.stdin, "{}", notif.to_string());
+        let _ = writeln!(st.stdin, "{}", notif);
         let _ = st.stdin.flush();
     }
 

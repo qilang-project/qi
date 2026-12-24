@@ -69,10 +69,7 @@ impl GenericEventLoop {
 
     /// Register a file descriptor with event types
     pub fn register_fd(&mut self, fd: i32, events: EventType) -> SyscallResult<()> {
-        self.registrations
-            .entry(fd)
-            .or_insert_with(HashSet::new)
-            .insert(events);
+        self.registrations.entry(fd).or_default().insert(events);
         Ok(())
     }
 
@@ -174,6 +171,12 @@ impl MacOsKqueue {
 
     pub fn shutdown(&mut self) -> SyscallResult<()> {
         self.inner.shutdown()
+    }
+}
+
+impl Default for MacOsKqueue {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

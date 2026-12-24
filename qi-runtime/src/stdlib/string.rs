@@ -315,7 +315,7 @@ impl StringModule {
 
     /// Join array of strings
     fn join(&self, args: &[StdlibValue]) -> StdlibResult<StdlibValue> {
-        if args.len() < 1 {
+        if args.is_empty() {
             return Err(StdlibError::StringOperationError {
                 operation: "join".to_string(),
                 message: "需要至少一个参数".to_string(),

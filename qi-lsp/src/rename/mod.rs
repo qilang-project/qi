@@ -89,6 +89,9 @@ pub fn perform_rename(
     }
 
     // Group references by document
+    // `WorkspaceEdit::changes` is keyed by `Uri`; its interior mutability is only a parse
+    // cache that does not take part in hashing.
+    #[allow(clippy::mutable_key_type)]
     let mut changes_by_document: HashMap<lsp_types::Uri, Vec<TextEdit>> = HashMap::new();
 
     for location in references {
@@ -184,11 +187,7 @@ fn is_valid_identifier(name: &str) -> bool {
     }
 
     // Check for Qi language keywords
-    if is_qi_keyword(name) {
-        return false;
-    }
-
-    true
+    !is_qi_keyword(name)
 }
 
 /// Check if a string is a Qi language keyword

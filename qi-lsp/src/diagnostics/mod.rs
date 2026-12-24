@@ -79,9 +79,8 @@ pub async fn update_diagnostics(
 
     // Publish diagnostics
     let params = PublishDiagnosticsParams {
-        uri: uri.parse::<lsp_types::Uri>().map_err(|e| {
+        uri: uri.parse::<lsp_types::Uri>().inspect_err(|&e| {
             warn!("Invalid URI '{}': {}", uri, e);
-            e
         })?,
         diagnostics: diagnostics.clone(),
         version: None,

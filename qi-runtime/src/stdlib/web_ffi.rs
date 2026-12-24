@@ -1315,13 +1315,10 @@ pub extern "C" fn qi_web_router_register(
         let seg: &[u8] = &seg_decoded;
         if seg.len() >= 2 && seg.first() == Some(&b'{') && seg.last() == Some(&b'}') {
             let name = &seg[1..seg.len() - 1];
-            if cur.param_child.is_none() {
-                cur.param_child = Some((name.to_vec(), Box::new(RouteNode::new())));
-            } else {
-                let existing = cur.param_child.as_ref().unwrap().0.as_slice();
-                if existing != name {
-                    return -2;
-                }
+            match &cur.param_child {
+                None => cur.param_child = Some((name.to_vec(), Box::new(RouteNode::new()))),
+                Some((existing, _)) if existing.as_slice() != name => return -2,
+                Some(_) => {}
             }
             cur = cur.param_child.as_mut().unwrap().1.as_mut();
         } else {
@@ -1397,8 +1394,8 @@ pub extern "C" fn qi_web_router_match(
         -1
     };
     let mut method_mask: u8 = 0;
-    for i in 0..7 {
-        if cur.handlers[i] >= 0 {
+    for (i, &handler) in cur.handlers.iter().enumerate().take(7) {
+        if handler >= 0 {
             method_mask |= 1u8 << i;
         }
     }
@@ -1623,7 +1620,7 @@ mod request_body_limit_tests {
     fn rejects_chunk_that_crosses_limit_before_chunk_payload_arrives() {
         let mut request =
             b"POST /chat HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n80\r\n".to_vec();
-        request.extend(std::iter::repeat(b'x').take(128));
+        request.extend(std::iter::repeat_n(b'x', 128));
         request.extend_from_slice(b"\r\n81\r\n");
         assert!(request_body_exceeds_limit(&request, 256));
     }

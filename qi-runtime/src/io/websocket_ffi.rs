@@ -86,6 +86,7 @@ pub struct WebSocketFrame {
 ///   - recv 不加锁（只有本连接的循环在读），所以它 park 在 read 时不挡任何写；
 ///   - send 用 send_lock 串行化（防多个广播线程往同一连接写导致帧交错），
 ///     且 send_lock 与 recv 无关 → 广播 push 到正在 recv 的连接立即成功，无需心跳。
+///
 /// 传输层：明文 TCP 或 TLS。
 ///
 /// 明文那支保持原样（`&TcpStream` 收发互不阻塞），TLS 那支把并发纪律
@@ -857,12 +858,10 @@ fn connect_inner(url: *const c_char, headers_json: *const c_char) -> i64 {
 /// 解析 WebSocket URL
 fn parse_websocket_url(url: &str) -> Option<(String, u16, String)> {
     let url = url.trim();
-    let (scheme, rest) = if url.starts_with("ws://") {
-        ("ws", &url[5..])
-    } else if url.starts_with("wss://") {
-        ("wss", &url[6..])
+    let (scheme, rest) = if let Some(rest) = url.strip_prefix("ws://") {
+        ("ws", rest)
     } else {
-        return None;
+        ("wss", url.strip_prefix("wss://")?)
     };
 
     let default_port = if scheme == "wss" { 443 } else { 80 };
@@ -1212,7 +1211,7 @@ pub extern "C" fn qi_websocket_register_tcp(tcp_handle: i64, is_server: i64) -> 
     };
 
     // 设置为阻塞模式
-    if let Err(_) = stream.set_nonblocking(false) {
+    if stream.set_nonblocking(false).is_err() {
         // 忽略错误，继续使用默认模式
     }
 

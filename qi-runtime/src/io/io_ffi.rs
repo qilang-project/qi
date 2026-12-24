@@ -12,7 +12,7 @@ use std::sync::OnceLock;
 static GLOBAL_FILE_MODULE: OnceLock<FileModule> = OnceLock::new();
 
 fn get_file_module() -> &'static FileModule {
-    GLOBAL_FILE_MODULE.get_or_init(|| FileModule::new())
+    GLOBAL_FILE_MODULE.get_or_init(FileModule::new)
 }
 
 /// 初始化文件模块
@@ -154,13 +154,7 @@ pub extern "C" fn qi_io_file_exists(path: *const c_char) -> i64 {
 
         let module = get_file_module();
         match module.execute_op(FileOp::Exists, &params) {
-            Ok(StdlibValue::Boolean(exists)) => {
-                if exists {
-                    1
-                } else {
-                    0
-                }
-            }
+            Ok(StdlibValue::Boolean(exists)) => i64::from(exists),
             _ => 0,
         }
     }

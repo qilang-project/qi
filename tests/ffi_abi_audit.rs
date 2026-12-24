@@ -151,12 +151,10 @@ fn module_registry_return_widths_match_runtime_ffi() {
             };
             checked += 1;
             let qi_ret = mf.return_type.as_str();
-            if is_rust_32bit_int(rt_ret) && matches!(qi_ret, "整数" | "i64" | "u64") {
-                mismatches.push(format!(
-                    "{}.{} -> {} (Rust {} in {}, registered as {:?})",
-                    mod_name, fn_name, mf.runtime_name, rt_ret, rt_file, qi_ret
-                ));
-            } else if is_rust_64bit_int(rt_ret) && matches!(qi_ret, "i32" | "u32") {
+            let width_differs = (is_rust_32bit_int(rt_ret)
+                && matches!(qi_ret, "整数" | "i64" | "u64"))
+                || (is_rust_64bit_int(rt_ret) && matches!(qi_ret, "i32" | "u32"));
+            if width_differs {
                 mismatches.push(format!(
                     "{}.{} -> {} (Rust {} in {}, registered as {:?})",
                     mod_name, fn_name, mf.runtime_name, rt_ret, rt_file, qi_ret

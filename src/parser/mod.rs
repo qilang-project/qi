@@ -16,7 +16,11 @@ pub mod reserved;
 pub mod span;
 
 // Include the generated LALRPOP parser
-include!(concat!(env!("OUT_DIR"), "/parser/grammar.rs"));
+#[allow(clippy::large_enum_variant)]
+mod grammar {
+    include!(concat!(env!("OUT_DIR"), "/parser/grammar.rs"));
+}
+pub use grammar::*;
 
 pub use ast::{
     ArrayAccessExpression, ArrayLiteralExpression, ArrayType, AssignmentExpression, AstNode,
@@ -304,180 +308,6 @@ fn reserved_word_hint(tok: &str) -> Option<String> {
     Some(format!(
         "\n  提示：`{tok}` 是 qi 的保留字，不能作为标识符名。换个别名（如 `{tok}值`）"
     ))
-}
-
-#[cfg(test)]
-mod error_format_tests {
-    use super::*;
-
-    #[test]
-    fn reports_reserved_word_as_variable_name() {
-        // 精简后 `类型` 等 19 词已转为上下文关键字，这里用仍是硬保留字的 `返回` 测保留字报错提示。
-        let src = "包 主程序;\n函数 入口() {\n    变量 返回: 整数 = 1;\n}\n";
-        let p = Parser::new();
-        let err = p.parse_source(src).unwrap_err();
-        let msg = format!("{}", err);
-        assert!(msg.contains("第 3 行"), "msg lacks line: {msg}");
-        assert!(msg.contains("保留字"), "msg lacks 保留字 hint: {msg}");
-    }
-
-    /// 保留字当形参名时，expected 集里同时有 `)` —— 提示必须报保留字，
-    /// 不能报「缺少 `)`」。指着一个根本没缺的括号，真正的原因一个字不提。
-    #[test]
-    fn reserved_word_hint_beats_missing_paren_hint() {
-        let src = "包 主程序;\n函数 甲(返回: 字符串) : 字符串 { 返回 返回; }\n";
-        let p = Parser::new();
-        let err = p.parse_source(src).unwrap_err();
-        let msg = format!("{}", err);
-        assert!(msg.contains("`返回` 是 qi 的保留字"), "{msg}");
-        assert!(!msg.contains("缺少 `)`"), "括号提示会盖住真正的原因：{msg}");
-    }
-
-    #[test]
-    fn contextual_keywords_usable_as_identifiers() {
-        let src = concat!(
-            "包 主程序\n",
-            "函数 处理(类型: 字符串, 超时: 整数): 整数 {\n",
-            "    变量 公开 = 1\n",
-            "    变量 异步 = 2\n",
-            "    变量 外部 = 3\n",
-            "    变量 选择 = 4\n",
-            "    变量 尝试 = 5\n",
-            "    变量 弱 = 6\n",
-            "    变量 在 = 7\n",
-            "    变量 特性 = 8\n",
-            "    变量 枚举 = 9\n",
-            "    变量 结构体 = 10\n",
-            "    变量 实现 = 11\n",
-            "    变量 导出 = 12\n",
-            "    返回 超时 + 公开 + 异步 + 外部 + 选择 + 尝试 + 弱 + 在 + 特性 + 枚举 + 结构体 + 实现 + 导出\n",
-            "}\n",
-            "函数 入口() {}\n",
-        );
-        Parser::new()
-            .parse_source(src)
-            .expect("all 17 contextual keywords should parse as ordinary identifiers");
-    }
-
-    /// 同一行里的意外标记不该怪到「上一行漏写 `;`」头上。
-    #[test]
-    fn same_line_error_does_not_blame_previous_line() {
-        let src = "包 主程序;\n函数 入口() {\n    变量 甲 = 1 乙;\n}\n";
-        let msg = format!("{}", Parser::new().parse_source(src).unwrap_err());
-        assert!(msg.contains("第 3 行"), "{msg}");
-        assert!(
-            !msg.contains("上一行"),
-            "同一行的错误提示指向了上一行：{msg}"
-        );
-        assert!(msg.contains("这里期望 `;`"), "{msg}");
-    }
-
-    #[test]
-    fn scientific_float_literals_parse() {
-        let src = "包 主程序;\n函数 入口() {\n    变量 甲 = 1e3;\n    变量 乙 = 1.5e-3;\n    \
-                   变量 丙 = 2E+10;\n    变量 丁 = 1_000e1_0;\n    变量 戊 = 0xE3;\n}\n";
-        let program = Parser::new().parse_source(src).expect("科学计数法应能解析");
-        let floats: Vec<f64> = format!("{:?}", program.statements)
-            .split("Float(")
-            .skip(1)
-            .filter_map(|rest| rest.split(')').next()?.parse().ok())
-            .collect();
-        assert_eq!(floats, vec![1e3, 1.5e-3, 2e10, 1000e10], "{floats:?}");
-        assert!(format!("{:?}", program.statements).contains("Int(227)"));
-    }
-
-    #[test]
-    fn reports_missing_semicolon_hint() {
-        // Two statements on the same line without `;` still trigger the semicolon hint
-        // (newlines now insert optional semicolons automatically).
-        let src = "包 主程序;\n变量 x: 整数 = 1 变量 y: 整数 = 2;\n";
-        let p = Parser::new();
-        let err = p.parse_source(src).unwrap_err();
-        let msg = format!("{}", err);
-        assert!(msg.contains("行"), "msg lacks line ref: {msg}");
-        assert!(
-            msg.contains("期望 `;`") || msg.contains("漏写"),
-            "msg lacks semicolon hint: {msg}"
-        );
-    }
-
-    #[test]
-    fn expected_list_truncates_when_huge() {
-        // Triggering a position with many possible operators creates a >8 entry list.
-        let src = "包 主程序;\n变量 x: 整数 = 1 变量 y: 整数 = 2;\n";
-        let p = Parser::new();
-        let err = p.parse_source(src).unwrap_err();
-        let msg = format!("{}", err);
-        // Either the full list is short, or we see the truncation hint
-        let truncated = msg.contains("以及") && msg.contains("个其他选项");
-        let short = msg.matches(" / ").count() <= 8;
-        assert!(
-            truncated || short,
-            "expected truncation or short list: {msg}"
-        );
-    }
-
-    /// 反引号原始字符串里的 `//` 不是注释。
-    ///
-    /// 回归自一次真实事故：qi-web 把打包好的客户端 JS 塞进原始字符串常量，
-    /// 里面有 `"wss://"`，被 strip_comments 当成行注释，从 `//` 一直吃到行尾，
-    /// 连收尾的反引号一起吃掉 —— 该常量后面的整个文件都被卷进字符串里，
-    /// 报错却是几千字符之外的「未定义的函数: 样式源」，极难定位。
-    #[test]
-    fn raw_string_keeps_double_slash() {
-        let src = "包 主程序;\n函数 入口() {\n    变量 s: 字符串 = `a//b`;\n}\n";
-        let p = Parser::new();
-        assert!(p.parse_source(src).is_ok(), "原始字符串里的 // 不该当注释");
-    }
-
-    /// 原始字符串后面还有别的定义时，早闭合的破坏最明显
-    #[test]
-    fn raw_string_with_url_does_not_swallow_rest_of_file() {
-        let src = concat!(
-            "包 主程序;\n",
-            "函数 脚本() : 字符串 {\n",
-            "    返回 `var ws = new WebSocket(\"wss://\" + host);`;\n",
-            "}\n",
-            "函数 样式() : 字符串 {\n",
-            "    返回 `:root{--a:1}`;\n",
-            "}\n",
-            "函数 入口() {}\n"
-        );
-        let p = Parser::new();
-        assert!(p.parse_source(src).is_ok(), "后面的函数不该被卷进字符串");
-    }
-
-    /// 块注释起始 `/*` 同理
-    #[test]
-    fn raw_string_keeps_block_comment_marker() {
-        let src = "包 主程序;\n函数 入口() {\n    变量 s: 字符串 = `/* not a comment */`;\n}\n";
-        let p = Parser::new();
-        assert!(p.parse_source(src).is_ok(), "原始字符串里的 /* 不该开注释");
-    }
-
-    /// 全角冒号归一化也不能动原始字符串 —— 里面是 JS/CSS/文案，改了就坏
-    #[test]
-    fn raw_string_keeps_fullwidth_colon() {
-        let src = "包 主程序;\n函数 入口() {\n    变量 s: 字符串 = `提示：请稍候`;\n}\n";
-        let p = Parser::new();
-        let ast = p.parse_source(src).expect("应当解析通过");
-        let dumped = format!("{ast:?}");
-        assert!(
-            dumped.contains('：'),
-            "原始字符串里的全角冒号被改写了: {dumped}"
-        );
-    }
-
-    #[test]
-    fn byte_offset_chinese_correct_column() {
-        // "包 主程序" — chars: 包(0), space(1), 主(2), 程(3), 序(4)
-        // byte offsets: 包=3, space=1, 主=3, 程=3, 序=3
-        // After "包 " (4 bytes), next char 主 starts at byte 4.
-        let src = "包 主程序;\n";
-        let (line, col) = byte_offset_to_line_col(src, 4);
-        assert_eq!(line, 1);
-        assert_eq!(col, 3); // 1-based: 包=1, space=2, 主=3
-    }
 }
 
 /// Qi language parser using LALRPOP-generated parser
@@ -1019,7 +849,7 @@ impl Parser {
                         // 数字间小数点 `3。14` 不插空格，其余（成员/模块访问 `对象。字段`）保 3 字节
                         let between_digits = i > 0
                             && chars[i - 1].is_ascii_digit()
-                            && next.map_or(false, |c| c.is_ascii_digit());
+                            && next.is_some_and(|c| c.is_ascii_digit());
                         if between_digits {
                             out.push('.');
                         } else {
@@ -1339,7 +1169,7 @@ impl Parser {
                     '"' => {
                         // 已带 f 前缀（含 模板→f 归一化后的）= 格式串，跳过插值改写，
                         // 整串原样复制交给已有 f-string 机制。
-                        let is_fmt_str = out.chars().last() == Some('f');
+                        let is_fmt_str = out.ends_with('f');
                         // 串尾用共用扫描器找：洞里的字面量（"${取(表, "甲")}"）不截断外层串
                         let close_quote = quoted_string_close(&chars, i);
                         let has_close_quote = close_quote.is_some();
@@ -1411,7 +1241,7 @@ impl Parser {
             .parse(&cleaned)
             .map_err(|e| ParseError::General(format_lalrpop_error(&cleaned, &e)))?;
         if has_html {
-            program.imports.push(ImportStatement {
+            program.imports.push(ast::ImportStatement {
                 module_path: vec!["Web".to_string(), "HTML块".to_string()],
                 items: Some(vec![
                     "HTML块".to_string(),
@@ -1524,4 +1354,178 @@ pub fn unescape_string(s: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod error_format_tests {
+    use super::*;
+
+    #[test]
+    fn reports_reserved_word_as_variable_name() {
+        // 精简后 `类型` 等 19 词已转为上下文关键字，这里用仍是硬保留字的 `返回` 测保留字报错提示。
+        let src = "包 主程序;\n函数 入口() {\n    变量 返回: 整数 = 1;\n}\n";
+        let p = Parser::new();
+        let err = p.parse_source(src).unwrap_err();
+        let msg = format!("{}", err);
+        assert!(msg.contains("第 3 行"), "msg lacks line: {msg}");
+        assert!(msg.contains("保留字"), "msg lacks 保留字 hint: {msg}");
+    }
+
+    /// 保留字当形参名时，expected 集里同时有 `)` —— 提示必须报保留字，
+    /// 不能报「缺少 `)`」。指着一个根本没缺的括号，真正的原因一个字不提。
+    #[test]
+    fn reserved_word_hint_beats_missing_paren_hint() {
+        let src = "包 主程序;\n函数 甲(返回: 字符串) : 字符串 { 返回 返回; }\n";
+        let p = Parser::new();
+        let err = p.parse_source(src).unwrap_err();
+        let msg = format!("{}", err);
+        assert!(msg.contains("`返回` 是 qi 的保留字"), "{msg}");
+        assert!(!msg.contains("缺少 `)`"), "括号提示会盖住真正的原因：{msg}");
+    }
+
+    #[test]
+    fn contextual_keywords_usable_as_identifiers() {
+        let src = concat!(
+            "包 主程序\n",
+            "函数 处理(类型: 字符串, 超时: 整数): 整数 {\n",
+            "    变量 公开 = 1\n",
+            "    变量 异步 = 2\n",
+            "    变量 外部 = 3\n",
+            "    变量 选择 = 4\n",
+            "    变量 尝试 = 5\n",
+            "    变量 弱 = 6\n",
+            "    变量 在 = 7\n",
+            "    变量 特性 = 8\n",
+            "    变量 枚举 = 9\n",
+            "    变量 结构体 = 10\n",
+            "    变量 实现 = 11\n",
+            "    变量 导出 = 12\n",
+            "    返回 超时 + 公开 + 异步 + 外部 + 选择 + 尝试 + 弱 + 在 + 特性 + 枚举 + 结构体 + 实现 + 导出\n",
+            "}\n",
+            "函数 入口() {}\n",
+        );
+        Parser::new()
+            .parse_source(src)
+            .expect("all 17 contextual keywords should parse as ordinary identifiers");
+    }
+
+    /// 同一行里的意外标记不该怪到「上一行漏写 `;`」头上。
+    #[test]
+    fn same_line_error_does_not_blame_previous_line() {
+        let src = "包 主程序;\n函数 入口() {\n    变量 甲 = 1 乙;\n}\n";
+        let msg = format!("{}", Parser::new().parse_source(src).unwrap_err());
+        assert!(msg.contains("第 3 行"), "{msg}");
+        assert!(
+            !msg.contains("上一行"),
+            "同一行的错误提示指向了上一行：{msg}"
+        );
+        assert!(msg.contains("这里期望 `;`"), "{msg}");
+    }
+
+    #[test]
+    fn scientific_float_literals_parse() {
+        let src = "包 主程序;\n函数 入口() {\n    变量 甲 = 1e3;\n    变量 乙 = 1.5e-3;\n    \
+                   变量 丙 = 2E+10;\n    变量 丁 = 1_000e1_0;\n    变量 戊 = 0xE3;\n}\n";
+        let program = Parser::new().parse_source(src).expect("科学计数法应能解析");
+        let floats: Vec<f64> = format!("{:?}", program.statements)
+            .split("Float(")
+            .skip(1)
+            .filter_map(|rest| rest.split(')').next()?.parse().ok())
+            .collect();
+        assert_eq!(floats, vec![1e3, 1.5e-3, 2e10, 1000e10], "{floats:?}");
+        assert!(format!("{:?}", program.statements).contains("Int(227)"));
+    }
+
+    #[test]
+    fn reports_missing_semicolon_hint() {
+        // Two statements on the same line without `;` still trigger the semicolon hint
+        // (newlines now insert optional semicolons automatically).
+        let src = "包 主程序;\n变量 x: 整数 = 1 变量 y: 整数 = 2;\n";
+        let p = Parser::new();
+        let err = p.parse_source(src).unwrap_err();
+        let msg = format!("{}", err);
+        assert!(msg.contains("行"), "msg lacks line ref: {msg}");
+        assert!(
+            msg.contains("期望 `;`") || msg.contains("漏写"),
+            "msg lacks semicolon hint: {msg}"
+        );
+    }
+
+    #[test]
+    fn expected_list_truncates_when_huge() {
+        // Triggering a position with many possible operators creates a >8 entry list.
+        let src = "包 主程序;\n变量 x: 整数 = 1 变量 y: 整数 = 2;\n";
+        let p = Parser::new();
+        let err = p.parse_source(src).unwrap_err();
+        let msg = format!("{}", err);
+        // Either the full list is short, or we see the truncation hint
+        let truncated = msg.contains("以及") && msg.contains("个其他选项");
+        let short = msg.matches(" / ").count() <= 8;
+        assert!(
+            truncated || short,
+            "expected truncation or short list: {msg}"
+        );
+    }
+
+    /// 反引号原始字符串里的 `//` 不是注释。
+    ///
+    /// 回归自一次真实事故：qi-web 把打包好的客户端 JS 塞进原始字符串常量，
+    /// 里面有 `"wss://"`，被 strip_comments 当成行注释，从 `//` 一直吃到行尾，
+    /// 连收尾的反引号一起吃掉 —— 该常量后面的整个文件都被卷进字符串里，
+    /// 报错却是几千字符之外的「未定义的函数: 样式源」，极难定位。
+    #[test]
+    fn raw_string_keeps_double_slash() {
+        let src = "包 主程序;\n函数 入口() {\n    变量 s: 字符串 = `a//b`;\n}\n";
+        let p = Parser::new();
+        assert!(p.parse_source(src).is_ok(), "原始字符串里的 // 不该当注释");
+    }
+
+    /// 原始字符串后面还有别的定义时，早闭合的破坏最明显
+    #[test]
+    fn raw_string_with_url_does_not_swallow_rest_of_file() {
+        let src = concat!(
+            "包 主程序;\n",
+            "函数 脚本() : 字符串 {\n",
+            "    返回 `var ws = new WebSocket(\"wss://\" + host);`;\n",
+            "}\n",
+            "函数 样式() : 字符串 {\n",
+            "    返回 `:root{--a:1}`;\n",
+            "}\n",
+            "函数 入口() {}\n"
+        );
+        let p = Parser::new();
+        assert!(p.parse_source(src).is_ok(), "后面的函数不该被卷进字符串");
+    }
+
+    /// 块注释起始 `/*` 同理
+    #[test]
+    fn raw_string_keeps_block_comment_marker() {
+        let src = "包 主程序;\n函数 入口() {\n    变量 s: 字符串 = `/* not a comment */`;\n}\n";
+        let p = Parser::new();
+        assert!(p.parse_source(src).is_ok(), "原始字符串里的 /* 不该开注释");
+    }
+
+    /// 全角冒号归一化也不能动原始字符串 —— 里面是 JS/CSS/文案，改了就坏
+    #[test]
+    fn raw_string_keeps_fullwidth_colon() {
+        let src = "包 主程序;\n函数 入口() {\n    变量 s: 字符串 = `提示：请稍候`;\n}\n";
+        let p = Parser::new();
+        let ast = p.parse_source(src).expect("应当解析通过");
+        let dumped = format!("{ast:?}");
+        assert!(
+            dumped.contains('：'),
+            "原始字符串里的全角冒号被改写了: {dumped}"
+        );
+    }
+
+    #[test]
+    fn byte_offset_chinese_correct_column() {
+        // "包 主程序" — chars: 包(0), space(1), 主(2), 程(3), 序(4)
+        // byte offsets: 包=3, space=1, 主=3, 程=3, 序=3
+        // After "包 " (4 bytes), next char 主 starts at byte 4.
+        let src = "包 主程序;\n";
+        let (line, col) = byte_offset_to_line_col(src, 4);
+        assert_eq!(line, 1);
+        assert_eq!(col, 3); // 1-based: 包=1, space=2, 主=3
+    }
 }

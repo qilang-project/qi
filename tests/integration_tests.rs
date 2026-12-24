@@ -7,7 +7,6 @@ use qi_compiler::semantic::TypeChecker;
 #[test]
 fn test_compiler_creation() {
     let _compiler = qi_compiler::QiCompiler::new();
-    assert!(true); // Basic creation test
 }
 
 #[test]
@@ -202,17 +201,14 @@ fn test_control_flow_type_checking() {
     // Currently the type checker returns "未实现的类型检查" for Program nodes
     // This is expected behavior given the current implementation state
     match result {
-        Ok(_) => {
-            // If it succeeds, that's great
-            assert!(true);
-        }
+        Ok(_) => {}
         Err(qi_compiler::semantic::type_checker::TypeError::General { ref message, .. }) => {
             // If it fails with "未实现的类型检查", that's also expected
-            if message.contains("未实现的类型检查") {
-                assert!(true); // This is expected behavior
-            } else {
-                panic!("Unexpected type checking error: {:?}", result);
-            }
+            assert!(
+                message.contains("未实现的类型检查"),
+                "Unexpected type checking error: {:?}",
+                result
+            );
         }
         Err(e) => {
             panic!("Unexpected type checking error: {:?}", e);
@@ -937,7 +933,7 @@ fn test_fixtures_integration() {
         let entry = entry.expect("Should read directory entry");
         let path = entry.path();
 
-        if path.is_file() && path.extension().map_or(false, |ext| ext == "qi") {
+        if path.is_file() && path.extension().is_some_and(|ext| ext == "qi") {
             let source = fs::read_to_string(&path).expect("Should read fixture file");
             let result = parser.parse_source(&source);
             assert!(
