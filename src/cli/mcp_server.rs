@@ -746,7 +746,7 @@ fn tool_keywords() -> Result<Value, String> {
         "syntax_highlights": {
             "punctuation": "Default canonical style uses ASCII punctuation (`{ } ( ) ; , : =`). Semicolons at line ends are optional (ASI); full-width Chinese punctuation (`【】（）；，。：＋－＊／！＜＞＆｜＠？｜》`) is supported as an optional IME convenience.",
             "chinese_cli": "Both `qi` and `奇` commands are provided (`奇 -> qi`), supporting full Chinese CLI aliases: `奇 运行`, `奇 编译`, `奇 检查`, `奇 测试`, `奇 格式化`, `奇 包 安装`, `奇 诊断`, `奇 监控`.",
-            "pure_qi_stdlib": "13 built-in stdlib modules are self-hosted in pure Qi (`stdlib/*.qi`): 大模型, 时间, 事件流, 路径, CSV, JWT, 日志, 定时, 多段表单, 配置, 测试, MCP服务器, MCP客户端. Use `QI_STDLIB_QI=<dir>` to live-override or `QI_STDLIB_FFI=<mod>` to compare against FFI.",
+            "pure_qi_stdlib": "16 built-in stdlib modules are self-hosted in pure Qi (`stdlib/*.qi`): 大模型, 时间, 事件流, 路径, CSV, JWT, 日志, 定时, 多段表单, 配置, 测试, 文件, 货币, 数据库 (typed layer), MCP服务器, MCP客户端. Use `QI_STDLIB_QI=<dir>` to live-override or `QI_STDLIB_FFI=<mod>` to compare against FFI.",
             "chinese_elegance": "Natural Chinese syntax: `为 类型 实现 特性` (contextual `为`), possessive `的` member access (`自身的姓名`, `客人的年龄 = 20`, `列表的长度`, `颜色的红`; exact vars like `目的` win), struct shorthand `新建 客人 { 姓名, 年龄 }`, pipeline `x |> f |> g(a)` (`｜》`), single-expression `=>` for functions/methods/closures (with closure return-type inference), `如果 条件 { 甲 } 否则 { 乙 }` value expressions, expected-type inference omitting `::<T>` for `询问`/`尝试询问`/`异步询问`/`JSON解码`/`解码为`, native string SVO methods/properties (`.长度`/`.字数`/`.为空`/`.包含`/`.前缀`/`.后缀`/`.查找`/`.替换`/`.去空白`/`.转大写`/`.转小写`/`.取字`/`.第几字`/`.从字`/`.切分` -> `数组<字符串>`), and `对于 字 在 文本` Unicode character iteration.",
             "struct_literal": "Always use `新建 类型名 { 字段: 值 }`. Weak reference fields use `弱 字段: 类型` to break ARC cycles.",
             "collections": "`数组<T>()` / `[a, b]` (with slicing `a[1..4]`, `a[..2]`, `a[3..]`, `a[1 到 3]` and higher-order `.映射(fn)` / `.过滤(pred)` / `.折叠(init, fn)`), `新建 字典<K, V>()`, and typed function containers (`数组<函数(A): B>`, `字典<K, 函数(A): B>`) with direct calls `列表[0](x)` / `路由[\"k\"](x)` / `工厂()(x)`.",
@@ -759,6 +759,10 @@ fn tool_keywords() -> Result<Value, String> {
             "json_sugar": "`JSON编码(值) -> 字符串` and `JSON解码::<T>(文本) -> T` (structs, nested structs, arrays, enums, `选项<T>`, scalars).",
             "tool_annotations": "`@工具(\"描述\")`, `@描述(\"说明\")`, `@可选`, `@只读`, `@需审批`, `@禁止` (also full-width `＠工具（\"...\"）`); inspect at compile time with `工具模式(fn)`, `工具描述(fn)`, `工具风险(fn)`.",
             "cancellation": "`导入 标准库.取消 作为 取消;` — `创建`, `带超时`, `子令牌`, `带超时子令牌`, `触发`, `已取消`, `原因`, `剩余毫秒`, `释放`.",
+            "task_storage": "`导入 标准库.任务存储 作为 任务存储;` — per-task key/value: `设置(键, 值)`, `获取(键)` (empty string if unset), `包含`, `删除`, `清空`. A child task (`启动` or coroutine) starts with a copy of its parent's values and never writes back. Use it instead of a module-level variable for request/run IDs.",
+            "money": "`导入 标准库.货币 作为 货币;` — `货币.金额(\"12.50\", \"USD\")`, `从小数`, `零`, `合计`; methods `加`/`减`/`比较`/`占比` throw when currencies differ, `换算(币种, 汇率)` throws when the rate is not positive, plus `乘`, `小数值`, `数字文本`, `文本`.",
+            "typed_database": "`数据库.插入(库, SQL, 参数JSON)` -> `结果<整数, 字符串>` (new row id, 0 if nothing inserted), `更新` -> `结果<整数, 字符串>` (rows), `查行` -> `结果<字符串, 字符串>` (JSON rows for `JSON解码`), `写入` -> `写结果`; build params with `数据库.参数().加文本(..).加整数(..).加小数(..).加空().文本()`.",
+            "stream_usage_and_errors": "After `关闭流`, `大模型.用量(会话)` holds the stream's token counts (0 if the server did not report them; config `stream_usage`=\"0\" stops asking). When a stream fails to open or is cut off, `大模型.流错误(会话)` returns the reason.",
             "logical_ops": "`且` (`&&`), `或` (`||`), `非` (`!`).",
             "string_interpolation": "`\"你好，${名字}！\"` (arbitrary expression inside `${...}`)."
         }

@@ -955,6 +955,19 @@ impl<'ctx> CodegenBackend<'ctx> {
         Ok(())
     }
 
+    /// Call site, right before a coroutine ramp: `qi_coro_spawn` closes the scope,
+    /// so task-local writes made during the ramp stay with the new coroutine.
+    pub(super) fn coro_ramp_begin(&mut self) -> Result<(), String> {
+        let begin = self.get_or_declare_coro_fn(
+            "qi_task_ramp_begin",
+            self.ctx.void_type().fn_type(&[], false),
+        );
+        self.builder
+            .build_call(begin, &[], "")
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
     /// 调用点：把 coroutine ramp 返回的裸 handle 包成 coro future（`qi_coro_spawn`）。
     pub(super) fn coro_wrap_spawn(
         &mut self,

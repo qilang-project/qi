@@ -154,6 +154,7 @@ async fn read_request_body(
 fn call_qi_handler(process_fn_addr: usize, app_addr: usize, request: Vec<u8>) -> Option<Vec<u8>> {
     use crate::stdlib::bytes_ffi::{free_bytes, persistent_arc, register_bytes, take_bytes};
     let req = register_bytes(request);
+    let _locals = crate::stdlib::task_local_ffi::TaskScope::enter(None);
     // panic 隔离
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
         let env = process_fn_addr as *const c_void;

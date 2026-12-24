@@ -127,6 +127,8 @@ pub mod stdlib {
     pub mod sync_ffi;
     #[path = "../../../src/stdlib/system.rs"]
     pub mod system;
+    #[path = "../../../src/stdlib/task_local_ffi.rs"]
+    pub mod task_local_ffi;
     #[path = "../../../src/stdlib/tensor.rs"]
     pub mod tensor;
     #[path = "../../../src/stdlib/tensor_ffi.rs"]

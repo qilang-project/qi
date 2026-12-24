@@ -15,7 +15,9 @@
 //!   （`thread_waiters > 0` 才 notify，纯协程路径零额外开销）；超时只是兜底。
 
 use super::{pick, run_one, PARK_INTENT_VAL};
-use super::{wake, Cptr, CURRENT, LIVE, PARKED, PARK_INTENT_CHAN, PARK_INTENT_KIND};
+use super::{
+    save_locals_for_park, wake, Cptr, CURRENT, LIVE, PARKED, PARK_INTENT_CHAN, PARK_INTENT_KIND,
+};
 use std::collections::VecDeque;
 use std::sync::atomic::Ordering;
 use std::sync::{Condvar, Mutex, MutexGuard};
@@ -300,6 +302,7 @@ pub extern "C" fn qi_coro_chan_park_recv(ch: *mut QiCoroChan) {
         PARK_INTENT_CHAN.with(|c| c.set(ch));
         return;
     }
+    save_locals_for_park(cur);
     inner.recv_waiters.push_back(Cptr(cur));
     PARKED.with(|p| p.set(true));
 }
@@ -331,6 +334,7 @@ pub extern "C" fn qi_coro_chan_park_send(ch: *mut QiCoroChan, v: i64) {
         PARK_INTENT_VAL.with(|x| x.set(v));
         return;
     }
+    save_locals_for_park(cur);
     inner.send_waiters.push_back((Cptr(cur), v));
     PARKED.with(|p| p.set(true));
 }
