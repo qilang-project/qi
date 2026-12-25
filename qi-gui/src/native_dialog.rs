@@ -93,6 +93,42 @@ pub extern "C" fn qi_gui_dialog_pick_folder_impl(title: *const c_char) -> *const
     ret_str(path_str(dialog(&cstr(title)).pick_folder()))
 }
 
+/// 选择多个文件(标题, 扩展名过滤) → 换行分隔的路径串，取消返回空串
+#[no_mangle]
+pub extern "C" fn qi_gui_dialog_open_files_impl(
+    title: *const c_char,
+    filters: *const c_char,
+) -> *const c_char {
+    let mut d = dialog(&cstr(title));
+    for (name, exts) in parse_filters(&cstr(filters)) {
+        d = d.add_filter(name, &exts);
+    }
+    let joined = d
+        .pick_files()
+        .map(|list| {
+            list.into_iter()
+                .map(|p| p.display().to_string())
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .unwrap_or_default();
+    ret_str(joined)
+}
+
+/// 原生确认弹窗(标题, 内容) → 1 确认 / 0 取消
+#[no_mangle]
+pub extern "C" fn qi_gui_dialog_confirm_impl(title: *const c_char, message: *const c_char) -> i64 {
+    let res = rfd::MessageDialog::new()
+        .set_title(cstr(title))
+        .set_description(cstr(message))
+        .set_buttons(rfd::MessageButtons::OkCancel)
+        .show();
+    i64::from(matches!(
+        res,
+        rfd::MessageDialogResult::Ok | rfd::MessageDialogResult::Yes
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

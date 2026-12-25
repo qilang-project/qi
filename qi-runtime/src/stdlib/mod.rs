@@ -24,6 +24,7 @@ pub mod debug_server;
 pub mod dict_ffi;
 pub mod env_ffi;
 pub mod exception_ffi;
+pub mod gui_desktop_ffi;
 pub mod gui_editor_buf_ffi;
 pub mod gui_ffi;
 pub mod gui_native_ffi;

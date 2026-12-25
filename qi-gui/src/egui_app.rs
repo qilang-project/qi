@@ -267,8 +267,23 @@ pub(crate) struct FrameCtx {
     pub(crate) ctx: egui::Context,
     ppp: f32,
     pub(crate) ui_stack: Vec<*mut egui::Ui>,
-    /// begin/end 式容器（滚动区/折叠区/分栏）的配对元数据栈
+    /// `ui_stack[0]` 是否由 `Box::into_raw` 分配（无头测试里初始栈底借自 CentralPanel，不可释放）
+    pub(crate) root_owned: bool,
+    /// begin/end 式容器（滚动区/折叠区/分栏/面板/弹窗/表格/树/虚拟列表）的配对元数据栈
     pub(crate) containers: Vec<Container>,
+    /// 供顶栏/底栏/左右侧栏裁切后的中心剩余区域
+    pub(crate) remaining_rect: egui::Rect,
+    /// 每次面板裁切后递增，避免新根 Ui 复用旧 id
+    pub(crate) root_gen: u32,
+}
+
+/// 面板方位
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PanelSide {
+    Top,
+    Bottom,
+    Left,
+    Right,
 }
 
 /// begin/end 容器元数据：end 时据此收尾（滚动条绘制/光标推进/是否需弹 Ui）
@@ -298,6 +313,86 @@ pub(crate) enum Container {
     },
     /// 右对齐行（egui_editor.rs）
     Right,
+    /// 顶/底/左/右停靠面板（egui_desktop.rs）
+    Panel {
+        side: PanelSide,
+        rect: egui::Rect,
+        bg_slot: (egui::layers::ShapeIdx, Color32),
+        border_color: Color32,
+        layer_id: LayerId,
+    },
+    /// 模态弹窗（egui_desktop.rs）
+    Modal {
+        outer: egui::Rect,
+        title_h: f32,
+        pad: f32,
+        fixed_h: bool,
+        bg_slot: egui::layers::ShapeIdx,
+        border_slot: egui::layers::ShapeIdx,
+        bg: Color32,
+        border: Color32,
+        layer_id: LayerId,
+    },
+    /// 右键菜单触发区（egui_desktop.rs）
+    ContextArea { id: Id, start_min: egui::Pos2 },
+    /// 右键上下文菜单（egui_desktop.rs）
+    ContextMenu {
+        id: Id,
+        pos: egui::Pos2,
+        bg_slot: egui::layers::ShapeIdx,
+        border_slot: egui::layers::ShapeIdx,
+        bg: Color32,
+        border: Color32,
+        layer_id: LayerId,
+    },
+    /// 禁用态容器（egui_desktop.rs）
+    Disabled,
+    /// 多列网格（egui_desktop.rs）
+    Grid {
+        col_widths: Vec<f32>,
+        start_x: f32,
+        row_y: f32,
+        row_max_y: f32,
+        cur_col: usize,
+        row_idx: usize,
+        striped: bool,
+        total_width: f32,
+        bg_slot: Option<egui::layers::ShapeIdx>,
+        cell_pushed: bool,
+    },
+    /// 树节点（egui_data.rs）
+    TreeNode {
+        pushed: bool,
+        guide_x: f32,
+        start_y: f32,
+    },
+    /// 虚拟滚动列表（egui_data.rs）
+    VirtualList {
+        id: Id,
+        viewport: egui::Rect,
+        total: usize,
+        row_h: f32,
+        start: usize,
+        end: usize,
+    },
+    /// 交互式数据表（egui_data.rs）
+    DataTable {
+        id: Id,
+        col_widths: Vec<f32>,
+        viewport: egui::Rect,
+        scroll_viewport: egui::Rect,
+        header_h: f32,
+        cur_col: usize,
+        in_header: bool,
+        in_row: bool,
+        row_y: f32,
+        row_max_y: f32,
+        row_idx: usize,
+        row_selected: bool,
+        row_bg_slot: Option<egui::layers::ShapeIdx>,
+        cell_pushed: bool,
+        scroll_pushed: bool,
+    },
 }
 
 /// 画布上下文：绘制 FFI 从这里取 painter，查询 FFI 从这里读 response
@@ -592,7 +687,10 @@ pub extern "C" fn qi_gui_egui_frame_begin_impl(app_id: u64) -> i32 {
                 ctx,
                 ppp,
                 ui_stack: vec![root_ptr],
+                root_owned: true,
                 containers: Vec::new(),
+                remaining_rect: rect,
+                root_gen: 0,
             });
         });
         app.body_start = Instant::now();
@@ -615,6 +713,9 @@ pub extern "C" fn qi_gui_egui_frame_end_impl(app_id: u64) {
     }
     let ctx = frame.ctx;
     let ppp = frame.ppp;
+
+    // 渲染所有活跃的轻提示气泡（浮在最上层，过期自动消失）
+    let has_toasts = crate::egui_desktop::render_toasts(&ctx);
 
     APPS.with(|apps| {
         let mut apps = apps.borrow_mut();
@@ -687,9 +788,8 @@ pub extern "C" fn qi_gui_egui_frame_end_impl(app_id: u64) {
             )
         {
             app.skipped += 1;
-            // 视频在放时画面没变只是"下一帧还没到点"，别切到静止档（30Hz 心跳会把
-            // 换帧时机拖晚最多 33ms）；省下光栅化就够了
-            app.last_skipped = !crate::egui_video::any_playing();
+            // 视频在放或有活跃轻提示时别切到长时间静止档，保证定时刷新准时
+            app.last_skipped = !crate::egui_video::any_playing() && !has_toasts;
             note_finish(app, body, finish_start.elapsed(), false);
             // 跳帧时不 request_redraw：那既会招来一个白跑的 RedrawRequested，
             // 又会让下一次阻塞抽事件被 `stop_on_redraw` 立刻打断（白等于没等）。
@@ -844,6 +944,209 @@ pub(crate) fn set_window_title(app_id: u64, title: &str) {
     });
 }
 
+/// 面板裁切后重建根 Ui，使后续中心内容严格落在剩余工作区内
+pub(crate) fn replace_root_ui(frame: &mut FrameCtx) {
+    if frame.ui_stack.len() != 1 {
+        return;
+    }
+    let old_ptr = frame.ui_stack.pop().unwrap();
+    if frame.root_owned {
+        unsafe {
+            drop(Box::from_raw(old_ptr));
+        }
+    }
+    frame.root_gen = frame.root_gen.wrapping_add(1);
+    let root = egui::Ui::new(
+        frame.ctx.clone(),
+        Id::unique(("qi_root_center", frame.root_gen)),
+        UiBuilder::new()
+            .layer_id(LayerId::background())
+            .max_rect(frame.remaining_rect)
+            .layout(Layout::top_down(Align::Min)),
+    );
+    frame.ui_stack.push(Box::into_raw(Box::new(root)));
+    frame.root_owned = true;
+}
+
+// ============================================================================
+// FFI —— 窗口管理与跨平台剪贴板（2026-12）
+// ============================================================================
+
+thread_local! {
+    static CLIPBOARD_FALLBACK: RefCell<String> = const { RefCell::new(String::new()) };
+}
+
+/// 窗口逻辑宽度（点）
+#[no_mangle]
+pub extern "C" fn qi_gui_egui_window_width_impl(app_id: u64) -> i64 {
+    APPS.with(|a| {
+        if let Some(app) = a.borrow().get(&app_id) {
+            if let Some(w) = &app.handler.window {
+                let scale = w.scale_factor().max(0.1);
+                return (w.inner_size().width as f64 / scale).round() as i64;
+            }
+        }
+        0
+    })
+}
+
+/// 窗口逻辑高度（点）
+#[no_mangle]
+pub extern "C" fn qi_gui_egui_window_height_impl(app_id: u64) -> i64 {
+    APPS.with(|a| {
+        if let Some(app) = a.borrow().get(&app_id) {
+            if let Some(w) = &app.handler.window {
+                let scale = w.scale_factor().max(0.1);
+                return (w.inner_size().height as f64 / scale).round() as i64;
+            }
+        }
+        0
+    })
+}
+
+/// 设置窗口逻辑尺寸（宽, 高）
+#[no_mangle]
+pub extern "C" fn qi_gui_egui_window_set_size_impl(app_id: u64, width: i64, height: i64) {
+    APPS.with(|a| {
+        if let Some(app) = a.borrow().get(&app_id) {
+            if let Some(w) = &app.handler.window {
+                let _ = w.request_inner_size(LogicalSize::new(
+                    width.max(100) as u32,
+                    height.max(100) as u32,
+                ));
+            }
+        }
+    });
+}
+
+/// 设置窗口最小逻辑尺寸（宽, 高；<=0 取消限制）
+#[no_mangle]
+pub extern "C" fn qi_gui_egui_window_set_min_size_impl(app_id: u64, width: i64, height: i64) {
+    APPS.with(|a| {
+        if let Some(app) = a.borrow().get(&app_id) {
+            if let Some(w) = &app.handler.window {
+                if width > 0 && height > 0 {
+                    w.set_min_inner_size(Some(LogicalSize::new(width as u32, height as u32)));
+                } else {
+                    w.set_min_inner_size::<LogicalSize<u32>>(None);
+                }
+            }
+        }
+    });
+}
+
+/// 设置无边框全屏（1 全屏 / 0 退出）
+#[no_mangle]
+pub extern "C" fn qi_gui_egui_window_set_fullscreen_impl(app_id: u64, fullscreen: i64) {
+    APPS.with(|a| {
+        if let Some(app) = a.borrow().get(&app_id) {
+            if let Some(w) = &app.handler.window {
+                let mode = if fullscreen != 0 {
+                    Some(winit::window::Fullscreen::Borderless(None))
+                } else {
+                    None
+                };
+                w.set_fullscreen(mode);
+            }
+        }
+    });
+}
+
+/// 设置窗口置顶（1 置顶 / 0 常规）
+#[no_mangle]
+pub extern "C" fn qi_gui_egui_window_set_always_on_top_impl(app_id: u64, on_top: i64) {
+    APPS.with(|a| {
+        if let Some(app) = a.borrow().get(&app_id) {
+            if let Some(w) = &app.handler.window {
+                let level = if on_top != 0 {
+                    winit::window::WindowLevel::AlwaysOnTop
+                } else {
+                    winit::window::WindowLevel::Normal
+                };
+                w.set_window_level(level);
+            }
+        }
+    });
+}
+
+/// 设置窗口边框装饰（1 显示标题栏 / 0 无边框）
+#[no_mangle]
+pub extern "C" fn qi_gui_egui_window_set_decorations_impl(app_id: u64, decorated: i64) {
+    APPS.with(|a| {
+        if let Some(app) = a.borrow().get(&app_id) {
+            if let Some(w) = &app.handler.window {
+                w.set_decorations(decorated != 0);
+            }
+        }
+    });
+}
+
+/// 最小化窗口
+#[no_mangle]
+pub extern "C" fn qi_gui_egui_window_minimize_impl(app_id: u64) {
+    APPS.with(|a| {
+        if let Some(app) = a.borrow().get(&app_id) {
+            if let Some(w) = &app.handler.window {
+                w.set_minimized(true);
+            }
+        }
+    });
+}
+
+/// 最大化/还原窗口（1 最大化 / 0 还原）
+#[no_mangle]
+pub extern "C" fn qi_gui_egui_window_set_maximized_impl(app_id: u64, maximized: i64) {
+    APPS.with(|a| {
+        if let Some(app) = a.borrow().get(&app_id) {
+            if let Some(w) = &app.handler.window {
+                w.set_maximized(maximized != 0);
+            }
+        }
+    });
+}
+
+/// 窗口当前是否处于聚焦状态（1/0）
+#[no_mangle]
+pub extern "C" fn qi_gui_egui_window_focused_impl(app_id: u64) -> i64 {
+    APPS.with(|a| {
+        if let Some(app) = a.borrow().get(&app_id) {
+            if let Some(w) = &app.handler.window {
+                return i64::from(w.has_focus());
+            }
+        }
+        0
+    })
+}
+
+/// 读取系统剪贴板文本（macOS/Windows 走系统剪贴板，Linux/无头回退进程内缓存）
+#[no_mangle]
+pub extern "C" fn qi_gui_egui_clipboard_get_impl() -> *const c_char {
+    let sys_text = APPS.with(|a| {
+        let mut apps = a.borrow_mut();
+        for app in apps.values_mut() {
+            if let Some(state) = app.handler.egui_state.as_mut() {
+                if let Some(text) = state.clipboard_text() {
+                    return Some(text);
+                }
+            }
+        }
+        None
+    });
+    let text = sys_text.unwrap_or_else(|| CLIPBOARD_FALLBACK.with(|c| c.borrow().clone()));
+    ret_str(text)
+}
+
+/// 写入系统剪贴板文本（返回 1）
+#[no_mangle]
+pub extern "C" fn qi_gui_egui_clipboard_set_impl(text: *const c_char) -> i64 {
+    let s = cstr(text);
+    CLIPBOARD_FALLBACK.with(|c| *c.borrow_mut() = s.clone());
+    with_ctx(|ctx| {
+        ctx.copy_text(s);
+    });
+    1
+}
+
 /// 已经有窗口了（macOS 原生菜单要等事件循环和窗口建好再挂）
 #[cfg(target_os = "macos")]
 pub(crate) fn has_window() -> bool {
@@ -938,8 +1241,10 @@ pub(crate) fn canvas_begin(width: f32, height: f32) {
             return;
         };
         let parent = unsafe { &mut *parent_ptr };
-        let (response, mut painter) =
-            parent.allocate_painter(vec2(width.max(1.0), height.max(1.0)), egui::Sense::click());
+        let (response, mut painter) = parent.allocate_painter(
+            vec2(width.max(1.0), height.max(1.0)),
+            egui::Sense::click_and_drag(),
+        );
         let offset = response.rect.min;
         // 裁剪到画布矩形：越界图元不画
         painter.set_clip_rect(response.rect.intersect(parent.clip_rect()));
@@ -1510,18 +1815,31 @@ pub(crate) fn run_headless_frame(f: impl FnOnce()) -> HeadlessFrame {
             return;
         };
         egui::CentralPanel::default().show(root, |ui| {
+            let max_rect = ui.max_rect();
             FRAME.with(|fr| {
                 *fr.borrow_mut() = Some(FrameCtx {
                     ctx: ui.ctx().clone(),
                     ppp: 1.0,
                     ui_stack: vec![ui as *mut egui::Ui],
+                    root_owned: false,
                     containers: Vec::new(),
+                    remaining_rect: max_rect,
+                    root_gen: 0,
                 });
             });
             body();
-            FRAME.with(|fr| {
-                *fr.borrow_mut() = None;
-            });
+            let _ = crate::egui_desktop::render_toasts(ui.ctx());
+            let frame = FRAME.with(|fr| fr.borrow_mut().take());
+            if let Some(frame) = frame {
+                let skip_bottom = usize::from(!frame.root_owned);
+                for (i, ptr) in frame.ui_stack.into_iter().enumerate().rev() {
+                    if i >= skip_bottom {
+                        unsafe {
+                            drop(Box::from_raw(ptr));
+                        }
+                    }
+                }
+            }
         });
     });
     HeadlessFrame {
