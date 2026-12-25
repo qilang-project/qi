@@ -201,6 +201,7 @@ pub extern "C" fn qi_gui_egui_set_theme_impl(dark: i32) {
         } else {
             egui::Theme::Light
         });
+        crate::egui_app::apply_default_desktop_style(ctx);
     });
 }
 

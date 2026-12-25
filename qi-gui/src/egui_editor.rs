@@ -51,19 +51,23 @@ thread_local! {
 
 /// 注册粗体字族（字体安装时调用）。找不到粗体字体就不注册，片段的粗体退回常规字重。
 pub(crate) fn install_bold_font(fonts: &mut egui::FontDefinitions) {
-    let candidates: &[&str] = &[
-        "/System/Library/Fonts/STHeiti Medium.ttc",
-        "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
-        "/usr/share/fonts/noto-cjk/NotoSansCJK-Bold.ttc",
-        "/usr/share/fonts/opentype/noto/NotoSansCJKsc-Bold.otf",
-        "C:\\Windows\\Fonts\\msyhbd.ttc",
-        "C:\\Windows\\Fonts\\msyhbd.ttf",
+    let candidates: &[(&str, u32)] = &[
+        ("/System/Library/Fonts/Hiragino Sans GB.ttc", 2),
+        ("/System/Library/Fonts/STHeiti Medium.ttc", 1),
+        ("/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc", 0),
+        ("/usr/share/fonts/noto-cjk/NotoSansCJK-Bold.ttc", 0),
+        ("/usr/share/fonts/opentype/noto/NotoSansCJKsc-Bold.otf", 0),
+        ("C:\\Windows\\Fonts\\msyhbd.ttc", 0),
+        ("C:\\Windows\\Fonts\\msyhbd.ttf", 0),
     ];
-    for path in candidates {
+    for &(path, face_index) in candidates {
         if let Ok(bytes) = std::fs::read(path) {
             fonts.font_data.insert(
                 "qi_bold_font".to_owned(),
-                std::sync::Arc::new(egui::FontData::from_owned(bytes)),
+                std::sync::Arc::new(egui::FontData::from_blob(
+                    std::sync::Arc::new(bytes),
+                    face_index,
+                )),
             );
             // 粗体字体打头，后面接常规字族的全部回退（emoji、符号）
             let mut family = vec!["qi_bold_font".to_owned()];
@@ -508,6 +512,7 @@ pub extern "C" fn qi_gui_egui_set_appearance_impl(
     let size = if size > 0 { size as f32 } else { 14.0 };
     with_ctx(|ctx| {
         ctx.global_style_mut(|style| {
+            style.interaction.selectable_labels = false;
             let prop = |px: f32| FontId::new(px, FontFamily::Proportional);
             style.text_styles = [
                 (TextStyle::Small, prop(size - 2.0)),

@@ -37,7 +37,7 @@ pub extern "C" fn qi_gui_egui_tree_node_begin_impl(
         let mut open: bool = parent
             .ctx()
             .data_mut(|d| *d.get_persisted_mut_or(tid, default_open != 0));
-        let arrow = if open { "▾" } else { "▸" };
+        let arrow = if open { "▼" } else { "▶" };
         let row_resp = parent.selectable_label(false, format!("{arrow} {text}"));
         if row_resp.clicked() {
             open = !open;
@@ -302,8 +302,8 @@ fn dt_push_cell(frame: &mut FrameCtx) {
     let x_off: f32 = col_widths.iter().take(idx).sum();
     let w = col_widths.get(idx).copied().unwrap_or(100.0);
     let cell_rect = Rect::from_min_size(
-        pos2(scroll_viewport.min.x + x_off + 6.0, *row_y + 4.0),
-        vec2((w - 12.0).max(16.0), 200.0),
+        pos2(scroll_viewport.min.x + x_off + 6.0, *row_y + 2.0),
+        vec2((w - 12.0).max(16.0), 26.0),
     );
     let body_ui = unsafe { &mut **frame.ui_stack.last().unwrap() };
     let mut cell = body_ui.new_child(
@@ -538,7 +538,7 @@ pub extern "C" fn qi_gui_egui_data_table_row_begin_impl(row_idx: i64, selected: 
         else {
             return;
         };
-        let row_h_est = 28.0f32;
+        let row_h_est = 30.0f32;
         let hit_rect = Rect::from_min_size(
             pos2(scroll_viewport.min.x, *row_y),
             vec2((scroll_viewport.width() - 12.0).max(20.0), row_h_est),

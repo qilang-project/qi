@@ -183,6 +183,12 @@ impl EguiHandler {
             WindowEvent::Resized(sz) => {
                 self.size = (sz.width.max(1), sz.height.max(1));
             }
+            WindowEvent::ScaleFactorChanged { .. } => {
+                if let Some(win) = &self.window {
+                    let ph = win.inner_size();
+                    self.size = (ph.width.max(1), ph.height.max(1));
+                }
+            }
             _ => {}
         }
     }
@@ -427,30 +433,36 @@ pub(crate) fn cstr(p: *const c_char) -> String {
     unsafe { CStr::from_ptr(p).to_string_lossy().into_owned() }
 }
 
-/// 探测并注入系统 CJK 字体
+/// 探测并注入系统 CJK 字体（优先选标准字重 Regular 简体面，避开 Light/细体发虚）
 fn install_cjk_fonts(ctx: &egui::Context) {
-    let candidates: &[&str] = &[
-        // macOS
-        "/System/Library/Fonts/PingFang.ttc",
-        "/System/Library/Fonts/STHeiti Light.ttc",
-        "/System/Library/Fonts/Hiragino Sans GB.ttc",
-        "/Library/Fonts/Arial Unicode.ttf",
+    let candidates: &[(&str, u32)] = &[
+        // macOS：Hiragino Sans GB W3 (index 0) 是清晰标准字重；STHeiti Medium index 1 是简体中黑
+        ("/System/Library/Fonts/Hiragino Sans GB.ttc", 0),
+        ("/System/Library/Fonts/STHeiti Medium.ttc", 1),
+        ("/System/Library/Fonts/PingFang.ttc", 0),
+        ("/Library/Fonts/Arial Unicode.ttf", 0),
         // Linux
-        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-        "/usr/share/fonts/opentype/noto/NotoSansCJKsc-Regular.otf",
-        "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
-        "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+        ("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", 0),
+        (
+            "/usr/share/fonts/opentype/noto/NotoSansCJKsc-Regular.otf",
+            0,
+        ),
+        ("/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc", 0),
+        ("/usr/share/fonts/truetype/wqy/wqy-microhei.ttc", 0),
         // Windows
-        "C:\\Windows\\Fonts\\msyh.ttc",
-        "C:\\Windows\\Fonts\\msyh.ttf",
-        "C:\\Windows\\Fonts\\simhei.ttf",
+        ("C:\\Windows\\Fonts\\msyh.ttc", 0),
+        ("C:\\Windows\\Fonts\\msyh.ttf", 0),
+        ("C:\\Windows\\Fonts\\simhei.ttf", 0),
     ];
-    for path in candidates {
+    for &(path, face_index) in candidates {
         if let Ok(bytes) = std::fs::read(path) {
             let mut fonts = egui::FontDefinitions::default();
             fonts.font_data.insert(
                 "qi_cjk".to_owned(),
-                std::sync::Arc::new(egui::FontData::from_owned(bytes)),
+                std::sync::Arc::new(egui::FontData::from_blob(
+                    std::sync::Arc::new(bytes),
+                    face_index,
+                )),
             );
             fonts
                 .families
@@ -468,6 +480,22 @@ fn install_cjk_fonts(ctx: &egui::Context) {
         }
     }
     eprintln!("egui: 未找到系统 CJK 字体，中文可能显示为方块。");
+}
+
+/// 应用奇语桌面默认样式：关闭普通标签的意外拖拽选中，并提升浅色模式正文对比度
+pub(crate) fn apply_default_desktop_style(ctx: &egui::Context) {
+    ctx.global_style_mut(|style| {
+        // egui 默认允许拖拽选中所有普通 Label，点击/拖拽画布/分栏/表格时极易误选无关文字；
+        // 输入框（TextEdit / 托管编辑区）仍完全支持自由选字与复制。
+        style.interaction.selectable_labels = false;
+        if !style.visuals.dark_mode {
+            let ink = Color32::from_rgb(31, 35, 40);
+            style.visuals.widgets.noninteractive.fg_stroke.color = ink;
+            style.visuals.widgets.inactive.fg_stroke.color = ink;
+            style.visuals.widgets.hovered.fg_stroke.color = Color32::from_rgb(15, 18, 22);
+            style.visuals.widgets.active.fg_stroke.color = Color32::from_rgb(15, 18, 22);
+        }
+    });
 }
 
 // ============================================================================
@@ -509,10 +537,9 @@ pub extern "C" fn qi_gui_egui_app_create_impl(
     let ctx = egui::Context::default();
 
     // 默认浅色：不跟系统深色模式走。要深色由程序调 设主题(1)
-
     ctx.set_theme(egui::Theme::Light);
     install_cjk_fonts(&ctx);
-    ctx.set_pixels_per_point(1.0); // 由 egui-winit 按窗口 scale 覆盖
+    apply_default_desktop_style(&ctx);
 
     let mut app = EguiApp {
         event_loop,
@@ -1555,10 +1582,15 @@ pub extern "C" fn qi_gui_egui_text_edit_impl(
     let id = cstr(id);
     let mut buf = cstr(value);
     with_top_ui(|ui| {
+        let w = if ui.layout().main_dir().is_horizontal() {
+            (ui.available_width() - 96.0).clamp(140.0, 320.0)
+        } else {
+            f32::INFINITY
+        };
         ui.add(
             egui::TextEdit::singleline(&mut buf)
                 .id(Id::unique(("qi_edit", id)))
-                .desired_width(f32::INFINITY),
+                .desired_width(w),
         );
     });
     ret_str(buf)
