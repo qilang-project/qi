@@ -3,7 +3,7 @@ name: qi-lang
 description: Write, understand, and debug Qi (奇语) programming language code — a compiled language with 100% Chinese keywords (only 31 hard reserved words + 17 contextual keywords like 类型/超时/为/延迟/新建), LLVM 23 native + WebAssembly (wasm32-wasip1) backend, ARC memory management with weak struct fields (`弱`), optional semicolons (ASI), Chinese possessive `的` member access (`自身的姓名`, `客人的年龄 = 20`), Chinese-ordered trait impl (`为 类型 实现 特性`), struct field shorthand (`新建 客人 { 姓名, 年龄 }`), pipeline operator `|>` (`｜》`), single-expression `=>` functions/methods/closures (with closure return inference), `如果 ... 否则` value expressions, native string SVO methods/properties (`.切分` -> `数组<字符串>`, `.包含`, `.替换`, `.去空白`, `.字数`, `.为空`) & `对于 字 在 文本`, defer cleanup (`延迟`), `?` error/option propagation & `??` null-coalescing, lightweight tuples `(A, B)` & destructuring `对于 (k, v)`, arbitrary callable expressions `expr(args)`, match OR/range patterns & array slicing `arr[起..止]`, generic `字典<K,V>` & typed function containers (`数组<函数(A): B>`), compile-time `JSON编码`/`JSON解码` & LLM primitives (`询问`, `尝试询问`, `异步询问`, `流式`, `嵌入`/`相似度`, expected-type inference omitting `::<T>`, `@工具/@描述/@可选/@只读/@需审批/@禁止` annotations, split `system_dynamic` + Anthropic dual-breakpoint prompt caching, tape record/replay), hierarchical cancellation tokens (`标准库.取消`), and built-in profiling/debugging (`qi doctor --火焰图 --内存详情`, `qi debug --lldb`, `/debug/qi` live dashboard & heap diff, `qi top`, Chinese demangled crash backtraces, and `qi mcp` with 8 tools including `qi_doctor`). Use when writing/debugging .qi files, stdlib calls, coroutines, WASM builds, qi.toml packages, or qi-harness/qi-web/qi-cli/qi-kv projects.
 metadata:
   author: qilang
-  version: "2.8"
+  version: "2.9"
 ---
 
 # Qi 语言 (奇语)
@@ -19,12 +19,12 @@ winget install qilang-project.qi             # Windows
 ```
 
 装完同时提供 `qi` 与中文命令软链 **`奇`**（`/usr/local/bin/{qi,奇}` + `/usr/local/lib/qi/`），支持全中文命令：`奇 运行 程序.qi`、`奇 编译`、`奇 测试`、`奇 包 安装`。
-标准库内置 55 个模块，其中 12 个纯逻辑与高层模块已用纯奇语自举写在 `stdlib/*.qi`（`大模型`、`时间`、`事件流`、`路径`、`文件`、`CSV`、`JWT`、`日志`、`定时`、`多段表单`、`配置`、`测试`），编译期直接嵌入编译器二进制；开发期可用 `QI_STDLIB_QI` 热覆盖或 `QI_STDLIB_FFI=<模块>` 回落 FFI 对拍。其中 `标准库.文件` 为现代文件门面（`存在`/`大小`/`读取`/`读行`/`写入`/`追加`/`删除`/`创建目录`，返回 `结果<T, 字符串>` / `选项<整数>` / `布尔`）。
+标准库内置 55 个模块，其中 16 个纯逻辑与高层模块已用纯奇语自举写在 `stdlib/*.qi`（`大模型`、`时间`、`事件流`、`路径`、`文件`、`CSV`、`JWT`、`日志`、`定时`、`多段表单`、`配置`、`测试`、`货币`、`数据库`、`MCP服务器`、`MCP客户端`），编译期直接嵌入编译器二进制；开发期可用 `QI_STDLIB_QI` 热覆盖或 `QI_STDLIB_FFI=<模块>` 回落 FFI 对拍。其中 `标准库.文件` 为现代文件门面（`存在`/`大小`/`读取`/`读行`/`写入`/`追加`/`删除`/`创建目录`，返回 `结果<T, 字符串>` / `选项<整数>` / `布尔`）。
 不想装：**https://play.qilang.org** 在浏览器里跑 WASM 实时沙箱。
 第三方包在 **https://pkg.qilang.org**（`qi 包 安装` / `qi get` 拉取）。
 AI 编码助手可直接挂载内置 MCP 服务器 **`qi mcp`**（stdio JSON-RPC 2.0），实时调用 `qi_check` / `qi_run` / `qi_fmt` / `qi_stdlib_search` / `qi_keywords` / `qi_examples`，零漂移查真签名并验证代码。
 
-> 相关技能：`qi-web`（Web 框架 + 链式路由 + LiveView）、`qi-cli`（命令行框架）、`qi-harness`（v0.6 LLM Agent 框架）、`qi-kv`（嵌入式键值存储）
+> 相关技能：`qi-web`（Web 框架 + 链式路由 + LiveView）、`qi-cli`（命令行框架）、`qi-harness`（v0.6 LLM Agent 框架）、`qi-kv`（嵌入式键值存储）、`qi-graph`（属性图 + 本体）
 > —— 均为 Qi 写的官方包，用它们时先读对应技能。
 
 ## 何时使用此技能

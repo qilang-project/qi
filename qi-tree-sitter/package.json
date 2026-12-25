@@ -1,6 +1,6 @@
 {
   "name": "tree-sitter-qi",
-  "version": "2026.1225.2",
+  "version": "2026.1225.3",
   "description": "Tree-sitter grammar for the Qi (奇语) programming language",
   "keywords": ["tree-sitter", "qi", "qilang", "chinese", "parser"],
   "license": "SEE LICENSE IN ../LICENSE",
