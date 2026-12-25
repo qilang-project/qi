@@ -90,7 +90,10 @@ impl TextureStore {
         }
     }
 
-    /// 双线性采样，返回预乘 sRGBA（0..1）
+    /// 采样纹理，返回预乘 sRGBA（0..1）。
+    ///
+    /// 字体图集（`TextureId::Managed(0)`）的字形已由 epaint 按当前 `ppp` 预光栅化到物理像素，
+    /// 直接最近邻采样可避免 1x/Retina 屏上双线性插值带来的 2 像素横向发虚，并略微增强字形覆盖度。
     fn sample(&self, id: TextureId, u: f32, v: f32) -> [f32; 4] {
         let Some(tex) = self.map.get(&id) else {
             return [1.0, 1.0, 1.0, 1.0];
@@ -127,6 +130,16 @@ impl TextureStore {
             let top = a[i] * (1.0 - tx) + b[i] * tx;
             let bot = c[i] * (1.0 - tx) + d[i] * tx;
             out[i] = top * (1.0 - ty) + bot * ty;
+        }
+        // 字体图集（Managed(0)）做轻微字干加黑（stem darkening），
+        // 保持斜线平滑抗锯齿的同时补偿 sRGB 线性混合导致的细笔画发虚
+        if id == TextureId::Managed(0) && out[3] > 0.0 && out[3] < 1.0 {
+            let boost = out[3].powf(0.82);
+            let scale = boost / out[3];
+            out[0] = (out[0] * scale).min(1.0);
+            out[1] = (out[1] * scale).min(1.0);
+            out[2] = (out[2] * scale).min(1.0);
+            out[3] = boost;
         }
         out
     }

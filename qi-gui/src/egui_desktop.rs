@@ -691,11 +691,16 @@ pub extern "C" fn qi_gui_egui_password_edit_impl(
     let id = cstr(id);
     let mut buf = cstr(value);
     with_top_ui(|ui| {
+        let w = if ui.layout().main_dir().is_horizontal() {
+            (ui.available_width() - 96.0).clamp(140.0, 320.0)
+        } else {
+            f32::INFINITY
+        };
         ui.add(
             egui::TextEdit::singleline(&mut buf)
                 .id(Id::unique(("qi_pwd", id)))
                 .password(true)
-                .desired_width(f32::INFINITY),
+                .desired_width(w),
         );
     });
     ret_str(buf)
@@ -712,11 +717,16 @@ pub extern "C" fn qi_gui_egui_text_edit_hint_impl(
     let mut buf = cstr(value);
     let hint = cstr(hint);
     with_top_ui(|ui| {
+        let w = if ui.layout().main_dir().is_horizontal() {
+            (ui.available_width() - 96.0).clamp(140.0, 320.0)
+        } else {
+            f32::INFINITY
+        };
         ui.add(
             egui::TextEdit::singleline(&mut buf)
                 .id(Id::unique(("qi_edit_hint", id)))
                 .hint_text(hint)
-                .desired_width(f32::INFINITY),
+                .desired_width(w),
         );
     });
     ret_str(buf)
@@ -822,7 +832,7 @@ fn push_grid_cell(frame: &mut crate::egui_app::FrameCtx) {
     let w = col_widths.get(col_idx).copied().unwrap_or(100.0);
     let cell_rect = Rect::from_min_size(
         pos2(*start_x + x_offset + 4.0, *row_y + 3.0),
-        vec2((w - 8.0).max(16.0), 400.0),
+        vec2((w - 8.0).max(16.0), 28.0),
     );
     let parent = unsafe { &mut **frame.ui_stack.last().unwrap() };
     let mut cell = parent.new_child(
