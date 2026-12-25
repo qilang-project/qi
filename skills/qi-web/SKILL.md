@@ -1,6 +1,6 @@
 ---
 name: qi-web
-description: Build HTTP servers, web applications and real-time UIs in the Qi (奇语) programming language using the qi-web framework — an Express/Fiber-style router with middleware, route groups, path params ({名} syntax), request/response helpers, redirects, binary-safe file sending and static directories (sendfile), chunked streaming, SSE, sessions/signed cookies, Bearer auth, and a Rust-accelerated hot path (~122k RPS). Also covers LiveView-style server-rendered real-time pages (实时块路由带请求, DOM morph patching, structured slot diff, data-click/data-submit/data-change/data-patch bindings, data-hook + data-ignore for third-party JS, 实时异步/实时定时 server-push via per-connection mailboxes, live components, streams, uploads, forms). Use when the user writes Qi web servers, REST APIs, or real-time pages, or asks about 路由, 中间件, handlers, 请求解析, 响应, 发送文件, 静态目录, 会话, 认证, 重定向, LiveView, or 实时页面 in Qi. Requires the qi-lang skill for base language syntax.
+description: Build HTTP servers, web applications and real-time UIs in the Qi (奇语) programming language using the qi-web framework — an Express/Fiber-style router with middleware, route groups, path params ({名} syntax), request/response helpers, redirects, binary-safe file sending and static directories (sendfile), chunked streaming, SSE, sessions/signed cookies, Bearer auth, and a Rust-accelerated hot path. Also covers LiveView-style server-rendered real-time pages (实时块路由带请求, DOM morph patching, structured slot diff, data-click/data-submit/data-change/data-patch bindings, data-hook + data-ignore for third-party JS, 实时异步/实时定时 server-push via per-connection mailboxes, live components, streams, uploads, forms). Use when the user writes Qi web servers, REST APIs, or real-time pages, or asks about 路由, 中间件, handlers, 请求解析, 响应, 发送文件, 静态目录, 会话, 认证, 重定向, LiveView, or 实时页面 in Qi. Requires the qi-lang skill for base language syntax.
 metadata:
   author: qilang
   version: "0.3"
@@ -8,7 +8,7 @@ metadata:
 
 # qi-web — Qi 语言 Web 框架
 
-用 Qi（奇语）写的 HTTP 框架，风格参考 Express / Go Fiber。热路径用 Rust 加速，实测 ~122k RPS（比 Express 快 5.5×）。
+用 Qi（奇语）写的 HTTP 框架，风格参考 Express / Go Fiber。热路径用 Rust 加速。
 
 > **先读 `qi-lang` 技能** 掌握基础语法（保留字地雷、`新建` 结构体字面量、FFI 约定等）。本技能只讲 qi-web 的 API。
 
@@ -56,7 +56,9 @@ metadata:
 同名方法按参数个数重载，跟自由函数一样：`实时块路由带请求` 9/10 参、`实时块路由带参数带消息带准入` 9/10 参、`实时语音路由` 5/6 参，多传一个尾参就是长版本。
 框架内部件（`处理请求` / `输出响应` / `处理连接` …）没有方法形式，冒烟测试里照旧写 `处理请求(应用值, 请求值)`。
 
-对外服务把主机配成 `0.0.0.0`：`运行应用` / `运行应用_异步` / `运行应用_TLS` 都尊重 `配置` 里的主机（同步版曾硬编码 127.0.0.1，已修）。⚠️ 例外：`运行应用_HTTP2` 仍硬编码 127.0.0.1，暂不能对外绑定。
+`运行应用` 里空闲的长连接不占线程，处理函数跑在普通线程上：可以直接查数据库、调大模型、睡眠、流式写、开 WebSocket，卡住的处理函数不会拖慢别的请求。（`运行应用_异步` 现在与它完全相同，只为兼容保留。需要带 `网络::服务连接` 的编译器，即 `2026.12.24-4` 之后的版本。）
+
+对外服务把主机配成 `0.0.0.0`：`运行应用` / `运行应用_TLS` 都尊重 `配置` 里的主机。⚠️ 例外：`运行应用_HTTP2` 仍硬编码 127.0.0.1，暂不能对外绑定。
 
 ## 路由
 
@@ -133,26 +135,18 @@ metadata:
 ```
 
 注册静态文件中间件。任意类型都能发（含二进制），带 MIME 推断 + `Cache-Control` + `Range`。
+JS / CSS / JSON / HTML 每次凭 ETag 确认（没变回 304），图片与字体缓存一年，换内容要换文件名。
 
-⚠️ **目录必须是绝对路径**。给相对路径时「文件存在」那一关会过（它按进程 CWD 找），
-到 sendfile 才被拒（那层只认 `/` 或 `C:\` 开头），浏览器拿到
-`500 Internal Server Error: invalid sendfile path`，而文件明明就在那儿。
-
-```qi
-导入 标准库.操作系统 作为 系统;
-应用值 = 应用值.静态目录("/static", 系统.当前目录() + "/public");
-```
-
-URL 路径也一律 ASCII —— 中文文件名要经百分号编码往返，不值得。
+相对路径按进程的当前目录算，启动时就转成绝对路径。文件名可以有中文、空格和加号。
 
 ## chunked 流式（双向支持）
 
-- **请求侧**：自动识别 `Transfer-Encoding: chunked` 并去分块（如 Caddy h2→h1 转发场景），业务无感。
-- **响应侧**（字节精确，可发二进制）：`流开始(客户端句柄, 状态码, 状态文本, 内容类型)` → 多次 `流发送块(句柄, 字节句柄)` / `流发送文本块(句柄, 文本)` → 发 0 块结束。见 `examples/流式响应.qi`。
+- **请求侧**：自动识别 `Transfer-Encoding: chunked` 并去分块，业务无感。
+- **响应侧**（字节精确，可发二进制）：`流开始(客户端句柄, 状态码, 状态文本, 内容类型)` → 多次 `流发送块(句柄, 字节句柄)` / `流发送文本块(句柄, 文本)` → `流结束(句柄)`，处理函数最后返回状态码为 0 的 `响应`（表示已经自己写完）。见 `examples/实时/流式响应.qi`。
 
 ## SSE 事件流（事件流.qi）
 
-在 chunked 流式之上的 Server-Sent Events；只支持同步 `运行应用`（依赖 `ctx.客户端句柄`）。
+在 chunked 流式之上的 Server-Sent Events（依赖 `ctx.客户端句柄`；HTTP/2 不支持）。
 
 ```qi
 上下文值.SSE开始()                          // 写 text/event-stream 头，返回 <0 失败
@@ -164,11 +158,11 @@ URL 路径也一律 ASCII —— 中文文件名要经百分号编码往返，�
 返回 SSE完成响应();                        // 状态码 0 = handler 已自行写完
 ```
 
-EventSource 断连会自动重连重放——一次性流发 `done` 之类结束事件让前端 `es.close()`。LLM 流式聊天示例 `examples/llm_聊天_SSE.qi`（qi-harness `流式问` 的块回调里直接 `SSE发送`）。
+EventSource 断连会自动重连重放——一次性流发 `done` 之类结束事件让前端 `es.close()`。LLM 流式聊天示例 `examples/实时/llm_聊天_SSE.qi`（qi-harness `流式问` 的块回调里直接 `SSE发送`）。
 
 ## 实时页面（实时页面.qi，LiveView 式）
 
-服务端状态 + WS 事件上行 + **结构化槽位 diff / DOM morph 局部 patch** 下行（焦点/光标/滚动天然保住）。必须同步 `运行应用`；路由路径用 ASCII。
+服务端状态 + WS 事件上行 + **结构化槽位 diff / DOM morph 局部 patch** 下行（焦点/光标/滚动天然保住）。HTTP/2 不支持。
 
 **默认一律优先用 `HTML { ... }` 结构化模板（返回 `HTML块`）配 `实时块路由_*`** —— 自动按上下文防 XSS 转义、支持结构化槽位 diff（改一个数字只发几十字节），**不要再手拼 `片段 = 片段 + "<div>..."` 字符串**。
 
@@ -208,7 +202,7 @@ EventSource 断连会自动重连重放——一次性流发 `done` 之类结束
 ```
 
 - 嵌套组件/片段直接 `{子块}` 或 `{块数组}`；受信任的原始脚本/片段可用 `块加原文(创建片段(), 文本)`。
-- `href`/`src` 里的动态值自动校验协议（拒绝 `javascript:`），无需手工 `转义HTML`。完整语法测试见 `examples/HTML模板语法.qi`。
+- `href`/`src` 里的动态值自动校验协议（拒绝 `javascript:`），无需手工 `转义HTML`。完整语法测试见 `examples/页面/HTML模板语法.qi`。
 
 ### 页面样式与 `<head>` 规范（不要把 `<style>` 拼进 `渲染()`！）
 
@@ -242,7 +236,7 @@ EventSource 断连会自动重连重放——一次性流发 `done` 之类结束
 }
 ```
 
-**真实应用几乎都用 `实时块路由带请求`**（把结构化 diff + 准入 + URL 参数 + 服务端消息 + 自定义 `<head>` 合成一条；9 参省略 `头部函数`，10 参带 `头部函数`）。WS 路径是路由路径 + `/ws`。**路由路径必须 ASCII**（含中文会 panic）。
+**真实应用几乎都用 `实时块路由带请求`**（把结构化 diff + 准入 + URL 参数 + 服务端消息 + 自定义 `<head>` 合成一条；9 参省略 `头部函数`，10 参带 `头部函数`）。WS 路径是路由路径 + `/ws`。
 
 ### 客户端绑定速查
 
@@ -265,7 +259,7 @@ EventSource 断连会自动重连重放——一次性流发 `done` 之类结束
 `data-click` / `data-input`（+`data-debounce`）/ `data-keyup`（+`data-key-filter`、`data-clear-on-key`）/ `data-submit` / `data-confirm`；
 事件参数 `data-value-*`（**写 kebab**：`data-value-card-id` → 载荷键 `cardId`；写成 `data-value-cardId` 会被浏览器小写化而**静默失效**）；
 `data-key` morph 对齐键（必须是跟着数据走的稳定 id，用循环下标等于没 key）；`data-ignore` 跳过子树。
-断线指数退避重连（0.5s→8s），`<body>` 带 `qi-offline`，触发元素等待回帧期间带 `qi-loading`。示例 `examples/实时_计数器.qi`。
+断线指数退避重连（0.5s→8s），`<body>` 带 `qi-offline`，触发元素等待回帧期间带 `qi-loading`。示例 `examples/实时/实时_计数器.qi`。
 
 ## 实时消息（实时消息.qi，服务端主动推）
 
@@ -285,7 +279,7 @@ EventSource 断连会自动重连重放——一次性流发 `done` 之类结束
 - `实时异步` 的闭包在另一个协程里跑，**不要碰状态句柄**；要用的值先在外面取出来捕获进去。
 - 邮箱随连接生灭，句柄单调递增永不复用 → 迟到的定时器安静丢弃，不会打进新连接。
 - 代价：这类连接每 100ms 醒一次查邮箱（不带消息的路由仍是纯阻塞）。
-- 跨连接推送不走这里，用 `实时广播.qi` 的 `频道广播`。示例 `examples/实时_时钟与异步.qi`。
+- 跨连接推送不走这里，用 `实时广播.qi` 的 `频道广播`。示例 `examples/实时/实时_时钟与异步.qi`。
 
 ## 上传（上传.qi，进度 / 校验 / 取消）
 
@@ -302,7 +296,7 @@ HTML { <div data-upload-drop="照片">{上传输入(状态,"照片","选照片")
 
 **安全要点**：服务端独立校验（客户端那道只是体验）；大小按**实际收到的字节**算（size 能谎报）；文件名清洗掉 `..`/分隔符，落盘名是「时间戳_编号_清洗名」，上传方决定不了写到哪；accept 的文件名和 MIME 都可伪造，只挡「选错文件」。
 
-**传输**：WS 文本帧 + base64（多 1/3），复用已鉴权连接。几十 MB 以上建议另开直传端点。示例 `examples/实时_上传.qi`。
+**传输**：WS 文本帧 + base64（多 1/3），复用已鉴权连接。几十 MB 以上建议另开直传端点。示例 `examples/实时/实时_上传.qi`。
 
 ## 表单（表单.qi，校验 / 错误 / 保留输入）
 
@@ -321,7 +315,7 @@ HTML { <form data-change="校验" data-submit="注册">{文本字段(表,"name",
 渲染：`文本/密码/邮箱/数字/多行字段(表, 字段, 标签)`（标签+输入框+错误一次给齐）、`错误块(表,字段)`。
 校验按**字符数**不是字节数；每字段只留第一条错。
 
-**两个必须知道的**：① 错误只在 `动过(表)` 之后才**渲染**（一进页面糊一脸红字很讨厌），但 `表单有错` 一直准。② 错误在 `表单载入` 时**清空**——错误是从值推出来的，不整套重算的话用户改对了红字还挂着。示例 `examples/实时_表单校验.qi`。
+**两个必须知道的**：① 错误只在 `动过(表)` 之后才**渲染**（一进页面糊一脸红字很讨厌），但 `表单有错` 一直准。② 错误在 `表单载入` 时**清空**——错误是从值推出来的，不整套重算的话用户改对了红字还挂着。示例 `examples/实时/实时_表单校验.qi`。
 
 ## 轻路由（实时参数.qi，live_patch / handle_params）
 
@@ -337,7 +331,7 @@ HTML { <a data-patch="?tab=x" href="?tab=x">x</a> }                    // href �
 
 `参数处理函数` 的触发点：首屏 GET（**服务端按真实 URL 直出，不会先渲默认值再跳**）、WS 连上报一次、点 data-patch、前进后退、服务端 push。
 
-**边界**：live_patch 不是 live_navigate —— 目标必须还是这个页面。换页面用 `指令_跳转`。路径可变（路由写 `/board/:id`）。示例 `examples/实时_轻路由.qi`。
+**边界**：live_patch 不是 live_navigate —— 目标必须还是这个页面。换页面用 `指令_跳转`。路径可变（路由写 `/board/:id`）。示例 `examples/实时/实时_轻路由.qi`。
 
 ## 客户端动作（客户端动作.qi，JS commands）
 
@@ -352,7 +346,7 @@ HTML { <button data-js-click={动作值(链)}>展开</button>
 
 操作：`切换显隐/显示/隐藏(动作,选择器)`、`加类/去类/切类(动作,选择器,类名)`、`闪一下(动作,选择器,类名,毫秒)`、`设属性/删属性`、`聚焦/滚动到`、`派发事件(动作,选择器,事件名,载荷JSON)`；`动作值(动作)` 出属性值。**选择器留空 = 触发的那个元素**。同元素再写 `data-click` 就客户端服务端各做各的。服务端下发用 `实时指令(状态, 指令_动作(链))`。
 
-**⚠ 必须知道**：这些改的是 DOM，morph 会把 class/style 同步回服务端版本 —— 展开的菜单下一帧就合上（哪怕那帧跟它无关）。要存活就在元素上写 `data-js-keep`（morph 不再管它的 class/style，代价是服务端也改不动）。示例 `examples/实时_客户端动作.qi`。
+**⚠ 必须知道**：这些改的是 DOM，morph 会把 class/style 同步回服务端版本 —— 展开的菜单下一帧就合上（哪怕那帧跟它无关）。要存活就在元素上写 `data-js-keep`（morph 不再管它的 class/style，代价是服务端也改不动）。示例 `examples/实时/实时_客户端动作.qi`。
 
 ## 实时组件（实时组件.qi，LiveComponent）
 
@@ -378,7 +372,7 @@ HTML { <ul id="msgs" data-ignore></ul> }
 流前插(状态, "msgs", 键, 块)     流删除(状态, "msgs", 键)     流清空(状态, "msgs")
 ```
 
-键就是项的 `data-key`，必须是稳定 id。**列表项内部字段会随状态变**（每项有勾选框）就别用流，用 `对于={}` + 结构化 diff（那条路改一个字段只发一个槽位）。示例 `examples/实时_组件与流.qi`。
+键就是项的 `data-key`，必须是稳定 id。**列表项内部字段会随状态变**（每项有勾选框）就别用流，用 `对于={}` + 结构化 diff（那条路改一个字段只发一个槽位）。示例 `examples/实时/实时_组件与流.qi`。
 
 ### 实时 JSON 轨（接口 live 化）
 
@@ -410,7 +404,7 @@ SSE 只下行：频道能挂 SSE 订阅者，`频道广播 / 频道指令 / 频�
 上行走普通 POST，自己改共享状态再 `频道广播JSON补丁(频道, topic, 旧JSON, 新JSON)`。
 
 差分原语可单独用：`JSON差分(旧, 新)` / `JSON差分按键(旧, 新, "id")` / `JSON应用补丁(原文, 补丁)` / `JSON相等`。
-示例：`examples/实时JSON_计数器.qi`。
+示例：`examples/实时/实时JSON_计数器.qi`。
 
 ## RPC（RPC.qi，Connect 协议 JSON 一元）
 
@@ -424,16 +418,70 @@ Connect 协议 unary + JSON codec（connect-go/connect-es/buf curl 可直连）�
 返回 RPC错误("invalid_argument", "说明");   // → 400 + {"code":…,"message":…}
 ```
 
-错误码映射（Connect 规范子集）：invalid_argument/failed_precondition/out_of_range→400、unauthenticated→401、permission_denied→403、not_found→404、deadline_exceeded→408、already_exists/aborted→409、resource_exhausted→429、unimplemented→501、unavailable→503、其余→500。`application/proto` 请求回 415。示例 `examples/rpc_问候.qi`。
+错误码映射（Connect 规范子集）：invalid_argument/failed_precondition/out_of_range→400、unauthenticated→401、permission_denied→403、not_found→404、deadline_exceeded→408、already_exists/aborted→409、resource_exhausted→429、unimplemented→501、unavailable→503、其余→500。`application/proto` 请求回 415。示例 `examples/协议/rpc_问候.qi`。
+
+## 标准 gRPC（gRPC.qi，HTTP/2 + Protobuf）
+
+`gRPC.qi` 在同一进程里另开一个端口提供标准 gRPC，业务函数收发 JSON，框架按 `.proto` 编解码：
+
+```qi
+应用值 = 应用值.配置gRPC(43929, "协议/账户.proto")
+    .gRPC拦截(鉴权)
+    .gRPC方法("bank.Account/Balance", 查余额)        // 函数(请求JSON): 字符串
+    .gRPC流式方法("bank.Account/Watch", 看余额);     // 函数(请求JSON, 推送): 整数
+
+// 每个方法执行前先过这里，一元和流式都一样；元数据JSON 是请求头，键一律小写
+函数 鉴权(方法全名: 字符串, 请求JSON: 字符串, 元数据JSON: 字符串) : 字符串 {
+    变量 头: 整数 = J.解码(元数据JSON);
+    变量 凭证: 字符串 = J.获取字符串(头, "authorization");
+    J.删除(头);
+    如果 (令牌有效(凭证) == 0) { 返回 RPC错误("unauthenticated", "请先登录"); }
+    返回 请求JSON;   // 可以改写，例如写入验证过的用户 id
+}
+```
+
+- 一元方法 `返回 RPC错误(码, 消息)`、流式方法 `抛出 RPC错误(码, 消息)`，客户端都收到对应的 gRPC 状态码；抛出其他内容是 `INTERNAL`。
+- `gRPC拦截` 只管 gRPC 端口；`双协议` 注册的 HTTP 路由用普通中间件鉴权。
+- `配置gRPCTLS(证书, 私钥)` 启用 TLS；`关闭gRPC反射()` 关闭服务端反射。
+
+## 启动命令行（命令行.qi，端口 / 配置文件 / 子命令）
+
+每个设置声明一次，命令行、环境变量、配置文件、`.env`、默认值、`--help` 和报错都有了。
+不要再手写 `获取环境变量("PORT")` 或循环扫 `进程.参数()`。
+
+```qi
+函数 开服(参: 启动参数): 整数 {
+    运行应用(创建应用().配置(参.取文本("主机"), 参.取整数("端口")))
+    返回 0
+}
+
+函数 入口() {
+    系统.退出程序(创建启动器("我的应用", "一句话说明")
+        .默认地址("127.0.0.1", 8080)              // 主机（HOST）和 端口（PORT）自带
+        .配置文件("app.toml", "APP_CONFIG")       // --配置 / -c，TOML 或 .ini
+        .路径选项("库", "db,d", "APP_DB", "storage.db_path", "app.db", "数据库路径")
+        .开关选项("热重载", "live-reload", "", "server.live_reload", 真, "自动刷新")
+        .仅配置项("密钥", "APP_KEY", "llm.api_key", "")   // 不收命令行，不进帮助
+        .命令("导出", "export", "<文件>", "导出数据", 处理导出)
+        .运行(开服))                              // 没写命令就走它
+}
+```
+
+- 参数依次是：名、英文别名（单个字母写成 `-d`）、环境变量、配置文件位置、默认值、说明；多个别名或环境变量用逗号隔开
+- 顺序：命令行 > 环境变量 > 配置文件 > `.env` > 默认值；`参.来源("端口")` 看值从哪来
+- 取值：`取文本` / `取整数` / `取开关`；命令后面那个参数是 `参.位置`
+- `--端口 80`、`--端口=80`、`-p 80` 都行；开关用 `--无热重载` / `--no-live-reload` 关
+- **写错就报错退出（退出码 2）**：不认识的选项或命令、不是数字的端口、找不到或格式不对的配置文件
+- 测试里用 `.解析(["--端口", "1"])`，问题写在 `.错误`，不打印也不退出
 
 ## 指标（指标.qi，Prometheus / OpenTelemetry）
 
-一行挂上 `/metrics`。指标名按 OTel semconv（点换下划线），Prometheus 直接抓，
+应用已经自带 `/metrics`，**什么都不用写**。指标名按 OTel semconv（点换下划线），Prometheus 直接抓，
 OTel Collector 用 prometheus receiver 抓同一个口转 OTLP —— 一份输出喂两边。
+进程的内存 / CPU / 线程 / 协程那组也在里面。
 
 ```qi
-应用值 = 应用值.挂指标();               // 挂中间件 + /metrics（方法形式不用另外导入 Web.指标）
-应用值 = 应用值.挂指标于("/_metrics");  // 换个路径
+应用值 = 应用值.挂指标于("/_metrics");  // 只在想换路径时才写（老代码里的 挂指标() 照样能用）
 ```
 
 **业务指标**（计数器 / 量表 / 直方图，带标签）：
@@ -482,9 +530,13 @@ Prometheus 那边定的，自己定时要么太勤（白查库）要么太懒（
   会涨 —— 悄悄丢指标比没有指标更坏。
 - 没匹配上任何路由的请求记成 `__unmatched__`。
 
-**默认关。** `/metrics` 里是整张路由表加流量分布，公网裸挂等于把系统结构
-和健康状况一起交出去。没设 `QI_METRICS_TOKEN` 就**连路由都不注册**（统计
-照常跑，配上重启就有）。
+**默认就有，但永远要口令。** `/metrics` 里是整张路由表加流量分布，公网裸挂等于
+把系统结构和健康状况一起交出去。没设 `QI_METRICS_TOKEN` 就现造一个临时口令，启动时
+连同 curl 命令一起打印（重启会换）；长期抓取请设固定口令。
+
+- 口令对，由框架直接回，**不经过应用的中间件**（登录墙、限流都挡不住抓取），也不占路由
+- 没带口令或口令不对，请求照常交给应用 —— 看到的跟没有这个端点时一样
+- 不要就设 `QI_METRICS=off`：不开口子，也不统计
 
 ```bash
 QI_METRICS_TOKEN=$(openssl rand -hex 24) ./你的应用
@@ -502,14 +554,13 @@ scrape_configs:
 
 - **只认 `Authorization: Bearer`，不收 `?t=`** —— 查询串会进 access log、
   进反代日志、进浏览器历史，等于把口令抄好几份到处放。
-- 口令不对一律 **404 不是 401** —— 401 等于回答了「这儿确实有个 /metrics」。
+- 自己挂的路径口令不对一律 **404 不是 401** —— 401 等于回答了「这儿确实有个 /metrics」。
 - 比对走 `定时安全等于`（逐字节比完再判，不提前返回）。
 
 ## 运行统计（运行统计.qi，进程自身 内存 / CPU / 线程 / fd / 协程）
 
 ```qi
 应用值 = 应用值
-    .使用运行统计()          // /metrics 上多出 process_* 那组（要先 挂指标）
     .挂运行统计()            // 同一份数据的 JSON：/stats（挂运行统计于 换路径）
     .运行统计日志(30);       // 可选：每 30 秒往 stderr 打一行 [stats] rss=… cpu=…%
 ```
@@ -519,7 +570,7 @@ scrape_configs:
 `process_open_file_descriptor_count`（Windows 为句柄数）、`process_uptime_seconds`、
 `qi_goroutines`、`qi_coroutines`、`qi_json_handles`（只涨不跌 = 忘了 JSON.删除）、`qi_mailboxes`。
 
-- /stats 与 /metrics **同一把口令**（QI_METRICS_TOKEN、只认 Bearer、404 不 401、没配就不挂）
+- /stats 与 /metrics **同一把口令**（QI_METRICS_TOKEN、只认 Bearer、404 不 401、没配就用同一个临时口令）
 - /stats 多一个 `cpu_percent`：距上次抓取的 CPU 占比，一位小数，首次 0，多核可超 100。
   是瞬时读数，告警用 /metrics 的 `process_cpu_time_seconds_total` 配 rate()
 - /metrics 里 CPU 秒、运行秒截断到整数（注册表量表是整数槽）；要毫秒看 /stats
@@ -634,7 +685,5 @@ await Qi.prefs.save({ currency: 'CNY', color_scheme: 'red_up' });
 ## 已知边界
 
 - handler 必须返回 `响应`，不能返回裸字符串
-- **路由 path 不要含中文**（会 panic），用 ASCII 路径
 - 跨包导入用 destructure：`导入 Web::{创建应用, 文本, ...}`，逐个列出要用的符号；方法不用导入，导入了类型（`应用`/`上下文`/`响应`）就能点出来
 - 结构体字面量一律 `新建 类型{...}`（括号包裹写法已从语言删除，见 qi-lang 技能）
-- 静态目录必须给绝对路径（相对路径会在 sendfile 层 500），见上文「静态目录」

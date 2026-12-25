@@ -235,7 +235,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "qi_examples",
-            "description": "Return verified minimal runnable Qi code templates for a topic (hello, elegance, struct, collections, ergonomics, async, json, llm, annotations, cancel, web, liveview, harness, wasm, diagnostics, business, or list).",
+            "description": "Return verified minimal runnable Qi code templates for a topic (hello, elegance, struct, collections, ergonomics, async, json, llm, annotations, cancel, web, webcli, liveview, cli, kv, graph, harness, wasm, diagnostics, business, multipart, english, or list).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -763,6 +763,7 @@ fn tool_keywords() -> Result<Value, String> {
             "money": "`导入 标准库.货币 作为 货币;` — `货币.金额(\"12.50\", \"USD\")`, `从小数`, `零`, `合计`; methods `加`/`减`/`比较`/`占比` throw when currencies differ, `换算(币种, 汇率)` throws when the rate is not positive, plus `乘`, `小数值`, `数字文本`, `文本`.",
             "typed_database": "`数据库.插入(库, SQL, 参数JSON)` -> `结果<整数, 字符串>` (new row id, 0 if nothing inserted), `更新` -> `结果<整数, 字符串>` (rows), `查行` -> `结果<字符串, 字符串>` (JSON rows for `JSON解码`), `写入` -> `写结果`; build params with `数据库.参数().加文本(..).加整数(..).加小数(..).加空().文本()`.",
             "stream_usage_and_errors": "After `关闭流`, `大模型.用量(会话)` holds the stream's token counts (0 if the server did not report them; config `stream_usage`=\"0\" stops asking). When a stream fails to open or is cut off, `大模型.流错误(会话)` returns the reason.",
+            "web_startup": "qi-web apps declare port, config file, options, and subcommands once with `Web.命令行` (`创建启动器`); see qi_examples topic `webcli`. `/metrics` needs no code: set `QI_METRICS_TOKEN`, or `QI_METRICS=off` to disable it.",
             "logical_ops": "`且` (`&&`), `或` (`||`), `非` (`!`).",
             "string_interpolation": "`\"你好，${名字}！\"` (arbitrary expression inside `${...}`)."
         }
@@ -959,7 +960,7 @@ fn tool_examples(args: &Value) -> Result<Value, String> {
         ),
         (
             "json",
-            "Compile-time JSON编码 / JSON解码 with expected-type inference (omitting ::<T>)",
+            "Compile-time JSON编码 / JSON解码 with expected-type inference (omitting ::<T>), and 尝试JSON解码 for untrusted input",
             r#"包 主程序
 
 结构体 任务 {
@@ -980,6 +981,13 @@ fn tool_examples(args: &Value) -> Result<Value, String> {
     打印行(文本)
     变量 还原: 任务 = JSON解码(文本)
     打印行(还原的标题)
+
+    // 外来数据用 尝试JSON解码：缺字段或类型不对会说明是哪个字段
+    变量 结果值: 结果<任务, 字符串> = 尝试JSON解码(`{"标题": 7}`)
+    匹配 结果值 {
+        成(值) => 打印行(值.标题),
+        败(原因) => 打印行("数据不对：${原因}"),
+    }
 }
 "#,
         ),
@@ -1055,7 +1063,7 @@ fn tool_examples(args: &Value) -> Result<Value, String> {
         ),
         (
             "web",
-            "qi-web chained routing API returning 响应 (avoid common ports like 3000/8000/8080)",
+            "qi-web chained routing API returning 响应 (avoid common ports like 3000/8000/8080); /metrics is served automatically behind QI_METRICS_TOKEN",
             r#"包 主程序
 
 导入 Web::{应用, 上下文, 响应, 创建应用, 文本, JSON}
@@ -1076,12 +1084,111 @@ fn tool_examples(args: &Value) -> Result<Value, String> {
 "#,
         ),
         (
+            "webcli",
+            "qi-web startup settings (Web.命令行): each option declared once, read from flags, environment, config file, .env, or default, with --help and subcommands",
+            r#"包 主程序
+
+导入 标准库.操作系统 作为 系统
+导入 Web::{上下文, 响应, 创建应用, 文本}
+导入 Web.命令行::{启动参数, 创建启动器}
+
+函数 首页(上下文值: 上下文): 响应 => 文本("你好")
+
+函数 开服(参: 启动参数): 整数 {
+    创建应用()
+        .配置(参.取文本("主机"), 参.取整数("端口"))
+        .获取("/", 首页)
+        .运行()
+    返回 0
+}
+
+函数 导出(参: 启动参数): 整数 {
+    打印行("从 ${参.取文本("库")} 导出到 ${参.位置}")
+    返回 0
+}
+
+// 优先级：命令行 > 环境变量 > 配置文件 > .env > 默认值
+函数 入口() {
+    系统.退出程序(创建启动器("我的应用", "一句话说明")
+        .默认地址("127.0.0.1", 43723)
+        .配置文件("app.toml", "APP_CONFIG")
+        .路径选项("库", "db,d", "APP_DB", "storage.db_path", "app.db", "数据库路径")
+        .命令("导出", "export", "<文件>", "导出数据", 导出)
+        .运行(开服))
+}
+"#,
+        ),
+        (
+            "cli",
+            "qi-cli command tree with chained builders, arguments, and generated help",
+            r#"包 主程序
+
+导入 CLI
+
+函数 执行问候(上下文值: CLI.上下文): 整数 {
+    变量 名字 = 上下文值.值("名字")
+    如果 名字.为空 { 名字 = "世界" }
+    打印行("你好，${名字}！")
+    返回 0
+}
+
+函数 入口() {
+    变量 问候命令 = CLI.创建命令("问候")
+        .简介("向某人打招呼")
+        .添加参数(CLI.创建参数("名字").帮助("要问候的名字"))
+        .处理(执行问候)
+
+    CLI.创建应用("工具箱")
+        .版本("1.0.0")
+        .简介("一个 Qi CLI 示例")
+        .添加命令(问候命令)
+        .执行()
+}
+"#,
+        ),
+        (
+            "kv",
+            "qi-kv embedded key-value store: open, put, get, close",
+            r#"包 主程序
+
+导入 KV::{开库, 键值库}
+
+函数 入口() {
+    变量 库 = 开库("数据.kv")
+    如果 库.可用() == 0 {
+        打印行("打不开")
+        返回
+    }
+    库 = 库.放("名字", "小奇").放("城市", "成都")
+    打印行(库.取("名字"))
+    库.关()
+}
+"#,
+        ),
+        (
+            "graph",
+            "qi-graph embedded property graph: idempotent nodes and edges, property reads, neighborhood view",
+            r#"包 主程序
+
+导入 Graph::{开图, 图库}
+
+函数 入口() {
+    变量 库: 图库 = 开图("图.kv")
+        .设节点("张三", `["人"]`, `{"年龄":30}`)
+        .设节点("李四", `["人"]`, `{"年龄":28}`)
+        .设边("认识", "张三", "李四", `{"since":2022}`)
+    打印行("张三 ${库.取属性整数("张三", "年龄")} 岁")
+    打印(库.格式化邻域("张三", 2))
+    库.关()
+}
+"#,
+        ),
+        (
             "liveview",
             "qi-web LiveView using HTML{} structured block template, static CSS in <head>, and server timer push",
             r#"包 主程序
 
 导入 标准库.JSON 作为 J
-导入 标准库.操作系统 作为 系统
 导入 Web::{
     应用, 上下文, HTML块, 创建应用,
     实时块路由带请求, 实时定时, 实时指令, 指令_标题
@@ -1135,7 +1242,7 @@ fn tool_examples(args: &Value) -> Result<Value, String> {
     打印行("实时页 http://${主机}:${端口}/")
     创建应用()
         .配置(主机, 端口)
-        .静态目录("/static", 系统.当前目录() + "/static")
+        .静态目录("/static", "static")
         .实时块路由带请求("/", 订阅载荷, 准入, 初始状态,
             渲染, 处理事件, 处理参数, 处理消息, 页面头部)
         .运行()
@@ -1435,6 +1542,24 @@ mod tests {
         assert!(mods
             .iter()
             .any(|m| m["module"] == "标准库.文件" && m["pure_qi_impl"] == true));
+    }
+
+    #[test]
+    fn example_topics_are_all_advertised() {
+        let listed = tool_examples(&json!({ "topic": "list" })).unwrap();
+        let tools = tool_definitions();
+        let described = tools
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "qi_examples")
+            .and_then(|t| t["description"].as_str())
+            .unwrap()
+            .to_string();
+        for item in listed["topics"].as_array().unwrap() {
+            let topic = item["topic"].as_str().unwrap();
+            assert!(described.contains(topic), "{topic} is not advertised");
+        }
     }
 
     #[test]

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 把这四个技能装进 Claude Code / Codex / 任何读 SKILL.md 的 agent。
+# 把这些技能装进 Claude Code / Codex / 任何读 SKILL.md 的 agent。
 #
 # Claude Code 用户其实不用跑这个脚本 —— 用插件市场更好（能升级、能卸载）：
 #   /plugin marketplace add qilang-project/qi
