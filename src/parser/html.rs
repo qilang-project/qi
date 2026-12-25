@@ -21,10 +21,39 @@ enum DynamicContext {
     Key,
 }
 
+/// A template replaced by its generated call: byte ranges before and after.
+struct Replacement {
+    source_start: usize,
+    source_end: usize,
+    output_start: usize,
+    output_end: usize,
+}
+
 pub fn rewrite_html_templates(source: &str) -> Result<(String, bool), String> {
+    let (out, replacements) = rewrite_with_replacements(source)?;
+    Ok((out, !replacements.is_empty()))
+}
+
+/// Maps an offset in the rewritten source (what AST spans use) back to `source`.
+/// Offsets inside a template map to where the template starts.
+pub fn original_offset(source: &str, offset: usize) -> usize {
+    if !source.contains("HTML") {
+        return offset;
+    }
+    let Ok((_, replacements)) = rewrite_with_replacements(source) else {
+        return offset;
+    };
+    match replacements.iter().rfind(|r| r.output_start <= offset) {
+        None => offset,
+        Some(r) if offset < r.output_end => r.source_start,
+        Some(r) => r.source_end + (offset - r.output_end),
+    }
+}
+
+fn rewrite_with_replacements(source: &str) -> Result<(String, Vec<Replacement>), String> {
     let mut out = String::with_capacity(source.len());
     let mut i = 0usize;
-    let mut found = false;
+    let mut replacements = Vec::new();
     while i < source.len() {
         // 快进：下面每个分支都只可能从 `H`（HTML{）、`_`（__qi_html 保留名）、
         // 引号或 `/`（注释）开头，其余字符一律原样照抄。原先是逐字符把 10 个
@@ -60,6 +89,7 @@ pub fn rewrite_html_templates(source: &str) -> Result<(String, bool), String> {
                 .map_err(|e| format_html_error(source, open, e))?;
             let plan = serde_json::to_string(&parsed.plan.to_string())
                 .map_err(|e| format!("HTML 模板计划编码失败: {e}"))?;
+            let output_start = out.len();
             out.push_str("__qi_html模板(");
             out.push_str(&plan);
             out.push_str(", [");
@@ -75,8 +105,13 @@ pub fn rewrite_html_templates(source: &str) -> Result<(String, bool), String> {
                 .collect::<Vec<_>>();
             out.push_str(&wrapped.join(", "));
             out.push_str("])");
+            replacements.push(Replacement {
+                source_start: i,
+                source_end: parsed.end,
+                output_start,
+                output_end: out.len(),
+            });
             i = parsed.end;
-            found = true;
             continue;
         }
 
@@ -105,7 +140,7 @@ pub fn rewrite_html_templates(source: &str) -> Result<(String, bool), String> {
         out.push(ch);
         i += ch.len_utf8();
     }
-    Ok((out, found))
+    Ok((out, replacements))
 }
 
 fn is_html_runtime_source(source: &str) -> bool {
@@ -784,6 +819,19 @@ fn is_void_element(tag: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn maps_rewritten_offsets_back_to_the_source() {
+        let src = "变量 甲 = HTML { <p>{标题}</p> };\n变量 乙 = HTML { <b>x</b> };\n目标();\n";
+        let (out, _) = rewrite_html_templates(src).unwrap();
+        for needle in ["变量 甲", "变量 乙", "目标"] {
+            let mapped = original_offset(src, out.find(needle).unwrap());
+            assert_eq!(mapped, src.find(needle).unwrap(), "{needle}");
+        }
+        let inside = out.find("__qi_html正文值").unwrap();
+        assert_eq!(original_offset(src, inside), src.find("HTML").unwrap());
+        assert_eq!(original_offset("变量 x = 1;", 7), 7);
+    }
 
     #[test]
     fn rewrites_nested_html() {

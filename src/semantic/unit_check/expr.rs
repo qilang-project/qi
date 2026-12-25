@@ -408,6 +408,15 @@ impl UnitChecker {
             }
             other => self.infer_expr(other),
         };
+        if let (Some(t), Some(v)) = (&target_ty, &val_ty) {
+            self.report_scalar_fed_to_struct(
+                t,
+                v,
+                || "赋值目标类型是".to_string(),
+                "赋的值",
+                a.span,
+            );
+        }
         if let (Some(t), Some(v), true) = (&target_ty, &val_ty, val_is_lit) {
             if !families_compatible(t, v) {
                 self.report(TypeError::TypeMismatch {
@@ -696,6 +705,17 @@ impl UnitChecker {
                         });
                         continue;
                     }
+                    if !sig.params[i].is_variadic
+                        && self.report_scalar_fed_to_struct(
+                            &pt,
+                            &a,
+                            || format!("函数 '{}' 第 {} 个参数期望", nm, i + 1),
+                            "实参",
+                            span,
+                        )
+                    {
+                        continue;
+                    }
                 }
 
                 // 其余：只对字面量来源的实参做家族比对（句柄惯用法沉默）
@@ -766,9 +786,7 @@ impl UnitChecker {
 
         // 值接收者：obj.方法(...)
         let obj_ty = self.infer_expr(&mc.object);
-        for a in &mc.arguments {
-            self.infer_expr(a);
-        }
+        let arg_tys: Vec<Inferred> = mc.arguments.iter().map(|a| self.infer_expr(a)).collect();
         if let Some(receiver) = &obj_ty {
             self.check_method_exists(mc, receiver, method);
         }
@@ -813,6 +831,30 @@ impl UnitChecker {
                             });
                             return None;
                         }
+                        // 恰好一个候选时才比对「标量当结构体」
+                        let mut matched = overloads.iter().filter(|s| s.accepts_arity(n));
+                        if let (Some(sig), None) = (matched.next(), matched.next()) {
+                            let old = std::mem::replace(
+                                &mut self.current_type_params,
+                                sig.type_params.iter().cloned().collect(),
+                            );
+                            for (i, (p, at)) in sig.params.iter().zip(&arg_tys).enumerate() {
+                                let formal = p
+                                    .type_annotation
+                                    .as_ref()
+                                    .and_then(|t| self.resolve_type_node(t));
+                                if let (Some(pt), Some(a), false) = (&formal, at, p.is_variadic) {
+                                    self.report_scalar_fed_to_struct(
+                                        pt,
+                                        a,
+                                        || format!("方法 '{}' 第 {} 个参数期望", method, i + 1),
+                                        "实参",
+                                        mc.span,
+                                    );
+                                }
+                            }
+                            self.current_type_params = old;
+                        }
                         // 返回类型：元数匹配的候选一致才采信
                         let mut ret: Option<Inferred> = None;
                         for sig in overloads.iter().filter(|s| s.accepts_arity(n)) {
@@ -853,6 +895,34 @@ impl UnitChecker {
         }
     }
 
+    /// `包.函数(...)` 的「标量当结构体」检查；调用方保证函数名全单元唯一且非泛型。
+    fn check_qualified_struct_args(
+        &mut self,
+        name: &str,
+        sig: &FnSig,
+        arg_tys: &[Inferred],
+        span: crate::lexer::Span,
+    ) {
+        if !sig.accepts_arity(arg_tys.len()) {
+            return;
+        }
+        for (i, (p, at)) in sig.params.iter().zip(arg_tys).enumerate() {
+            let formal = p
+                .type_annotation
+                .as_ref()
+                .and_then(|t| self.resolve_type_node(t));
+            if let (Some(pt), Some(a), false) = (&formal, at, p.is_variadic) {
+                self.report_scalar_fed_to_struct(
+                    pt,
+                    a,
+                    || format!("函数 '{}' 第 {} 个参数期望", name, i + 1),
+                    "实参",
+                    span,
+                );
+            }
+        }
+    }
+
     /// 「模块名/包别名/类型名 . 方法」限定调用的解析（实参已由调用方推断）。
     pub(super) fn check_qualified_call(
         &mut self,
@@ -867,7 +937,9 @@ impl UnitChecker {
         if !self.mod_alias.contains_key(receiver) && self.opaque_aliases.contains(receiver) {
             if let Some(overloads) = self.fn_table.get(method) {
                 if overloads.len() == 1 && overloads[0].type_params.is_empty() {
-                    return overloads[0].ret.clone();
+                    let sig = overloads[0].clone();
+                    self.check_qualified_struct_args(method, &sig, arg_tys, span);
+                    return sig.ret;
                 }
             }
             return None;
@@ -895,9 +967,11 @@ impl UnitChecker {
         //    collect_programs 进入编译单元 → 查合并函数表；miss 沉默（可能是再导出）
         if self.opaque_aliases.contains(receiver) || self.pkg_names.contains(receiver) {
             if let Some(overloads) = self.fn_table.get(method) {
-                // 只取返回类型（限定路径不做元数/类型硬校验：跨包重名合并有歧义）
+                // 只取返回类型 + 「标量当结构体」（不做元数/家族校验：跨包重名合并有歧义）
                 if overloads.len() == 1 && overloads[0].type_params.is_empty() {
-                    return overloads[0].ret.clone();
+                    let sig = overloads[0].clone();
+                    self.check_qualified_struct_args(method, &sig, arg_tys, span);
+                    return sig.ret;
                 }
             }
             return None;
@@ -1060,6 +1134,15 @@ impl UnitChecker {
                     );
                     let known_field_ty = self.resolve_type_node(ft);
                     self.current_type_params = old;
+                    if let (Some(ft), Some(vt)) = (&known_field_ty, vt) {
+                        self.report_scalar_fed_to_struct(
+                            ft,
+                            vt,
+                            || format!("结构体 '{}' 字段 '{}' 声明为", sl.struct_name, fv.name),
+                            "字段值",
+                            fv.span,
+                        );
+                    }
                     // 只对字面量来源的字段值做家族比对（句柄惯用法沉默）
                     if !self.is_literal_origin(&fv.value) {
                         continue;

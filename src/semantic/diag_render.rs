@@ -134,7 +134,7 @@ pub fn render_diagnostic_line(
     // span (0,0) = 该错误类还没接真实位置 → 只给文件名
     match location {
         Some((path, source)) if !(span.start == 0 && span.end == 0) => {
-            let (line, column) = crate::parser::span::offset_to_line_col(source, span.start);
+            let (line, column) = span_line_col(source, span);
             format!(
                 "{}：{}:{}:{} {}",
                 severity,
@@ -147,6 +147,13 @@ pub fn render_diagnostic_line(
         Some((path, _)) => format!("{}：{} {}", severity, display_path(path), text),
         None => format!("{}：{}", severity, text),
     }
+}
+
+/// 把 AST span 换算成**原文件**的行列。`HTML { … }` 在解析前会被改写成更长的调用，
+/// span 是改写后文本的偏移，直接拿去数原文件的行会指到别处。
+pub(crate) fn span_line_col(source: &str, span: Span) -> (usize, usize) {
+    let offset = crate::parser::html::original_offset(source, span.start);
+    crate::parser::span::offset_to_line_col(source, offset)
 }
 
 /// 在当前目录底下的文件显示相对路径（`e1.qi:3:15`），否则原样。
