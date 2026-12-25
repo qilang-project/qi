@@ -108,9 +108,14 @@ jobs:
       - run: make -j3 --output-sync=target wasm grpc fuzz
       # 没装 Rust 的机器用的是发行版的 wasi-libc，比 Rust 自带的老得多，缺的符号要在链接时才看得出来
       - run: |
+          set -o pipefail
           sudo apt-get install -y wasi-libc
-          QI_WASM_SYSROOT=/usr/lib/wasm32-wasi QI_RUNTIME_LIB=$PWD/qi-runtime/target/release/libqi_runtime.a \
-            bash tests/wasm/断言.sh target/release/qi
+          export QI_WASM_SYSROOT=/usr/lib/wasm32-wasi
+          export QI_RUNTIME_LIB=$PWD/qi-runtime/target/release/libqi_runtime.a
+          export QI_WASM_RUNTIME_LIB=$PWD/qi-runtime/wasm/target/wasm32-wasip1/release/libqi_runtime_wasm.a
+          bash tests/wasm/断言.sh "$PWD/target/release/qi" | tee /tmp/wasi-libc.log
+          # 缺东西时脚本会跳过并返回 0，这里必须真跑过
+          grep -q '通过$' /tmp/wasi-libc.log
 
   clippy:
     name: Clippy (lib)
