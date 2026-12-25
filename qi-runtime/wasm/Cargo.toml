@@ -8,7 +8,7 @@
 
 [package]
 name = "qi-runtime-wasm"
-version = "2026.12.25-1"
+version = "2026.12.25-2"
 edition = "2021"
 license-file = "../../LICENSE"
 description = "Qi 语言 WebAssembly 运行时（wasm32-wasip1）—— 复用主运行时的纯计算模块"
