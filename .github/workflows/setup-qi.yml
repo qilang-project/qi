@@ -1,0 +1,44 @@
+name: setup-qi
+
+# The action other repos install Qi with. Runs only when it or the installer changes.
+on:
+  pull_request:
+    paths:
+      - .github/actions/setup-qi/**
+      - .github/workflows/setup-qi.yml
+      - scripts/install.sh
+  push:
+    branches: [main]
+    paths:
+      - .github/actions/setup-qi/**
+      - .github/workflows/setup-qi.yml
+      - scripts/install.sh
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    name: Install (${{ matrix.os }}, ${{ matrix.version }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        version: [latest, 2026.12.24-4]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-qi
+        id: qi
+        with:
+          version: ${{ matrix.version }}
+      - name: Compile and run a program
+        shell: bash
+        run: |
+          printf '包 主程序;\n导入 标准库.输入输出 作为 IO;\n函数 入口() { IO.打印行("你好 qi"); }\n' > hi.qi
+          test "$(qi run hi.qi | tail -1)" = "你好 qi"
+      - name: Pinned version is the one installed
+        if: matrix.version != 'latest'
+        shell: bash
+        run: grep -F "${{ matrix.version }}" <<< "${{ steps.qi.outputs.version }}"
