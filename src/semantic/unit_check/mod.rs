@@ -428,17 +428,24 @@ fn literal_direct_type(node: &AstNode) -> Inferred {
     }
 }
 
+/// Suffix of every "scalar where a struct is required" diagnostic; `is_hard_error` keys on it.
+const NEEDS_STRUCT_NOTE: &str = "（这里要的是结构体）";
+
 /// 对外入口：一次分析整个编译单元（entry + 所有被导入模块），返回结构化错误列表。
 /// 「硬错」：**证明是错**的那一类，跟 QI_TYPECHECK 档位无关，一律拦下。
 ///
-/// 目前只有一条：已知结构体喂给标量形参（取查询(上下文值, "k") 这种）。
-/// 它零误报 —— 只认本单元声明过的结构体名，泛型参数和没见过的名字都放过 ——
+/// 两条，互为反面：
+/// - 已知结构体喂给标量形参（取查询(上下文值, "k") 这种）；
+/// - 标量喂给要结构体的位置（把 字符串 传给 HTML块 形参；整数除外，见句柄惯用法）。
+///
+/// 都只认本单元声明过的结构体名，泛型参数和没见过的名字都放过 ——
 /// 所以没有理由只给个警告让人一路带到线上。
 ///
 /// 别的检查仍然是度量性质（默认不跑，QI_TYPECHECK=1 打印、strict 才致命）：
 /// 仓库里还有一批历史写法过不了，现在就全上会让所有项目当场编不过。
 pub fn is_hard_error(e: &TypeError) -> bool {
-    matches!(e, TypeError::TypeMismatch { actual, .. } if actual.starts_with("实参却是结构体"))
+    matches!(e, TypeError::TypeMismatch { actual, .. }
+        if actual.starts_with("实参却是结构体") || actual.ends_with(NEEDS_STRUCT_NOTE))
 }
 
 /// 只跑硬错那一档。编译路径每次都调它 —— 比全量检查便宜，且零误报。
@@ -789,6 +796,47 @@ impl UnitChecker {
             }
             _ => false,
         }
+    }
+
+    /// 上一条的反面：目标位置要**本单元声明过的结构体**，给的却是标量 —— 必错，
+    /// 而且比上一条更危险：运行时把字符串内容当字段指针读，进程段错误。真事：
+    /// `页面框("标题", 渲染块(HTML { … }))`，形参是 HTML块，实参是 字符串，
+    /// 注册中心一有人打开登录页就崩。跟来源有没有把握无关，一律报。
+    pub(super) fn report_scalar_fed_to_struct(
+        &mut self,
+        target: &TypeNode,
+        actual: &TypeNode,
+        place: impl FnOnce() -> String,
+        value_label: &str,
+        span: crate::lexer::Span,
+    ) -> bool {
+        let TypeNode::CustomType(nm) = target else {
+            return false;
+        };
+        // 整数族沉默：结构体指针存进 整数 变量再传，是能跑的历史写法（句柄惯用法）。
+        let is_handle_like = matches!(
+            actual,
+            TypeNode::BasicType(
+                BasicType::Int | BasicType::Long | BasicType::Short | BasicType::Byte
+            )
+        );
+        if is_handle_like
+            || type_family(actual) == TypeFamily::Silent
+            || !is_known_struct_name(nm, &self.struct_table, &self.current_type_params)
+        {
+            return false;
+        }
+        self.report(TypeError::TypeMismatch {
+            expected: format!("{} {}", place(), format_type_display(target)),
+            actual: format!(
+                "{}却是 {}{}",
+                value_label,
+                format_type_display(actual),
+                NEEDS_STRUCT_NOTE
+            ),
+            span,
+        });
+        true
     }
 
     pub(super) fn is_literal_origin(&self, node: &AstNode) -> bool {
@@ -1298,6 +1346,15 @@ impl UnitChecker {
             .as_deref()
             .map(|e| self.is_literal_origin(e))
             .unwrap_or(false);
+        if let (Some(dt), Some(it)) = (&decl_ty, &init_ty) {
+            self.report_scalar_fed_to_struct(
+                dt,
+                it,
+                || format!("变量 `{}` 声明为", d.name),
+                "初值",
+                d.span,
+            );
+        }
         if let (Some(dt), Some(it), true) = (&decl_ty, &init_ty, reportable) {
             if !families_compatible(dt, it) {
                 self.report(TypeError::TypeMismatch {
@@ -1385,6 +1442,19 @@ impl UnitChecker {
             self.check_match_value_position(val, "返回表达式", s.span);
         }
         let val_ty = s.value.as_deref().and_then(|v| self.infer_expr(v));
+        if let (Some(decl), Some(actual)) = (self.curr_ret.clone(), val_ty.clone()) {
+            let target = match &decl {
+                TypeNode::FutureType(inner) => inner.as_ref(),
+                t => t,
+            };
+            self.report_scalar_fed_to_struct(
+                target,
+                &actual,
+                || "函数返回类型声明为".to_string(),
+                "返回值",
+                s.span,
+            );
+        }
         // 只对字面量来源的返回值做家族比对（句柄惯用法沉默）
         if !s
             .value

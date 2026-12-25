@@ -1194,7 +1194,7 @@ fn locate_error(message: &str, file: &str, span: crate::lexer::Span) -> String {
     let shown = crate::semantic::diag_render::display_path(file);
     match std::fs::read_to_string(file) {
         Ok(source) => {
-            let (line, column) = crate::parser::span::offset_to_line_col(&source, span.start);
+            let (line, column) = crate::semantic::diag_render::span_line_col(&source, span);
             format!("{shown}:{line}:{column} {message}")
         }
         Err(_) => format!("{shown} {message}"),

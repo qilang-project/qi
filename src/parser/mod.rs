@@ -3,7 +3,7 @@
 mod asi;
 pub mod ast;
 pub mod error;
-mod html;
+pub(crate) mod html;
 mod literal_scan;
 pub mod multilingual;
 pub use literal_scan::{
