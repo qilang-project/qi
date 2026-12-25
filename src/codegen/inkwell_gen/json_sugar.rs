@@ -3,6 +3,7 @@
 //!   `选项<T>`、`数组<整数/浮点数/字符串/布尔/结构体>`）、顶层 `数组<T>`、标量与无载荷枚举。
 //! - `JSON解码::<T>(文本) -> T`：支持结构体与 `数组<T>`，自动 `JSON.解码` + `JSON.删除`，
 //!   零句柄泄漏、零 RC 泄漏。
+//! - `尝试JSON解码::<T>(文本) -> 结果<T, 字符串>`：缺字段、类型不符、非法 JSON 都走 `败(原因)`。
 //!
 //! 实现复用与 `询问::<T>` / `解码为::<T>` 相同的「延迟合成辅助函数（待合成询问 队列）」机制。
 
@@ -14,8 +15,8 @@ use crate::parser::ast::{
     BasicType, BinaryExpression, BinaryOperator, DictCreateExpression, DictionaryType,
     ExpressionStatement, FieldAccessExpression, ForStatement, FunctionCallExpression,
     FunctionDeclaration, IdentifierExpression, IfStatement, LiteralExpression, LiteralValue,
-    MatchArm, MatchExpression, MatchPattern, MethodCallExpression, Parameter, ReturnStatement,
-    TypeNode, VariableDeclaration, Visibility, WhileStatement,
+    MatchArm, MatchExpression, MatchPattern, MethodCallExpression, Parameter, ResultType,
+    ReturnStatement, TypeNode, VariableDeclaration, Visibility, WhileStatement,
 };
 
 fn id(name: &str) -> AstNode {
@@ -1582,5 +1583,171 @@ impl<'ctx> CodegenBackend<'ctx> {
                 other
             )),
         }
+    }
+
+    /// JSON Schema subset describing `ty`, consumed by the runtime's `JSON.校验`.
+    fn json_shape_schema(&self, ty: QiType, depth: u32) -> Result<String, String> {
+        if depth > 8 {
+            return Err("尝试JSON解码：结构体嵌套超过 8 层（疑似自引用）".to_string());
+        }
+        let quote = |s: &str| serde_json::to_string(s).unwrap_or_else(|_| "\"\"".to_string());
+        Ok(match ty {
+            QiType::Int => "{\"type\":\"integer\"}".to_string(),
+            QiType::Float => "{\"type\":\"number\"}".to_string(),
+            QiType::String => "{\"type\":\"string\"}".to_string(),
+            QiType::Bool => "{\"type\":\"boolean\"}".to_string(),
+            QiType::Array(elem) => format!(
+                "{{\"type\":\"array\",\"items\":{}}}",
+                self.json_shape_schema(json_elem_type(elem)?, depth + 1)?
+            ),
+            QiType::Dict(_) => {
+                let (_, value) = ty
+                    .dict_key_val()
+                    .ok_or_else(|| "尝试JSON解码：字典类型未登记".to_string())?;
+                format!(
+                    "{{\"type\":\"object\",\"additionalProperties\":{}}}",
+                    self.json_shape_schema(json_elem_type(value)?, depth + 1)?
+                )
+            }
+            QiType::Enum(idx) | QiType::BoxedEnum(idx) => {
+                if let Some(inner) = self.option_inner_type(idx) {
+                    return Ok(nullable(self.json_shape_schema(inner, depth + 1)?));
+                }
+                let info = self
+                    .symbol
+                    .enum_def
+                    .get(idx as usize)
+                    .ok_or_else(|| "尝试JSON解码：枚举未登记".to_string())?;
+                if info.boxed {
+                    return Err(format!(
+                        "尝试JSON解码：暂不支持带载荷枚举「{}」，请改用 JSON解码",
+                        info.name
+                    ));
+                }
+                let names: Vec<String> = info.variant.iter().map(|v| quote(&v.name)).collect();
+                format!("{{\"type\":\"string\",\"enum\":[{}]}}", names.join(","))
+            }
+            QiType::Struct(idx) => {
+                let info = self
+                    .symbol
+                    .struct_def
+                    .get(idx as usize)
+                    .ok_or_else(|| "尝试JSON解码：结构体未登记".to_string())?;
+                let mut properties = Vec::new();
+                let mut required = Vec::new();
+                for (i, (name, ty)) in info.field_name.iter().zip(&info.field_types).enumerate() {
+                    let mut schema = self.json_shape_schema(*ty, depth + 1)?;
+                    let is_option = matches!(ty, QiType::Enum(e) | QiType::BoxedEnum(e)
+                        if self.option_inner_type(*e).is_some());
+                    if is_option {
+                        // already nullable, and may be absent
+                    } else if info.field_optional.get(i).copied().unwrap_or(false) {
+                        schema = nullable(schema);
+                    } else {
+                        required.push(quote(name));
+                    }
+                    properties.push(format!("{}:{}", quote(name), schema));
+                }
+                format!(
+                    "{{\"type\":\"object\",\"properties\":{{{}}},\"required\":[{}]}}",
+                    properties.join(","),
+                    required.join(",")
+                )
+            }
+            other => return Err(format!("尝试JSON解码：暂不支持类型 {:?}", other)),
+        })
+    }
+
+    /// `尝试JSON解码::<T>(文本) -> 结果<T, 字符串>`: checks the text against T's shape first,
+    /// so a missing or mistyped field is `败("字段：原因")` instead of a silent 0 / "".
+    pub(super) fn register_try_json_decode(
+        &mut self,
+        call: &FunctionCallExpression,
+    ) -> Result<FunctionCallExpression, String> {
+        if call.arguments.len() != 1 {
+            return Err("尝试JSON解码::<T>(文本) 需要正好 1 个字符串实参".to_string());
+        }
+        let target = self.symbol.resolve_type(&call.type_arguments[0]);
+        let schema = self.json_shape_schema(target, 0)?;
+        let decode = self.register_json_decode(&FunctionCallExpression {
+            module_qualifier: None,
+            callee: "JSON解码".to_string(),
+            type_arguments: call.type_arguments.clone(),
+            arguments: vec![id("__文本")],
+            span: Default::default(),
+        })?;
+        let fn_name = decode.callee.replacen("__JSON解码", "__尝试JSON解码", 1);
+        let rewritten = FunctionCallExpression {
+            module_qualifier: None,
+            callee: fn_name.clone(),
+            type_arguments: vec![],
+            arguments: call.arguments.clone(),
+            span: call.span,
+        };
+        if self.synthesized_asks.contains(&fn_name) {
+            return Ok(rewritten);
+        }
+        let return_value = |value: AstNode| {
+            AstNode::ReturnStmt(ReturnStatement {
+                value: Some(Box::new(value)),
+                span: Default::default(),
+            })
+        };
+        let string_ty = || TypeNode::BasicType(BasicType::String);
+        let ok_type = self
+            .qi_type_to_type_node(target)
+            .ok_or_else(|| "尝试JSON解码：目标类型无法表示".to_string())?;
+        let body = vec![
+            var_decl(
+                "__错",
+                string_ty(),
+                mcall(id("JSON"), "校验", vec![id("__文本"), str_lit(&schema)]),
+                false,
+            ),
+            AstNode::IfStmt(IfStatement {
+                condition: Box::new(binop(id("__错"), BinaryOperator::Ne, str_lit(""))),
+                then_branch: vec![return_value(fcall("败", vec![id("__错")]))],
+                else_branch: None,
+                span: Default::default(),
+            }),
+            return_value(fcall("成", vec![AstNode::CallExpr(decode)])),
+        ];
+        let f = FunctionDeclaration {
+            name: fn_name.clone(),
+            type_params: vec![],
+            parameters: vec![param("__文本", string_ty())],
+            return_type: Some(TypeNode::ResultType(ResultType {
+                ok_type: Box::new(ok_type),
+                err_type: Box::new(string_ty()),
+            })),
+            body,
+            visibility: Visibility::Private,
+            is_inline: false,
+            is_async: false,
+            annotations: vec![],
+            span: Default::default(),
+        };
+        self.declare_fn_proto(&f)?;
+        self.pending_asks.push((f, self.current_pkg.clone()));
+        self.synthesized_asks.insert(fn_name);
+        Ok(rewritten)
+    }
+}
+
+/// Marks a schema produced by `json_shape_schema` as accepting null.
+fn nullable(mut schema: String) -> String {
+    schema.pop();
+    schema.push_str(",\"nullable\":true}");
+    schema
+}
+
+fn json_elem_type(elem: ElemType) -> Result<QiType, String> {
+    match elem {
+        ElemType::Int => Ok(QiType::Int),
+        ElemType::Float => Ok(QiType::Float),
+        ElemType::Bool => Ok(QiType::Bool),
+        ElemType::Pointer => Ok(QiType::String),
+        ElemType::Struct(idx) => Ok(QiType::Struct(idx)),
+        other => Err(format!("尝试JSON解码：暂不支持元素类型 {:?}", other)),
     }
 }

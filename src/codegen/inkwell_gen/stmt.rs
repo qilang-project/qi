@@ -99,6 +99,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                                                     | "尝试询问"
                                                     | "异步询问"
                                                     | "JSON解码"
+                                                    | "尝试JSON解码"
                                                     | "解码为"
                                             )
                                 ))

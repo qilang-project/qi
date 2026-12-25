@@ -326,7 +326,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                 let target_ty: Option<QiType> = match call.callee.as_str() {
                     "询问" | "JSON解码" | "解码为" => Some(exp_ty),
                     "异步询问" => exp_ty.future_inner().map(|e| e.scalar()),
-                    "尝试询问" => match exp_ty {
+                    "尝试询问" | "尝试JSON解码" => match exp_ty {
                         QiType::BoxedEnum(eidx) => self.symbol.enum_info(eidx).and_then(|info| {
                             if info.name.starts_with("结果$") {
                                 info.lookup_variant("成")

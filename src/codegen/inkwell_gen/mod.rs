@@ -1706,7 +1706,7 @@ fn collect_reachable_ast_names(programs: &[Program]) -> std::collections::HashSe
                     }
                 }
             }
-        } else if matches!(base_name, "JSON编码" | "JSON解码") {
+        } else if matches!(base_name, "JSON编码" | "JSON解码" | "尝试JSON解码") {
             if let Some(fns) = pkg_fns.get("JSON") {
                 for fn_nm in fns {
                     enqueue(fn_nm, &mut reachable, &mut queue);
