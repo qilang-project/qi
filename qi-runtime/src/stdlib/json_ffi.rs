@@ -917,6 +917,145 @@ pub extern "C" fn qi_json_from_text(text: *const c_char) -> *mut c_char {
     }
 }
 
+/// Human-readable name of a JSON value's type, for shape errors.
+fn json_type_name(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "空值",
+        Value::Bool(_) => "布尔",
+        Value::Number(_) => "数字",
+        Value::String(_) => "字符串",
+        Value::Array(_) => "数组",
+        Value::Object(_) => "对象",
+    }
+}
+
+fn shape_path(path: &str) -> &str {
+    if path.is_empty() {
+        "根"
+    } else {
+        path
+    }
+}
+
+/// First mismatch between `value` and a JSON Schema subset (`type`, `enum`, `properties`,
+/// `required`, `items`, `additionalProperties` as a schema, `nullable`), as "path：reason".
+/// Unknown object keys are allowed: callers only need the fields they asked for.
+fn json_shape_mismatch(value: &Value, schema: &Value, path: &str) -> Option<String> {
+    if value.is_null() && schema.get("nullable").and_then(Value::as_bool) == Some(true) {
+        return None;
+    }
+    let expected = schema.get("type").and_then(Value::as_str).unwrap_or("");
+    let (matches, label) = match expected {
+        // 8.0 is an integer, 8.5 is not; anything outside i64 would be clamped by the getter.
+        "integer" => (
+            value.as_i64().is_some()
+                || value.as_u64().is_none()
+                    && value.as_f64().is_some_and(|f| {
+                        f.fract() == 0.0
+                            && f >= -9.223_372_036_854_775_8e18
+                            && f < 9.223_372_036_854_775_8e18
+                    }),
+            "整数",
+        ),
+        "number" => (value.is_number(), "数字"),
+        "string" => (value.is_string(), "字符串"),
+        "boolean" => (value.is_boolean(), "布尔"),
+        "array" => (value.is_array(), "数组"),
+        "object" => (value.is_object(), "对象"),
+        _ => (true, ""),
+    };
+    if !matches {
+        return Some(match value {
+            Value::Number(n) => format!("{}：应为{}，实际是 {}", shape_path(path), label, n),
+            other => format!(
+                "{}：应为{}，实际是{}",
+                shape_path(path),
+                label,
+                json_type_name(other)
+            ),
+        });
+    }
+    if let Some(options) = schema.get("enum").and_then(Value::as_array) {
+        if !options.contains(value) {
+            let names: Vec<&str> = options.iter().filter_map(Value::as_str).collect();
+            return Some(format!(
+                "{}：应为 {} 之一，实际是 {}",
+                shape_path(path),
+                names.join("、"),
+                value
+            ));
+        }
+    }
+    if let (Some(items), Some(schema)) = (value.as_array(), schema.get("items")) {
+        return items
+            .iter()
+            .enumerate()
+            .find_map(|(i, item)| json_shape_mismatch(item, schema, &format!("{}[{}]", path, i)));
+    }
+    let object = value.as_object()?;
+    let child = |key: &str| {
+        if path.is_empty() {
+            key.to_string()
+        } else {
+            format!("{}.{}", path, key)
+        }
+    };
+    if let Some(required) = schema.get("required").and_then(Value::as_array) {
+        for key in required.iter().filter_map(Value::as_str) {
+            if !object.contains_key(key) {
+                return Some(format!("{}：缺少字段", child(key)));
+            }
+        }
+    }
+    let properties = schema.get("properties").and_then(Value::as_object);
+    if let Some(properties) = properties {
+        for (key, schema) in properties {
+            if let Some(found) = object
+                .get(key)
+                .and_then(|v| json_shape_mismatch(v, schema, &child(key)))
+            {
+                return Some(found);
+            }
+        }
+    }
+    let rest = schema
+        .get("additionalProperties")
+        .filter(|s| s.is_object())?;
+    object
+        .iter()
+        .filter(|(key, _)| !properties.is_some_and(|p| p.contains_key(*key)))
+        .find_map(|(key, v)| json_shape_mismatch(v, rest, &child(key)))
+}
+
+/// `JSON.校验(文本, 结构)`: empty string when `text` parses and matches `schema`,
+/// otherwise the first problem. Backs `尝试JSON解码::<T>`.
+#[no_mangle]
+pub extern "C" fn qi_json_check(text: *const c_char, schema: *const c_char) -> *mut c_char {
+    let problem = if text.is_null() || schema.is_null() {
+        "文本或结构为空".to_string()
+    } else {
+        let text = unsafe { CStr::from_ptr(text) }.to_string_lossy();
+        let schema = unsafe { CStr::from_ptr(schema) }.to_string_lossy();
+        match (
+            serde_json::from_str::<Value>(&text),
+            serde_json::from_str::<Value>(&schema),
+        ) {
+            (Err(e), _) => {
+                // serde counts columns in bytes; report characters so Chinese text lines up.
+                let line = text.lines().nth(e.line().saturating_sub(1)).unwrap_or("");
+                let end = e.column().min(line.len());
+                let column = String::from_utf8_lossy(&line.as_bytes()[..end])
+                    .chars()
+                    .count();
+                format!("不是合法的 JSON：第 {} 行第 {} 列", e.line(), column)
+            }
+            (_, Err(_)) => "结构描述不是合法的 JSON".to_string(),
+            (Ok(value), Ok(schema)) => json_shape_mismatch(&value, &schema, "").unwrap_or_default(),
+        }
+    };
+    crate::stdlib::qi_str::rc_cstr_from_string(problem)
+}
+
 /// 释放JSON对象
 #[no_mangle]
 pub extern "C" fn qi_json_free(json_id: i64) -> i64 {
@@ -1122,7 +1261,57 @@ pub extern "C" fn qi_json_field_float_array(
 
 #[cfg(test)]
 mod tests {
-    use super::json_semantic_eq;
+    use super::{json_semantic_eq, json_shape_mismatch};
+
+    fn mismatch(value: &str, schema: &str) -> String {
+        json_shape_mismatch(
+            &serde_json::from_str(value).unwrap(),
+            &serde_json::from_str(schema).unwrap(),
+            "",
+        )
+        .unwrap_or_default()
+    }
+
+    #[test]
+    fn shape_reports_path_and_reason() {
+        let schema = r#"{"type":"object","properties":{"n":{"type":"number"},
+            "xs":{"type":"array","items":{"type":"object","properties":{"k":{"type":"integer"}},"required":["k"]}},
+            "o":{"type":"string","nullable":true}},"required":["n"]}"#;
+        assert_eq!(
+            mismatch(r#"{"n":1.5,"xs":[{"k":2}],"o":null,"extra":1}"#, schema),
+            ""
+        );
+        assert_eq!(mismatch("{}", schema), "n：缺少字段");
+        assert_eq!(
+            mismatch(r#"{"n":"1"}"#, schema),
+            "n：应为数字，实际是字符串"
+        );
+        assert_eq!(mismatch(r#"{"n":null}"#, schema), "n：应为数字，实际是空值");
+        assert_eq!(
+            mismatch(r#"{"n":1,"xs":[{"k":1},{"k":2.5}]}"#, schema),
+            "xs[1].k：应为整数，实际是 2.5"
+        );
+        assert_eq!(mismatch("[]", schema), "根：应为对象，实际是数组");
+    }
+
+    #[test]
+    fn shape_integer_range_enum_and_map() {
+        let int = r#"{"type":"integer"}"#;
+        assert_eq!(mismatch("8.0", int), "");
+        assert_eq!(mismatch("9223372036854775807", int), "");
+        assert_ne!(mismatch("9223372036854775808", int), "");
+        assert_ne!(mismatch("1e300", int), "");
+        assert_eq!(
+            mismatch(r#""黑""#, r#"{"type":"string","enum":["红","绿"]}"#),
+            "根：应为 红、绿 之一，实际是 \"黑\""
+        );
+        let map = r#"{"type":"object","additionalProperties":{"type":"integer"}}"#;
+        assert_eq!(mismatch(r#"{"a":1}"#, map), "");
+        assert_eq!(
+            mismatch(r#"{"a":1,"b":"x"}"#, map),
+            "b：应为整数，实际是字符串"
+        );
+    }
 
     fn eq(a: &str, b: &str) -> bool {
         json_semantic_eq(

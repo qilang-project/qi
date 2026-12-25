@@ -427,6 +427,7 @@ fn is_keyword(word: &str) -> bool {
             | "弱"
             | "JSON编码"
             | "JSON解码"
+            | "尝试JSON解码"
             | "询问"
             | "尝试询问"
             | "异步询问"

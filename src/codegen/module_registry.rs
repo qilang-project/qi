@@ -4924,6 +4924,14 @@ impl ModuleRegistry {
             "整数",                                       // 返回1或0
         ));
 
+        // 按结构描述检查 JSON 文本：没问题返回空串，否则返回第一处问题。尝试JSON解码 用它
+        json_module.add_function(ModuleFunction::new(
+            "校验",
+            "qi_json_check",
+            vec!["字符串".to_string(), "字符串".to_string()], // JSON 文本, 结构（JSON Schema 子集）
+            "字符串",
+        ));
+
         json_module.add_function(ModuleFunction::new(
             "转字符串",
             "qi_json_to_string",

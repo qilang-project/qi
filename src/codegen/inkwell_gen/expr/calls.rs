@@ -232,6 +232,12 @@ impl<'ctx> CodegenBackend<'ctx> {
             return self.emit_fn_call(&rewritten);
         }
 
+        // 严格版：`尝试JSON解码::<T>(文本) -> 结果<T, 字符串>`，缺字段或类型不符走 败(原因)
+        if call.callee == "尝试JSON解码" && !call.type_arguments.is_empty() {
+            let rewritten = self.register_try_json_decode(call)?;
+            return self.emit_fn_call(&rewritten);
+        }
+
         // 可失败版：`尝试询问::<T>(会话, 提示)` 返回 结果<T, 字符串> —— 解析失败走 败(原始回复)，
         // 成功走 成(T)。合成一个带返回类型标注的包装函数（成/败 靠标注统一类型），
         // 体在所有函数后统一生成（同 待合成闭包 机制），调用点改写成普通调用。

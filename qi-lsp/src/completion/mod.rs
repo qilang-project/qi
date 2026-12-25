@@ -123,6 +123,7 @@ fn get_keyword_completions() -> Vec<CompletionItem> {
         ("打印", "print", "打印(${1:\"内容\"})"),
         ("长度", "len", "长度(${1:容器})"),
         ("JSON编码", "compile-time struct/array JSON encode", "JSON编码(${1:值})"),
+        ("尝试JSON解码", "typed JSON decode that reports missing or mistyped fields", "尝试JSON解码(${1:文本})"),
         ("JSON解码", "compile-time typed JSON decode", "JSON解码(${1:文本})"),
         ("询问", "typed LLM structured ask", "询问(${1:会话}, ${2:\"提示词\"})"),
         ("尝试询问", "fallible typed LLM ask", "尝试询问(${1:会话}, ${2:\"提示词\"})"),

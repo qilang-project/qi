@@ -227,9 +227,8 @@ fn is_builtin_fn(name: &str) -> Option<Inferred> {
         | "sleep" => Some(None),
         // AI 与 JSON 编译期语法糖（inkwell_gen 编译期改写）
         "询问" | "尝试询问" | "异步询问" | "工具模式" | "工具适配" | "工具描述" | "工具风险"
-        | "填充模板" | "流式" | "嵌入" | "相似度" | "JSON编码" | "JSON解码" | "解码为" => {
-            Some(None)
-        }
+        | "填充模板" | "流式" | "嵌入" | "相似度" | "JSON编码" | "JSON解码" | "尝试JSON解码"
+        | "解码为" => Some(None),
         // 语言级 选项/结果 构造子（inkwell_gen/表达式.rs 构造子定型四规则）
         "有" | "成" | "败" => Some(None),
         _ => None,
