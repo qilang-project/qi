@@ -328,6 +328,22 @@ impl TcpConnection {
         }
     }
 
+    /// Raw read preserving `std::io::ErrorKind` (used by `serve_ffi` on non-Unix).
+    #[cfg(not(unix))]
+    pub(crate) fn read_raw(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.stream.read(buf)?;
+        self.bytes_read += n as u64;
+        Ok(n)
+    }
+
+    /// Raw write preserving `std::io::ErrorKind` (used by `serve_ffi` on non-Unix).
+    #[cfg(not(unix))]
+    pub(crate) fn write_all_raw(&mut self, data: &[u8]) -> std::io::Result<()> {
+        self.stream.write_all(data)?;
+        self.bytes_written += data.len() as u64;
+        Ok(())
+    }
+
     /// Flush pending writes
     pub fn flush(&mut self) -> IoResult<()> {
         self.stream

@@ -102,15 +102,7 @@ impl Conn {
         #[cfg(not(unix))]
         {
             let mut tcp = self.tcp.lock().unwrap_or_else(|e| e.into_inner());
-            tcp.read(buf).map_err(|e| {
-                if e.contains("timed out") || e.contains("would block") {
-                    std::io::Error::new(std::io::ErrorKind::WouldBlock, e)
-                } else if e.contains("interrupted") {
-                    std::io::Error::new(std::io::ErrorKind::Interrupted, e)
-                } else {
-                    std::io::Error::other(e)
-                }
-            })
+            tcp.read_raw(buf)
         }
     }
 
@@ -147,14 +139,7 @@ impl Conn {
         #[cfg(not(unix))]
         {
             let mut tcp = self.tcp.lock().unwrap_or_else(|e| e.into_inner());
-            let mut done = 0;
-            while done < data.len() {
-                match tcp.write(&data[done..]) {
-                    Ok(n) if n > 0 => done += n,
-                    _ => return false,
-                }
-            }
-            true
+            tcp.write_all_raw(data).is_ok()
         }
     }
 
@@ -165,7 +150,9 @@ impl Conn {
                 Ok(0) => return Next::Close,
                 Ok(n) => n,
                 Err(e) => match e.kind() {
-                    std::io::ErrorKind::WouldBlock => return Next::Wait,
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => {
+                        return Next::Wait;
+                    }
                     std::io::ErrorKind::Interrupted => continue,
                     _ => return Next::Close,
                 },
