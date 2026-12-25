@@ -121,46 +121,51 @@ fn test_future_struct_compilation_pipeline() {
     "#;
     fs::write(&source_file, source_code).expect("Failed to write source file");
 
-    // generate_ir_for_file 已随老文本后端淘汰;改走 compile + QI_EMIT_LL 落盘验证 IR。
-    // 链接需要 qi-runtime 归档,测试进程的 current_exe 在 deps/ 下多一层,
-    // 显式用 CARGO_MANIFEST_DIR 定位;没构建归档时跳过(而非假失败)。
-    let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    if std::env::var("QI_RUNTIME_LIB").is_err() {
+    // Run the compiler as a child process so QI_EMIT_LL applies to it alone.
+    // Setting it in this process made tests compiling in parallel write their
+    // IR to the same file, and this test then failed at random.
+    let ll_path = temp_dir.path().join("future_struct.ll");
+    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_qi"));
+    cmd.arg("compile")
+        .arg(&source_file)
+        .arg("-o")
+        .arg(temp_dir.path().join("future_struct"))
+        .env("QI_EMIT_LL", &ll_path);
+
+    // Linking needs the qi-runtime archive; skip when it has not been built.
+    if std::env::var_os("QI_RUNTIME_LIB").is_none() {
+        let target = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("qi-runtime/target");
         let archive = ["debug", "release"]
             .iter()
-            .map(|p| {
-                manifest
-                    .join("../qi-runtime/target")
-                    .join(p)
-                    .join("libqi_runtime.a")
-            })
+            .map(|p| target.join(p).join("libqi_runtime.a"))
             .find(|p| p.exists());
         match archive {
-            Some(p) => std::env::set_var("QI_RUNTIME_LIB", p),
+            Some(p) => cmd.env("QI_RUNTIME_LIB", p),
             None => {
-                eprintln!("跳过:未找到 qi-runtime 归档(先在 qi-runtime/ 跑 cargo build)");
+                eprintln!("skipped: qi-runtime is not built (run cargo build in qi-runtime/)");
                 return;
             }
-        }
+        };
     }
-    let ll_path = temp_dir.path().join("future_struct.ll");
-    std::env::set_var("QI_EMIT_LL", &ll_path);
 
-    let compiler = qi_compiler::QiCompiler::new();
-    let result = compiler.compile(source_file.clone());
-    std::env::remove_var("QI_EMIT_LL");
-
+    let output = cmd.output().expect("run qi");
     assert!(
-        result.is_ok(),
-        "Future<结构体> 编译应成功: {:?}",
-        result.err()
+        output.status.success(),
+        "Future<结构体> 编译应成功: {}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
     );
 
     let ir = fs::read_to_string(&ll_path).expect("QI_EMIT_LL 应落盘 IR");
-    assert!(
-        ir.contains("qi_runtime_alloc"),
-        "结构体应经 qi_runtime_alloc 分配"
-    );
+    // Match calls, not bare names: every module declares the runtime functions,
+    // so a name alone is present even when nothing uses it.
+    for call in [
+        "call ptr @qi_obj_alloc(",
+        "call ptr @qi_future_ready_ptr(",
+        "call ptr @qi_future_await_ptr(",
+    ] {
+        assert!(ir.contains(call), "IR 里应有 {call}");
+    }
     // gc_add_root 是老文本后端的 GC 根跟踪,inkwell 后端不 emit;断言入口存在即可
     assert!(ir.contains("@main"), "入口应生成 @main");
 }
