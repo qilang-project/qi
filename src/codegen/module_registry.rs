@@ -3934,6 +3934,431 @@ impl ModuleRegistry {
             "整数",
         ));
 
+        // ── 桌面交互原语（2026-12）──
+        // 停靠面板、真模态弹窗、右键上下文菜单、密码框、占位提示输入框、颜色选择、禁用态、轻提示、网格
+        gui_module.add_function(ModuleFunction::new(
+            "弹出提示",
+            "qi_gui_egui_toast_push",
+            vec![s(), i()],
+            "void",
+        ));
+        gui_module.add_function(ModuleFunction::new(
+            "顶栏开始",
+            "qi_gui_egui_panel_top_begin",
+            vec![i()],
+            "void",
+        ));
+        gui_module.add_function(ModuleFunction::new(
+            "顶栏结束",
+            "qi_gui_egui_panel_top_end",
+            vec![],
+            "void",
+        ));
+        gui_module.add_function(ModuleFunction::new(
+            "底栏开始",
+            "qi_gui_egui_panel_bottom_begin",
+            vec![i()],
+            "void",
+        ));
+        gui_module.add_function(ModuleFunction::new(
+            "底栏结束",
+            "qi_gui_egui_panel_bottom_end",
+            vec![],
+            "void",
+        ));
+        gui_module.add_function(ModuleFunction::new(
+            "左栏开始",
+            "qi_gui_egui_panel_left_begin",
+            vec![s(), i(), i()],
+            "void",
+        ));
+        gui_module.add_function(ModuleFunction::new(
+            "左栏结束",
+            "qi_gui_egui_panel_left_end",
+            vec![],
+            "void",
+        ));
+        gui_module.add_function(ModuleFunction::new(
+            "右栏开始",
+            "qi_gui_egui_panel_right_begin",
+            vec![s(), i(), i()],
+            "void",
+        ));
+        gui_module.add_function(ModuleFunction::new(
+            "右栏结束",
+            "qi_gui_egui_panel_right_end",
+            vec![],
+            "void",
+        ));
+        gui_module.add_function(ModuleFunction::new(
+            "弹窗开始",
+            "qi_gui_egui_modal_begin",
+            vec![s(), s(), i(), i()],
+            "整数",
+        ));
+        gui_module.add_function(ModuleFunction::new(
+            "弹窗结束",
+            "qi_gui_egui_modal_end",
+            vec![],
+            "void",
+        ));
+        gui_module.add_function(ModuleFunction::new(
+            "右键区域开始",
+            "qi_gui_egui_context_area_begin",
+            vec![s()],
+            "void",
+        ));
+        gui_module.add_function(ModuleFunction::new(
+            "右键区域结束",
+            "qi_gui_egui_context_area_end",
+            vec![],
+            "void",
+        ));
+        gui_module.add_function(ModuleFunction::new(
+            "打开右键菜单",
+            "qi_gui_egui_context_menu_open",
+            vec![s()],
+            "void",
+        ));
+        gui_module.add_function(ModuleFunction::new(
+            "右键菜单开始",
+            "qi_gui_egui_context_menu_begin",
+            vec![s()],
+            "整数",
+        ));
+        gui_module.add_function(ModuleFunction::new(
+            "右键菜单项",
+            "qi_gui_egui_context_menu_item",
+            vec![s()],
+            "整数",
+        ));
+        gui_module.add_function(ModuleFunction::new(
+            "右键菜单分隔线",
+            "qi_gui_egui_context_menu_separator",
+            vec![],
+            "void",
+        ));
+        gui_module.add_function(ModuleFunction::new(
+            "右键菜单结束",
+            "qi_gui_egui_context_menu_end",
+            vec![],
+            "void",
+        ));
+        gui_module.add_function(ModuleFunction::new(
+            "密码框",
+            "qi_gui_egui_password_edit",
+            vec![s(), s()],
+            "字符串",
+        ));
+        gui_module.add_function(ModuleFunction::new(
+            "提示输入框",
+            "qi_gui_egui_text_edit_hint",
+            vec![s(), s(), s()],
+            "字符串",
+        ));
+        gui_module.add_function(ModuleFunction::new(
+            "颜色选择",
+            "qi_gui_egui_color_picker",
+            vec![s(), i()],
+            "整数",
+        ));
+        gui_module.add_function(ModuleFunction::new(
+            "禁用开始",
+            "qi_gui_egui_disabled_begin",
+            vec![i()],
+            "void",
+        ));
+        gui_module.add_function(ModuleFunction::new(
+            "禁用结束",
+            "qi_gui_egui_disabled_end",
+            vec![],
+            "void",
+        ));
+        gui_module.add_function(ModuleFunction::new(
+            "网格开始",
+            "qi_gui_egui_grid_begin",
+            vec![s(), s(), i()],
+            "void",
+        ));
+        gui_module.add_function(ModuleFunction::new(
+            "网格下一列",
+            "qi_gui_egui_grid_next_col",
+            vec![],
+            "void",
+        ));
+        gui_module.add_function(ModuleFunction::new(
+            "网格换行",
+            "qi_gui_egui_grid_next_row",
+            vec![],
+            "void",
+        ));
+        gui_module.add_function(ModuleFunction::new(
+            "网格结束",
+            "qi_gui_egui_grid_end",
+            vec![],
+            "void",
+        ));
+
+        // ── 窗口管理、剪贴板与扩展原生对话框（2026-12）──
+        gui_module.add_function(ModuleFunction::new(
+            "窗口宽",
+            "qi_gui_egui_window_width",
+            vec![i()],
+            "整数",
+        ));
+        gui_module.add_function(ModuleFunction::new(
+            "窗口高",
+            "qi_gui_egui_window_height",
+            vec![i()],
+            "整数",
+        ));
+        gui_module.add_function(ModuleFunction::new(
+            "设置窗口尺寸",
+            "qi_gui_egui_window_set_size",
+            vec![i(), i(), i()],
+            "void",
+        ));
+        gui_module.add_function(ModuleFunction::new(
+            "设置最小尺寸",
+            "qi_gui_egui_window_set_min_size",
+            vec![i(), i(), i()],
+            "void",
+        ));
+        gui_module.add_function(ModuleFunction::new(
+            "设置全屏",
+            "qi_gui_egui_window_set_fullscreen",
+            vec![i(), i()],
+            "void",
+        ));
+        gui_module.add_function(ModuleFunction::new(
+            "设置置顶",
+            "qi_gui_egui_window_set_always_on_top",
+            vec![i(), i()],
+            "void",
+        ));
+        gui_module.add_function(ModuleFunction::new(
+            "设置窗口边框",
+            "qi_gui_egui_window_set_decorations",
+            vec![i(), i()],
+            "void",
+        ));
+        gui_module.add_function(ModuleFunction::new(
+            "窗口最小化",
+            "qi_gui_egui_window_minimize",
+            vec![i()],
+            "void",
+        ));
+        gui_module.add_function(ModuleFunction::new(
+            "设置窗口最大化",
+            "qi_gui_egui_window_set_maximized",
+            vec![i(), i()],
+            "void",
+        ));
+        gui_module.add_function(ModuleFunction::new(
+            "窗口聚焦中",
+            "qi_gui_egui_window_focused",
+            vec![i()],
+            "整数",
+        ));
+        gui_module.add_function(ModuleFunction::new(
+            "读取剪贴板",
+            "qi_gui_egui_clipboard_get",
+            vec![],
+            "字符串",
+        ));
+        gui_module.add_function(ModuleFunction::new(
+            "写入剪贴板",
+            "qi_gui_egui_clipboard_set",
+            vec![s()],
+            "整数",
+        ));
+        gui_module.add_function(ModuleFunction::new(
+            "选择多个文件",
+            "qi_gui_dialog_open_files",
+            vec![s(), s()],
+            "字符串",
+        ));
+        gui_module.add_function(ModuleFunction::new(
+            "确认弹窗",
+            "qi_gui_dialog_confirm",
+            vec![s(), s()],
+            "整数",
+        ));
+
+        // ── 树形视图、虚拟滚动列表与交互式数据表（2026-12）──
+        gui_module.add_function(ModuleFunction::new(
+            "树节点开始",
+            "qi_gui_egui_tree_node_begin",
+            vec![s(), s(), i()],
+            "整数",
+        ));
+        gui_module.add_function(ModuleFunction::new(
+            "树节点结束",
+            "qi_gui_egui_tree_node_end",
+            vec![],
+            "void",
+        ));
+        gui_module.add_function(ModuleFunction::new(
+            "树叶节点",
+            "qi_gui_egui_tree_leaf",
+            vec![s(), i()],
+            "整数",
+        ));
+        gui_module.add_function(ModuleFunction::new(
+            "虚拟列表开始",
+            "qi_gui_egui_virtual_list_begin",
+            vec![s(), i(), i(), i()],
+            "void",
+        ));
+        gui_module.add_function(ModuleFunction::new(
+            "虚拟列表起始行",
+            "qi_gui_egui_virtual_list_start",
+            vec![],
+            "整数",
+        ));
+        gui_module.add_function(ModuleFunction::new(
+            "虚拟列表结束行",
+            "qi_gui_egui_virtual_list_end_row",
+            vec![],
+            "整数",
+        ));
+        gui_module.add_function(ModuleFunction::new(
+            "虚拟列表结束",
+            "qi_gui_egui_virtual_list_end",
+            vec![],
+            "void",
+        ));
+        gui_module.add_function(ModuleFunction::new(
+            "数据表开始",
+            "qi_gui_egui_data_table_begin",
+            vec![s(), s(), i()],
+            "void",
+        ));
+        gui_module.add_function(ModuleFunction::new(
+            "数据表表头",
+            "qi_gui_egui_data_table_header",
+            vec![s(), i()],
+            "整数",
+        ));
+        gui_module.add_function(ModuleFunction::new(
+            "数据表行开始",
+            "qi_gui_egui_data_table_row_begin",
+            vec![i(), i()],
+            "整数",
+        ));
+        gui_module.add_function(ModuleFunction::new(
+            "数据表下一列",
+            "qi_gui_egui_data_table_cell_next",
+            vec![],
+            "void",
+        ));
+        gui_module.add_function(ModuleFunction::new(
+            "数据表行结束",
+            "qi_gui_egui_data_table_row_end",
+            vec![],
+            "void",
+        ));
+        gui_module.add_function(ModuleFunction::new(
+            "数据表结束",
+            "qi_gui_egui_data_table_end",
+            vec![],
+            "void",
+        ));
+
+        // ── 进阶 2D 画布原语（2026-12）──
+        gui_module.add_function(ModuleFunction::new(
+            "画布圆角矩形",
+            "qi_gui_egui_canvas_rounded_rect",
+            vec![i(), i(), i(), i(), i(), i(), i(), i(), i()],
+            "void",
+        ));
+        gui_module.add_function(ModuleFunction::new(
+            "画布矩形框",
+            "qi_gui_egui_canvas_rect_stroke",
+            vec![i(), i(), i(), i(), i(), i(), i(), i(), i(), i()],
+            "void",
+        ));
+        gui_module.add_function(ModuleFunction::new(
+            "画布透明圆",
+            "qi_gui_egui_canvas_circle_rgba",
+            vec![i(), i(), i(), i(), i(), i(), i()],
+            "void",
+        ));
+        gui_module.add_function(ModuleFunction::new(
+            "画布圆环",
+            "qi_gui_egui_canvas_circle_stroke",
+            vec![i(), i(), i(), i(), i(), i(), i(), i()],
+            "void",
+        ));
+        gui_module.add_function(ModuleFunction::new(
+            "画布透明线",
+            "qi_gui_egui_canvas_line_rgba",
+            vec![i(), i(), i(), i(), i(), i(), i(), i(), i()],
+            "void",
+        ));
+        gui_module.add_function(ModuleFunction::new(
+            "画布多边形",
+            "qi_gui_egui_canvas_polygon",
+            vec![s(), i(), i(), i(), i(), i(), i(), i(), i(), i()],
+            "void",
+        ));
+        gui_module.add_function(ModuleFunction::new(
+            "画布折线",
+            "qi_gui_egui_canvas_polyline",
+            vec![s(), i(), i(), i(), i(), i()],
+            "void",
+        ));
+        gui_module.add_function(ModuleFunction::new(
+            "画布贝塞尔",
+            "qi_gui_egui_canvas_bezier",
+            vec![
+                i(),
+                i(),
+                i(),
+                i(),
+                i(),
+                i(),
+                i(),
+                i(),
+                i(),
+                i(),
+                i(),
+                i(),
+                i(),
+            ],
+            "void",
+        ));
+        gui_module.add_function(ModuleFunction::new(
+            "画布按下",
+            "qi_gui_egui_canvas_mouse_down",
+            vec![],
+            "整数",
+        ));
+        gui_module.add_function(ModuleFunction::new(
+            "画布右键点击",
+            "qi_gui_egui_canvas_right_clicked",
+            vec![],
+            "整数",
+        ));
+        gui_module.add_function(ModuleFunction::new(
+            "画布滚轮",
+            "qi_gui_egui_canvas_scroll_delta",
+            vec![],
+            "整数",
+        ));
+        gui_module.add_function(ModuleFunction::new(
+            "画布拖拽X",
+            "qi_gui_egui_canvas_drag_x",
+            vec![],
+            "整数",
+        ));
+        gui_module.add_function(ModuleFunction::new(
+            "画布拖拽Y",
+            "qi_gui_egui_canvas_drag_y",
+            vec![],
+            "整数",
+        ));
+
         // Register module with various names
         self.modules
             .insert("图形化".to_string(), gui_module.clone());

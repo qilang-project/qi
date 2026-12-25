@@ -13,6 +13,8 @@ pub mod audio_ffi;
 pub mod egui_app;
 pub mod egui_canvas;
 pub mod egui_damage;
+pub mod egui_data;
+pub mod egui_desktop;
 pub mod egui_editor;
 pub mod egui_editor_buf;
 pub mod egui_ime;

@@ -147,6 +147,66 @@ int32_t qi_gui_egui_frame_begin_impl(uint64_t app_id);
 void qi_gui_egui_frame_end_impl(uint64_t app_id);
 
 /**
+ * 窗口逻辑宽度（点）
+ */
+int64_t qi_gui_egui_window_width_impl(uint64_t app_id);
+
+/**
+ * 窗口逻辑高度（点）
+ */
+int64_t qi_gui_egui_window_height_impl(uint64_t app_id);
+
+/**
+ * 设置窗口逻辑尺寸（宽, 高）
+ */
+void qi_gui_egui_window_set_size_impl(uint64_t app_id, int64_t width, int64_t height);
+
+/**
+ * 设置窗口最小逻辑尺寸（宽, 高；<=0 取消限制）
+ */
+void qi_gui_egui_window_set_min_size_impl(uint64_t app_id, int64_t width, int64_t height);
+
+/**
+ * 设置无边框全屏（1 全屏 / 0 退出）
+ */
+void qi_gui_egui_window_set_fullscreen_impl(uint64_t app_id, int64_t fullscreen);
+
+/**
+ * 设置窗口置顶（1 置顶 / 0 常规）
+ */
+void qi_gui_egui_window_set_always_on_top_impl(uint64_t app_id, int64_t on_top);
+
+/**
+ * 设置窗口边框装饰（1 显示标题栏 / 0 无边框）
+ */
+void qi_gui_egui_window_set_decorations_impl(uint64_t app_id, int64_t decorated);
+
+/**
+ * 最小化窗口
+ */
+void qi_gui_egui_window_minimize_impl(uint64_t app_id);
+
+/**
+ * 最大化/还原窗口（1 最大化 / 0 还原）
+ */
+void qi_gui_egui_window_set_maximized_impl(uint64_t app_id, int64_t maximized);
+
+/**
+ * 窗口当前是否处于聚焦状态（1/0）
+ */
+int64_t qi_gui_egui_window_focused_impl(uint64_t app_id);
+
+/**
+ * 读取系统剪贴板文本（macOS/Windows 走系统剪贴板，Linux/无头回退进程内缓存）
+ */
+const char *qi_gui_egui_clipboard_get_impl(void);
+
+/**
+ * 写入系统剪贴板文本（返回 1）
+ */
+int64_t qi_gui_egui_clipboard_set_impl(const char *text);
+
+/**
  * 关闭应用（销毁窗口，释放资源）
  */
 void qi_gui_egui_app_close_impl(uint64_t app_id);
@@ -333,6 +393,324 @@ int64_t qi_gui_egui_canvas_mouse_x_impl(void);
  * 画布鼠标Y() → 整数：鼠标在画布内的局部 Y（无悬停返回 -1）
  */
 int64_t qi_gui_egui_canvas_mouse_y_impl(void);
+
+/**
+ * 画布圆角矩形(x, y, 宽, 高, 圆角, r, g, b, a)：带透明度的圆角填充矩形
+ */
+void qi_gui_egui_canvas_rounded_rect_impl(int64_t x,
+                                          int64_t y,
+                                          int64_t w,
+                                          int64_t h,
+                                          int64_t radius,
+                                          int64_t r,
+                                          int64_t g,
+                                          int64_t b,
+                                          int64_t a);
+
+/**
+ * 画布矩形框(x, y, 宽, 高, 圆角, 线宽, r, g, b, a)：圆角描边矩形
+ */
+void qi_gui_egui_canvas_rect_stroke_impl(int64_t x,
+                                         int64_t y,
+                                         int64_t w,
+                                         int64_t h,
+                                         int64_t radius,
+                                         int64_t stroke_w,
+                                         int64_t r,
+                                         int64_t g,
+                                         int64_t b,
+                                         int64_t a);
+
+/**
+ * 画布透明圆(x, y, 半径, r, g, b, a)：带透明度的填充圆
+ */
+void qi_gui_egui_canvas_circle_rgba_impl(int64_t x,
+                                         int64_t y,
+                                         int64_t radius,
+                                         int64_t r,
+                                         int64_t g,
+                                         int64_t b,
+                                         int64_t a);
+
+/**
+ * 画布圆环(x, y, 半径, 线宽, r, g, b, a)：描边空心圆
+ */
+void qi_gui_egui_canvas_circle_stroke_impl(int64_t x,
+                                           int64_t y,
+                                           int64_t radius,
+                                           int64_t stroke_w,
+                                           int64_t r,
+                                           int64_t g,
+                                           int64_t b,
+                                           int64_t a);
+
+/**
+ * 画布透明线(x1, y1, x2, y2, 粗, r, g, b, a)：带透明度的线段
+ */
+void qi_gui_egui_canvas_line_rgba_impl(int64_t x1,
+                                       int64_t y1,
+                                       int64_t x2,
+                                       int64_t y2,
+                                       int64_t width,
+                                       int64_t r,
+                                       int64_t g,
+                                       int64_t b,
+                                       int64_t a);
+
+/**
+ * 画布多边形(点坐标CSV, 填r, 填g, 填b, 填a, 边宽, 边r, 边g, 边b, 边a)：
+ * 点坐标按 "x1,y1,x2,y2,..." 传入（至少 3 个点）
+ */
+void qi_gui_egui_canvas_polygon_impl(const char *points_csv,
+                                     int64_t fr,
+                                     int64_t fg,
+                                     int64_t fb,
+                                     int64_t fa,
+                                     int64_t stroke_w,
+                                     int64_t sr,
+                                     int64_t sg,
+                                     int64_t sb,
+                                     int64_t sa);
+
+/**
+ * 画布折线(点坐标CSV, 线宽, r, g, b, a)：开放多段折线
+ */
+void qi_gui_egui_canvas_polyline_impl(const char *points_csv,
+                                      int64_t width,
+                                      int64_t r,
+                                      int64_t g,
+                                      int64_t b,
+                                      int64_t a);
+
+/**
+ * 画布贝塞尔(x0, y0, cx1, cy1, cx2, cy2, x3, y3, 线宽, r, g, b, a)：三次贝塞尔曲线
+ */
+void qi_gui_egui_canvas_bezier_impl(int64_t x0,
+                                    int64_t y0,
+                                    int64_t cx1,
+                                    int64_t cy1,
+                                    int64_t cx2,
+                                    int64_t cy2,
+                                    int64_t x3,
+                                    int64_t y3,
+                                    int64_t width,
+                                    int64_t r,
+                                    int64_t g,
+                                    int64_t b,
+                                    int64_t a);
+
+/**
+ * 画布按下() → 整数：鼠标左键当前在画布上按住/拖拽中（1/0）
+ */
+int64_t qi_gui_egui_canvas_mouse_down_impl(void);
+
+/**
+ * 画布右键点击() → 整数：本帧鼠标右键点击画布（1/0）
+ */
+int64_t qi_gui_egui_canvas_right_clicked_impl(void);
+
+/**
+ * 画布滚轮() → 整数：鼠标悬停画布时的垂直滚轮增量（向上正、向下负，无滚动 0）
+ */
+int64_t qi_gui_egui_canvas_scroll_delta_impl(void);
+
+/**
+ * 画布拖拽X() → 整数：本帧在画布上的水平拖拽位移（像素）
+ */
+int64_t qi_gui_egui_canvas_drag_x_impl(void);
+
+/**
+ * 画布拖拽Y() → 整数：本帧在画布上的垂直拖拽位移（像素）
+ */
+int64_t qi_gui_egui_canvas_drag_y_impl(void);
+
+/**
+ * 树节点开始(id, 标题, 默认展开) → 1 展开 / 0 收起；必须与 树节点结束() 配对。
+ */
+int64_t qi_gui_egui_tree_node_begin_impl(const char *id,
+                                         const char *label,
+                                         int64_t default_open);
+
+/**
+ * 树节点结束()
+ */
+void qi_gui_egui_tree_node_end_impl(void);
+
+/**
+ * 树叶节点(标题, 是否选中) → 0 未点 / 1 单击 / 2 双击
+ */
+int64_t qi_gui_egui_tree_leaf_impl(const char *label, int64_t selected);
+
+/**
+ * 虚拟列表开始(id, 总条数, 行高, 视口高)
+ */
+void qi_gui_egui_virtual_list_begin_impl(const char *id,
+                                         int64_t total_rows,
+                                         int64_t row_height,
+                                         int64_t viewport_height);
+
+/**
+ * 虚拟列表起始行() → 本帧应渲染的第一行下标（含）
+ */
+int64_t qi_gui_egui_virtual_list_start_impl(void);
+
+/**
+ * 虚拟列表结束行() → 本帧应渲染的结束下标（不含，即 循环 start .. end）
+ */
+int64_t qi_gui_egui_virtual_list_end_row_impl(void);
+
+/**
+ * 虚拟列表结束()
+ */
+void qi_gui_egui_virtual_list_end_impl(void);
+
+/**
+ * 数据表开始(id, 列宽CSV, 高度)：高度 <=0 自动撑满剩余高度
+ */
+void qi_gui_egui_data_table_begin_impl(const char *id, const char *col_widths_csv, int64_t height);
+
+/**
+ * 数据表表头(列名, 排序态) → 1 表头被点击（切换排序）；排序态：0 无 / 1 升序▲ / -1 降序▼
+ */
+int64_t qi_gui_egui_data_table_header_impl(const char *label,
+                                           int64_t sort_state);
+
+/**
+ * 数据表行开始(行号, 是否选中) → 0 未点 / 1 单击 / 2 双击
+ */
+int64_t qi_gui_egui_data_table_row_begin_impl(int64_t row_idx, int64_t selected);
+
+/**
+ * 数据表下一列()
+ */
+void qi_gui_egui_data_table_cell_next_impl(void);
+
+/**
+ * 数据表行结束()
+ */
+void qi_gui_egui_data_table_row_end_impl(void);
+
+/**
+ * 数据表结束()
+ */
+void qi_gui_egui_data_table_end_impl(void);
+
+/**
+ * 弹出轻提示(文本, 持续毫秒)：触发一条底部居中的自动消隐气泡提示
+ */
+void qi_gui_egui_toast_push_impl(const char *text, int64_t duration_ms);
+
+void qi_gui_egui_panel_top_begin_impl(int64_t height);
+
+void qi_gui_egui_panel_top_end_impl(void);
+
+void qi_gui_egui_panel_bottom_begin_impl(int64_t height);
+
+void qi_gui_egui_panel_bottom_end_impl(void);
+
+void qi_gui_egui_panel_left_begin_impl(const char *id, int64_t width, int64_t resizable);
+
+void qi_gui_egui_panel_left_end_impl(void);
+
+void qi_gui_egui_panel_right_begin_impl(const char *id, int64_t width, int64_t resizable);
+
+void qi_gui_egui_panel_right_end_impl(void);
+
+/**
+ * 弹窗开始(id, 标题, 宽, 高) → 1 表示用户本帧请求关闭（点遮罩/×/按Esc），0 保持打开。
+ * 总是压入弹窗 Ui，必须与 弹窗结束() 配对。高度 <=0 表示随内容自适应。
+ */
+int64_t qi_gui_egui_modal_begin_impl(const char *id,
+                                     const char *title,
+                                     int64_t width,
+                                     int64_t height);
+
+/**
+ * 弹窗结束()
+ */
+void qi_gui_egui_modal_end_impl(void);
+
+/**
+ * 右键区域开始(id)：包裹任意控件，右键点击该区域即弹出对应 id 的右键菜单
+ */
+void qi_gui_egui_context_area_begin_impl(const char *id);
+
+/**
+ * 右键区域结束()：计算包裹区矩形，检测本帧鼠标右键点击并记录弹出位置
+ */
+void qi_gui_egui_context_area_end_impl(void);
+
+/**
+ * 打开右键菜单(id)：在当前鼠标位置手动打开右键菜单（配合画布右键点击等场景）
+ */
+void qi_gui_egui_context_menu_open_impl(const char *id);
+
+/**
+ * 右键菜单开始(id) → 1 菜单已打开（需调用 右键菜单结束），0 未打开
+ */
+int64_t qi_gui_egui_context_menu_begin_impl(const char *id);
+
+/**
+ * 右键菜单项(文本) → 1 被点击（并自动关闭菜单），0 未点
+ */
+int64_t qi_gui_egui_context_menu_item_impl(const char *text);
+
+/**
+ * 右键菜单分隔线()
+ */
+void qi_gui_egui_context_menu_separator_impl(void);
+
+/**
+ * 右键菜单结束()
+ */
+void qi_gui_egui_context_menu_end_impl(void);
+
+/**
+ * 密码框(id, 当前值) → 新值（掩码显示）
+ */
+const char *qi_gui_egui_password_edit_impl(const char *id, const char *value);
+
+/**
+ * 提示输入框(id, 当前值, 占位提示) → 新值
+ */
+const char *qi_gui_egui_text_edit_hint_impl(const char *id, const char *value, const char *hint);
+
+/**
+ * 颜色选择(id, 打包RGB) → 新打包RGB（r*65536 + g*256 + b）；点击弹出调色盘
+ */
+int64_t qi_gui_egui_color_picker_impl(const char *id, int64_t rgb);
+
+/**
+ * 禁用开始(是否禁用)：disabled != 0 时内部控件全部灰显且不响应输入
+ */
+void qi_gui_egui_disabled_begin_impl(int64_t disabled);
+
+/**
+ * 禁用结束()
+ */
+void qi_gui_egui_disabled_end_impl(void);
+
+/**
+ * 网格开始(id, 列宽CSV, 斑马纹)：列宽传 0 表示自动均分剩余宽度，如 "140,0,100"
+ */
+void qi_gui_egui_grid_begin_impl(const char *_id,
+                                 const char *col_widths_csv,
+                                 int64_t striped);
+
+/**
+ * 网格下一列()
+ */
+void qi_gui_egui_grid_next_col_impl(void);
+
+/**
+ * 网格换行()
+ */
+void qi_gui_egui_grid_next_row_impl(void);
+
+/**
+ * 网格结束()
+ */
+void qi_gui_egui_grid_end_impl(void);
 
 /**
  * 富文本开始()：开始拼一行
@@ -710,6 +1088,16 @@ const char *qi_gui_dialog_save_file_impl(const char *title,
  * 选择文件夹(标题) → 路径，取消返回空串
  */
 const char *qi_gui_dialog_pick_folder_impl(const char *title);
+
+/**
+ * 选择多个文件(标题, 扩展名过滤) → 换行分隔的路径串，取消返回空串
+ */
+const char *qi_gui_dialog_open_files_impl(const char *title, const char *filters);
+
+/**
+ * 原生确认弹窗(标题, 内容) → 1 确认 / 0 取消
+ */
+int64_t qi_gui_dialog_confirm_impl(const char *title, const char *message);
 
 /**
  * 菜单添加(菜单名, 项名, 快捷键) → 编号（>0）；本平台没有原生菜单返回 0
