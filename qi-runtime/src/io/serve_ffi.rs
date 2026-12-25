@@ -37,6 +37,7 @@ struct Service {
 
 struct Conn {
     handle: i64,
+    #[cfg(not(unix))]
     tcp: Arc<Mutex<TcpConnection>>,
     #[cfg(unix)]
     fd: i32,
@@ -54,12 +55,25 @@ enum Next {
 
 impl Conn {
     fn new(stream: std::net::TcpStream) -> Option<Self> {
+        let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(30)));
         #[cfg(unix)]
         let fd = std::os::fd::AsRawFd::as_raw_fd(&stream);
+        #[cfg(target_os = "macos")]
+        unsafe {
+            let one: libc::c_int = 1;
+            libc::setsockopt(
+                fd,
+                libc::SOL_SOCKET,
+                libc::SO_NOSIGPIPE,
+                &one as *const libc::c_int as *const c_void,
+                std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+            );
+        }
         let tcp = Arc::new(Mutex::new(TcpConnection::from_stream(stream).ok()?));
         let handle = net::insert_conn(tcp.clone());
         Some(Self {
             handle,
+            #[cfg(not(unix))]
             tcp,
             #[cfg(unix)]
             fd,
@@ -88,20 +102,60 @@ impl Conn {
         #[cfg(not(unix))]
         {
             let mut tcp = self.tcp.lock().unwrap_or_else(|e| e.into_inner());
-            tcp.read(buf).map_err(std::io::Error::other)
+            tcp.read(buf).map_err(|e| {
+                if e.contains("timed out") || e.contains("would block") {
+                    std::io::Error::new(std::io::ErrorKind::WouldBlock, e)
+                } else if e.contains("interrupted") {
+                    std::io::Error::new(std::io::ErrorKind::Interrupted, e)
+                } else {
+                    std::io::Error::other(e)
+                }
+            })
         }
     }
 
     fn write_all(&self, data: &[u8]) -> bool {
-        let mut tcp = self.tcp.lock().unwrap_or_else(|e| e.into_inner());
-        let mut done = 0;
-        while done < data.len() {
-            match tcp.write(&data[done..]) {
-                Ok(n) if n > 0 => done += n,
-                _ => return false,
+        #[cfg(unix)]
+        {
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            let flags = libc::MSG_NOSIGNAL;
+            #[cfg(not(any(target_os = "linux", target_os = "android")))]
+            let flags = 0;
+            let mut done = 0;
+            while done < data.len() {
+                let n = unsafe {
+                    libc::send(
+                        self.fd,
+                        data[done..].as_ptr() as *const c_void,
+                        data.len() - done,
+                        flags,
+                    )
+                };
+                if n > 0 {
+                    done += n as usize;
+                } else if n < 0 {
+                    if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                        continue;
+                    }
+                    return false;
+                } else {
+                    return false;
+                }
             }
+            true
         }
-        true
+        #[cfg(not(unix))]
+        {
+            let mut tcp = self.tcp.lock().unwrap_or_else(|e| e.into_inner());
+            let mut done = 0;
+            while done < data.len() {
+                match tcp.write(&data[done..]) {
+                    Ok(n) if n > 0 => done += n,
+                    _ => return false,
+                }
+            }
+            true
+        }
     }
 
     /// 读到没有为止，凑齐一条处理一条。
@@ -127,6 +181,9 @@ impl Conn {
                 let (used, next) = self.consume(svc, &data);
                 if used < data.len() {
                     data.drain(..used);
+                    if data.capacity() > 64 * 1024 && data.len() < 4096 {
+                        data.shrink_to(4096);
+                    }
                     self.pending = data;
                 }
                 next
@@ -146,6 +203,10 @@ impl Conn {
         let mut pos = 0;
         while pos < data.len() {
             let rest = &data[pos..];
+            if net::http1_header_exceeds_limit(rest) {
+                self.write_all(net::HTTP_413_RESPONSE);
+                return (data.len(), Next::Close);
+            }
             let Some(frame) = net::parse_http_frame_info(rest) else {
                 if net::http1_buffer_exceeds_limit(rest, svc.max_body) {
                     self.write_all(net::HTTP_413_RESPONSE);
@@ -153,6 +214,10 @@ impl Conn {
                 }
                 break;
             };
+            if frame.bad_request {
+                self.write_all(net::HTTP_400_RESPONSE);
+                return (data.len(), Next::Close);
+            }
             // 整条报文都没超过主体上限，主体就不可能超，省掉一遍头部扫描
             if frame.len > svc.max_body
                 && crate::stdlib::web_ffi::request_body_exceeds_limit(rest, svc.max_body)
@@ -196,13 +261,17 @@ impl Conn {
 
     fn hand_over(&self, svc: &Service, bytes: &[u8]) {
         let bytes = bytes_ffi::register_bytes(bytes.to_vec());
-        guarded(|| {
+        let ok = guarded(|| {
             let env = svc.takeover as *const c_void;
             let f: TakeoverFn = unsafe { crate::stdlib::closure_ffi::closure_trampoline(env) };
             f(env, svc.app as *const c_void, self.handle, bytes)
         });
-        // 正常返回时接管函数已经关过了；抛异常时靠这一下回收
-        self.close();
+        // Release bytes handle if takeover threw before consuming it (no-op if already freed).
+        bytes_ffi::free_bytes(bytes);
+        // Only force-close if takeover panicked/threw; on normal return takeover owns the socket.
+        if ok.is_none() {
+            self.close();
+        }
     }
 
     fn close(&self) {
@@ -330,29 +399,91 @@ mod pool {
 #[cfg(unix)]
 mod pool {
     use super::*;
+    use std::collections::HashMap;
     use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::*};
     use std::sync::OnceLock;
     use std::time::Duration;
 
-    const TICK: Duration = Duration::from_millis(1);
+    const TICK: Duration = Duration::from_millis(5);
     const IDLE_EXIT: Duration = Duration::from_secs(10);
 
-    /// 每个工作线程一格：0 = 空格子，偶数 = 在等事件，奇数 = 在忙。
-    /// 每次切换都 +1，所以监视线程两次看到同一个奇数，就是同一件事还没干完。
-    type Slot = AtomicU64;
+    /// Per-worker state slot (64-byte aligned to eliminate cross-core false sharing
+    /// when every worker updates its slot twice per HTTP request).
+    #[repr(align(64))]
+    struct Slot {
+        state: AtomicU64,
+        shard: AtomicUsize,
+    }
+
+    impl Slot {
+        fn new() -> Self {
+            Self {
+                state: AtomicU64::new(0),
+                shard: AtomicUsize::new(0),
+            }
+        }
+    }
+
+    /// Independent poller shard (aligned to avoid cross-core cache-line false sharing).
+    /// Each shard owns its own kqueue/epoll FD with ~2 base workers so kernel poller
+    /// lock contention stays near zero while keeping FD usage minimal (`<= 8` FDs per pool).
+    #[repr(align(64))]
+    struct Shard {
+        poller: poller::Poller,
+        base: usize,
+        threads: AtomicUsize,
+        waiting: AtomicUsize,
+        /// Tracks live `Box<Conn>` pointers from `add` until `Close`/`Gone`/`Broken` so
+        /// `Pool::drop` can close and free remaining idle connections after all workers exit,
+        /// with ZERO mutex locks on the per-request keep-alive hot path.
+        live_conns: Mutex<HashMap<i32, usize>>,
+    }
+
+    impl Shard {
+        fn new(base: usize, wake_r: i32) -> Option<Self> {
+            Some(Self {
+                poller: poller::Poller::new(wake_r)?,
+                base,
+                threads: AtomicUsize::new(0),
+                waiting: AtomicUsize::new(0),
+                live_conns: Mutex::new(HashMap::new()),
+            })
+        }
+
+        fn untrack(&self, fd: i32, ptr: usize) {
+            let mut live = self.live_conns.lock().unwrap_or_else(|e| e.into_inner());
+            if live.get(&fd) == Some(&ptr) {
+                live.remove(&fd);
+            }
+        }
+    }
 
     struct Shared {
         svc: Service,
-        poller: poller::Poller,
-        base: usize,
+        shards: Vec<Shard>,
+        wake_r: i32,
+        wake_w: i32,
+        next_shard: AtomicUsize,
         slots: Vec<Slot>,
-        threads: AtomicUsize,
-        waiting: AtomicUsize,
+        total_threads: AtomicUsize,
+        shutdown: AtomicBool,
         monitor: OnceLock<std::thread::Thread>,
         monitor_asleep: AtomicBool,
     }
 
-    pub struct Pool(Arc<Shared>);
+    impl Drop for Shared {
+        fn drop(&mut self) {
+            unsafe {
+                libc::close(self.wake_r);
+                libc::close(self.wake_w);
+            }
+        }
+    }
+
+    pub struct Pool {
+        shared: Arc<Shared>,
+        monitor_handle: Option<std::thread::JoinHandle<()>>,
+    }
 
     impl Pool {
         pub fn start(svc: Service) -> Option<Self> {
@@ -362,133 +493,251 @@ mod pool {
                     .and_then(|s| s.parse::<usize>().ok())
                     .filter(|n| *n > 0)
             };
-            let base = env("QI_ASYNC_WORKERS").unwrap_or_else(num_cpus::get).max(2);
+            let base = env("QI_ASYNC_WORKERS")
+                .unwrap_or_else(|| num_cpus::get().clamp(2, 4))
+                .max(2);
             let max = env("QI_ASYNC_MAX_BLOCKING").unwrap_or(2048).max(base);
+            let (wake_r, wake_w) = poller::make_wake_pipe()?;
+            // 1 dedicated poller shard per base worker (up to 8) eliminates kqueue/epoll contention
+            // and connection thread ping-pong; blocking handlers dynamically spawn helper workers per shard.
+            let num_shards = base.min(8);
+            let mut shards = Vec::with_capacity(num_shards);
+            for i in 0..num_shards {
+                let shard_base = base / num_shards + usize::from(i < base % num_shards);
+                match Shard::new(shard_base.max(1), wake_r) {
+                    Some(sh) => shards.push(sh),
+                    None => {
+                        unsafe {
+                            libc::close(wake_r);
+                            libc::close(wake_w);
+                        }
+                        return None;
+                    }
+                }
+            }
             let shared = Arc::new(Shared {
                 svc,
-                poller: poller::Poller::new()?,
-                base,
-                slots: (0..max).map(|_| Slot::new(0)).collect(),
-                threads: AtomicUsize::new(0),
-                waiting: AtomicUsize::new(0),
+                shards,
+                wake_r,
+                wake_w,
+                next_shard: AtomicUsize::new(0),
+                slots: (0..max).map(|_| Slot::new()).collect(),
+                total_threads: AtomicUsize::new(0),
+                shutdown: AtomicBool::new(false),
                 monitor: OnceLock::new(),
                 monitor_asleep: AtomicBool::new(false),
             });
-            for _ in 0..base {
-                shared.spawn_worker();
+            for (shard_idx, sh) in shared.shards.iter().enumerate() {
+                for _ in 0..sh.base {
+                    if !shared.spawn_worker(shard_idx) {
+                        break;
+                    }
+                }
             }
-            if shared.threads.load(SeqCst) == 0 {
+            if shared.total_threads.load(SeqCst) == 0 {
                 return None;
             }
             let s = shared.clone();
-            let monitor = std::thread::Builder::new()
+            let monitor_handle = match std::thread::Builder::new()
                 .name("qi-web-mon".into())
                 .spawn(move || s.monitor())
-                .ok()?;
-            let _ = shared.monitor.set(monitor.thread().clone());
-            Some(Self(shared))
+            {
+                Ok(h) => h,
+                Err(_) => {
+                    shared.shutdown.store(true, SeqCst);
+                    shared.wake_all_pollers();
+                    return None;
+                }
+            };
+            let _ = shared.monitor.set(monitor_handle.thread().clone());
+            Some(Self {
+                shared,
+                monitor_handle: Some(monitor_handle),
+            })
         }
 
         pub fn add(&self, conn: Conn) {
+            if self.shared.shutdown.load(SeqCst) {
+                conn.close();
+                return;
+            }
+            let idx = self.shared.next_shard.fetch_add(1, Relaxed) % self.shared.shards.len();
+            let shard = &self.shared.shards[idx];
             let fd = conn.fd;
-            let ptr = Box::into_raw(Box::new(conn));
-            if !self.0.poller.add(fd, ptr as usize) {
-                // SAFETY: 没挂上去，所有权还在我们手里
-                unsafe { Box::from_raw(ptr) }.close();
+            let ptr = Box::into_raw(Box::new(conn)) as usize;
+            {
+                let mut live = shard.live_conns.lock().unwrap_or_else(|e| e.into_inner());
+                live.insert(fd, ptr);
+            }
+            if !shard.poller.add(fd, ptr) {
+                shard.untrack(fd, ptr);
+                // SAFETY: registration failed, ownership remains here.
+                unsafe { Box::from_raw(ptr as *mut Conn) }.close();
+            }
+        }
+    }
+
+    impl Drop for Pool {
+        fn drop(&mut self) {
+            self.shared.shutdown.store(true, SeqCst);
+            self.shared.wake_monitor();
+            self.shared.wake_all_pollers();
+            if let Some(h) = self.monitor_handle.take() {
+                let _ = h.join();
+            }
+            // Wait for workers to finish in-flight handlers before returning to caller
+            // (prevents UAF of Qi handler/takeover/app pointers on shutdown).
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while self.shared.total_threads.load(SeqCst) > 0 && std::time::Instant::now() < deadline
+            {
+                self.shared.wake_all_pollers();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            // Only reclaim remaining idle connections once all workers have exited.
+            if self.shared.total_threads.load(SeqCst) == 0 {
+                for shard in &self.shared.shards {
+                    let mut live = shard.live_conns.lock().unwrap_or_else(|e| e.into_inner());
+                    for (_, ptr) in live.drain() {
+                        // SAFETY: no worker threads remain, so no concurrent access to poller pointers.
+                        unsafe { Box::from_raw(ptr as *mut Conn) }.close();
+                    }
+                }
             }
         }
     }
 
     impl Shared {
-        fn spawn_worker(self: &Arc<Self>) -> bool {
-            // 先占一格；格子满了 = 到线程上限
-            let Some(slot) = self
+        fn wake_all_pollers(&self) {
+            let byte = [1u8; 1];
+            let _ = unsafe { libc::write(self.wake_w, byte.as_ptr() as *const libc::c_void, 1) };
+        }
+
+        fn spawn_worker(self: &Arc<Self>, shard_idx: usize) -> bool {
+            if self.shutdown.load(SeqCst) {
+                return false;
+            }
+            let Some(slot_idx) = self
                 .slots
                 .iter()
-                .position(|s| s.compare_exchange(0, 2, SeqCst, SeqCst).is_ok())
+                .position(|s| s.state.compare_exchange(0, 2, SeqCst, SeqCst).is_ok())
             else {
                 return false;
             };
-            self.threads.fetch_add(1, SeqCst);
+            self.slots[slot_idx].shard.store(shard_idx, Relaxed);
+            self.shards[shard_idx].threads.fetch_add(1, SeqCst);
+            self.total_threads.fetch_add(1, SeqCst);
             let s = self.clone();
             let ok = std::thread::Builder::new()
                 .name("qi-web".into())
                 .stack_size(crate::async_runtime::ffi::qi_stack_size())
-                .spawn(move || s.work(slot))
+                .spawn(move || s.work(shard_idx, slot_idx))
                 .is_ok();
             if !ok {
-                self.threads.fetch_sub(1, SeqCst);
-                self.slots[slot].store(0, SeqCst);
+                self.shards[shard_idx].threads.fetch_sub(1, SeqCst);
+                self.total_threads.fetch_sub(1, SeqCst);
+                self.slots[slot_idx].state.store(0, SeqCst);
             }
             ok
         }
 
-        fn work(&self, slot: usize) {
-            let slot = &self.slots[slot];
+        fn work(&self, shard_idx: usize, slot_idx: usize) {
+            let shard = &self.shards[shard_idx];
+            let slot = &self.slots[slot_idx].state;
             let mut scratch = vec![0u8; SCRATCH];
-            let mut rearm: Option<Box<Conn>> = None;
+            let mut rearm: Option<(Box<Conn>, usize)> = None;
             loop {
-                self.waiting.fetch_add(1, SeqCst);
-                let back = rearm.take().map(|c| {
+                if self.shutdown.load(SeqCst) {
+                    if let Some((conn, ptr)) = rearm.take() {
+                        shard.untrack(conn.fd, ptr);
+                        conn.close();
+                    }
+                    shard.threads.fetch_sub(1, SeqCst);
+                    self.total_threads.fetch_sub(1, SeqCst);
+                    slot.store(0, SeqCst);
+                    return;
+                }
+                shard.waiting.fetch_add(1, SeqCst);
+                let back = rearm.take().map(|(c, _)| {
                     let fd = c.fd;
                     (fd, Box::into_raw(c) as usize)
                 });
-                let got = self.poller.wait(back, IDLE_EXIT);
-                let was_last = self.waiting.fetch_sub(1, SeqCst) == 1;
+                let got = shard.poller.wait(back, IDLE_EXIT);
+                let was_last = shard.waiting.fetch_sub(1, SeqCst) == 1;
                 let (ptr, broken) = match got {
+                    poller::Event::Shutdown => {
+                        shard.threads.fetch_sub(1, SeqCst);
+                        self.total_threads.fetch_sub(1, SeqCst);
+                        slot.store(0, SeqCst);
+                        return;
+                    }
                     poller::Event::Ready(p) => (p, false),
                     poller::Event::Broken(p) => (p, true),
                     poller::Event::Again => continue,
                     poller::Event::Timeout => {
-                        // 其余等待的线程已经够用，多出来的退掉
-                        if self.waiting.load(SeqCst) >= self.base {
-                            self.threads.fetch_sub(1, SeqCst);
+                        // Keep shard.base workers per shard; exit extra helpers when idle.
+                        if self.shutdown.load(SeqCst) || shard.waiting.load(SeqCst) >= shard.base {
+                            shard.threads.fetch_sub(1, SeqCst);
+                            self.total_threads.fetch_sub(1, SeqCst);
                             slot.store(0, SeqCst);
                             return;
                         }
                         continue;
                     }
                 };
-                // SAFETY: 指针来自 Box::into_raw；一次性触发保证同一时刻只有一个线程拿到它
+                // SAFETY: pointer came from Box::into_raw; one-shot event guarantees sole ownership.
                 let mut conn = unsafe { Box::from_raw(ptr as *mut Conn) };
-                if broken {
+                if broken || self.shutdown.load(SeqCst) {
+                    shard.untrack(conn.fd, ptr);
                     conn.close();
                     continue;
                 }
-                slot.fetch_add(1, SeqCst); // 偶 → 奇：开始忙
+                slot.fetch_add(1, SeqCst); // even -> odd: busy
                 if was_last {
                     self.wake_monitor();
                 }
                 match conn.drive(&self.svc, &mut scratch) {
-                    Next::Wait => rearm = Some(conn),
-                    Next::Close => conn.close(),
-                    Next::Gone => {}
+                    Next::Wait => rearm = Some((conn, ptr)),
+                    Next::Close => {
+                        shard.untrack(conn.fd, ptr);
+                        conn.close();
+                    }
+                    Next::Gone => {
+                        shard.untrack(conn.fd, ptr);
+                    }
                 }
-                slot.fetch_add(1, SeqCst); // 奇 → 偶
+                slot.fetch_add(1, SeqCst); // odd -> even: idle
             }
         }
 
         fn wake_monitor(&self) {
-            if self.monitor_asleep.load(SeqCst) && self.monitor_asleep.swap(false, SeqCst) {
+            if self.monitor_asleep.swap(false, SeqCst) {
                 if let Some(t) = self.monitor.get() {
                     t.unpark();
                 }
             }
         }
 
-        /// 只在「没有线程在等事件」的时候醒着。
+        fn any_shard_busy(&self) -> bool {
+            self.shards.iter().any(|sh| sh.waiting.load(SeqCst) == 0)
+        }
+
+        /// Wakes only while at least one shard has zero waiting workers.
         fn monitor(self: Arc<Self>) {
             let mut last = vec![0u64; self.slots.len()];
+            let mut stuck_per_shard = vec![0usize; self.shards.len()];
             let mut calm = 0;
             loop {
-                if self.waiting.load(SeqCst) > 0 {
+                if self.shutdown.load(SeqCst) {
+                    return;
+                }
+                if !self.any_shard_busy() {
                     calm += 1;
                     if calm > 10 {
                         self.monitor_asleep.store(true, SeqCst);
-                        // 标志立起来之前可能刚好变成 0，再看一眼才睡
-                        if self.waiting.load(SeqCst) > 0 {
-                            while self.monitor_asleep.load(SeqCst) {
-                                std::thread::park();
+                        // Re-check shutdown and shard busy state after setting sleep flag.
+                        if !self.shutdown.load(SeqCst) && !self.any_shard_busy() {
+                            while self.monitor_asleep.load(SeqCst) && !self.shutdown.load(SeqCst) {
+                                std::thread::park_timeout(Duration::from_millis(50));
                             }
                         } else {
                             self.monitor_asleep.store(false, SeqCst);
@@ -498,19 +747,30 @@ mod pool {
                 } else {
                     calm = 0;
                 }
-                let mut stuck = 0;
-                for (slot, last) in self.slots.iter().zip(&mut last) {
-                    let now = slot.load(SeqCst);
-                    if now % 2 == 1 && now == *last {
-                        stuck += 1;
-                    }
-                    *last = now;
+                if self.shutdown.load(SeqCst) {
+                    return;
                 }
-                if self.waiting.load(SeqCst) == 0 {
-                    let moving = self.threads.load(SeqCst).saturating_sub(stuck);
-                    for _ in moving..self.base {
-                        if !self.spawn_worker() {
-                            break;
+                stuck_per_shard.fill(0);
+                for (slot, prev) in self.slots.iter().zip(&mut last) {
+                    let now = slot.state.load(SeqCst);
+                    if now % 2 == 1 && now == *prev {
+                        let si = slot.shard.load(Relaxed);
+                        if si < stuck_per_shard.len() {
+                            stuck_per_shard[si] += 1;
+                        }
+                    }
+                    *prev = now;
+                }
+                for (si, shard) in self.shards.iter().enumerate() {
+                    if shard.waiting.load(SeqCst) == 0 {
+                        let moving = shard
+                            .threads
+                            .load(SeqCst)
+                            .saturating_sub(stuck_per_shard[si]);
+                        for _ in moving..shard.base {
+                            if !self.spawn_worker(si) {
+                                break;
+                            }
                         }
                     }
                 }
@@ -526,6 +786,8 @@ mod pool {
             Ready(usize),
             /// 挂回去失败：连接还给调用方去关
             Broken(usize),
+            /// Shutdown wakeup signal
+            Shutdown,
             /// 被信号打断
             Again,
             Timeout,
@@ -535,11 +797,40 @@ mod pool {
             fd: i32,
         }
 
+        pub fn make_wake_pipe() -> Option<(i32, i32)> {
+            let mut fds = [0i32; 2];
+            if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+                return None;
+            }
+            for &fd in &fds {
+                unsafe {
+                    libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+                    let flags = libc::fcntl(fd, libc::F_GETFL);
+                    if flags >= 0 {
+                        libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK);
+                    }
+                }
+            }
+            Some((fds[0], fds[1]))
+        }
+
         #[cfg(any(target_os = "linux", target_os = "android"))]
         impl Poller {
-            pub fn new() -> Option<Self> {
+            pub fn new(wake_r: i32) -> Option<Self> {
                 let fd = unsafe { libc::epoll_create1(libc::EPOLL_CLOEXEC) };
-                (fd >= 0).then_some(Self { fd })
+                if fd < 0 {
+                    return None;
+                }
+                // Level-triggered shared wakeup pipe (udata = 0) wakes every shard on shutdown.
+                let mut ev = libc::epoll_event {
+                    events: libc::EPOLLIN as u32,
+                    u64: 0,
+                };
+                if unsafe { libc::epoll_ctl(fd, libc::EPOLL_CTL_ADD, wake_r, &mut ev) } != 0 {
+                    unsafe { libc::close(fd) };
+                    return None;
+                }
+                Some(Self { fd })
             }
 
             fn ctl(&self, op: i32, fd: i32, data: usize) -> bool {
@@ -562,6 +853,7 @@ mod pool {
                 }
                 let mut ev = libc::epoll_event { events: 0, u64: 0 };
                 match unsafe { libc::epoll_wait(self.fd, &mut ev, 1, timeout.as_millis() as i32) } {
+                    1 if ev.u64 == 0 => Event::Shutdown,
                     1 => Event::Ready(ev.u64 as usize),
                     0 => Event::Timeout,
                     _ => Event::Again,
@@ -571,12 +863,25 @@ mod pool {
 
         #[cfg(not(any(target_os = "linux", target_os = "android")))]
         impl Poller {
-            pub fn new() -> Option<Self> {
+            pub fn new(wake_r: i32) -> Option<Self> {
                 let fd = unsafe { libc::kqueue() };
-                if fd >= 0 {
-                    unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
+                if fd < 0 {
+                    return None;
                 }
-                (fd >= 0).then_some(Self { fd })
+                unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
+                // Level-triggered shared wakeup pipe (udata = 0) wakes every shard on shutdown.
+                let mut ev: libc::kevent = unsafe { std::mem::zeroed() };
+                ev.ident = wake_r as _;
+                ev.filter = libc::EVFILT_READ;
+                ev.flags = libc::EV_ADD;
+                ev.udata = std::ptr::null_mut();
+                if unsafe { libc::kevent(fd, &ev, 1, std::ptr::null_mut(), 0, std::ptr::null()) }
+                    != 0
+                {
+                    unsafe { libc::close(fd) };
+                    return None;
+                }
+                Some(Self { fd })
             }
 
             fn change(fd: i32, flags: u16, data: usize) -> libc::kevent {
@@ -608,17 +913,28 @@ mod pool {
                 let mut ev: libc::kevent = unsafe { std::mem::zeroed() };
                 match unsafe { libc::kevent(self.fd, changes, n, &mut ev, 1, &ts) } {
                     1 if ev.flags & libc::EV_ERROR != 0 => Event::Broken(ev.udata as usize),
+                    1 if (ev.udata as usize) == 0 => Event::Shutdown,
                     1 => Event::Ready(ev.udata as usize),
                     0 => Event::Timeout,
-                    // EINTR 时改动已经生效（kqueue(2)），连接已挂好，不用再还给调用方
-                    _ => Event::Again,
+                    // On EINTR the changelist was already applied; on other errors return Broken if rearming.
+                    _ => {
+                        let err = std::io::Error::last_os_error();
+                        if err.kind() != std::io::ErrorKind::Interrupted {
+                            if let Some((_, data)) = rearm {
+                                return Event::Broken(data);
+                            }
+                        }
+                        Event::Again
+                    }
                 }
             }
         }
 
         impl Drop for Poller {
             fn drop(&mut self) {
-                unsafe { libc::close(self.fd) };
+                unsafe {
+                    libc::close(self.fd);
+                }
             }
         }
     }

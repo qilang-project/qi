@@ -368,8 +368,11 @@ fn run_one(c: Cptr) {
     CURRENT.with(|x| x.set(c.0));
     PARKED.with(|p| p.set(false));
     let hdl = unsafe { (*c.0).hdl };
+    let ramp_depth = crate::stdlib::task_local_ffi::ramp_depth();
     let caller_locals = crate::stdlib::task_local_ffi::swap(unsafe { (*c.0).locals.take() });
     let uncaught = crate::stdlib::exception_ffi::run_catching_qi_exception(ops.resume, hdl);
+    // Clean up any leaked ramp frames if the coroutine threw before its first suspend.
+    crate::stdlib::task_local_ffi::unwind_ramps_to(ramp_depth);
     let task_locals = crate::stdlib::task_local_ffi::swap(caller_locals);
     // A parked coroutine saved its values before joining the waiter list
     // (`save_locals_for_park`); another worker may already be running it.

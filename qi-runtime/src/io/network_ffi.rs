@@ -1024,7 +1024,15 @@ fn find_header_end(bytes: &[u8]) -> Option<usize> {
 
 pub(crate) const HTTP_MAX_HEADER_BYTES: usize = 64 * 1024;
 const DEFAULT_HTTP_MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
+pub(crate) const HTTP_400_RESPONSE: &[u8] = b"HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 15\r\nConnection: close\r\n\r\n400 Bad Request";
 pub(crate) const HTTP_413_RESPONSE: &[u8] = b"HTTP/1.1 413 Payload Too Large\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 21\r\nConnection: close\r\n\r\n413 Payload Too Large";
+
+pub(crate) fn http1_header_exceeds_limit(buf: &[u8]) -> bool {
+    match find_header_end(buf) {
+        None => buf.len() > HTTP_MAX_HEADER_BYTES,
+        Some(header_end) => header_end > HTTP_MAX_HEADER_BYTES,
+    }
+}
 
 /// runtime 侧 HTTP/1.1 异步连接与 HTTP/2 服务共享的请求体上限（默认 16 MiB，可通过
 /// `QI_HTTP_MAX_BODY_BYTES` 调整），防止恶意/超大上传把小内存机器打到 OOM。
@@ -1124,6 +1132,8 @@ pub(crate) struct HttpFrame {
     pub keep_alive: bool,
     /// 带 `Upgrade` 头（WebSocket 等）
     pub upgrade: bool,
+    /// 报文格式非法（冲突 Content-Length / 非法分块 / 整数溢出），调用方应回 400 并关闭
+    pub bad_request: bool,
 }
 
 pub(crate) fn parse_http_frame_info(bytes: &[u8]) -> Option<HttpFrame> {
@@ -1132,18 +1142,36 @@ pub(crate) fn parse_http_frame_info(bytes: &[u8]) -> Option<HttpFrame> {
 
     let mut content_length: Option<usize> = None;
     let mut is_chunked = false;
-    let mut keep_alive = true;
     let mut upgrade = false;
     let frame = |len, keep_alive, upgrade| {
         Some(HttpFrame {
             len,
             keep_alive,
             upgrade,
+            bad_request: false,
+        })
+    };
+    let bad = || {
+        Some(HttpFrame {
+            len: bytes.len(),
+            keep_alive: false,
+            upgrade: false,
+            bad_request: true,
         })
     };
 
+    // Request line: HTTP/1.0 defaults to Connection: close (RFC 9112 §9.3)
+    let first_nl = headers.iter().position(|&b| b == b'\n');
+    let first_line_end = match first_nl {
+        Some(p) if p > 0 && headers[p - 1] == b'\r' => p - 1,
+        Some(p) => p,
+        None => headers.len(),
+    };
+    let first_line = &headers[..first_line_end];
+    let mut keep_alive = !first_line.ends_with(b"HTTP/1.0");
+
     // 跳过请求行，逐行扫 header（一次遍历同时解析 Content-Length / Connection / Transfer-Encoding）
-    let mut i = match headers.iter().position(|&b| b == b'\n') {
+    let mut i = match first_nl {
         Some(p) => p + 1,
         None => headers.len(),
     };
@@ -1168,31 +1196,47 @@ pub(crate) fn parse_http_frame_info(bytes: &[u8]) -> Option<HttpFrame> {
         if let Some(&first) = line.first() {
             match first | 0x20 {
                 b'c' => {
-                    if line.len() > 15 && line[..15].eq_ignore_ascii_case(b"content-length:") {
+                    if line.len() >= 15 && line[..15].eq_ignore_ascii_case(b"content-length:") {
                         let mut v = &line[15..];
                         while matches!(v.first(), Some(b' ' | b'\t')) {
                             v = &v[1..];
                         }
+                        while matches!(v.last(), Some(b' ' | b'\t')) {
+                            v = &v[..v.len() - 1];
+                        }
+                        if v.is_empty() || !v.iter().all(|b| b.is_ascii_digit()) {
+                            return bad();
+                        }
                         let mut n = 0usize;
-                        let mut got = false;
                         for &b in v {
-                            if b.is_ascii_digit() {
-                                n = n.saturating_mul(10).saturating_add((b - b'0') as usize);
-                                got = true;
-                            } else {
-                                break;
+                            n = match n
+                                .checked_mul(10)
+                                .and_then(|x| x.checked_add((b - b'0') as usize))
+                            {
+                                Some(x) => x,
+                                None => return bad(),
+                            };
+                        }
+                        if let Some(prev) = content_length {
+                            if prev != n {
+                                return bad();
                             }
                         }
-                        if got {
-                            content_length = Some(n);
-                        }
+                        content_length = Some(n);
                     } else if line.len() > 11 && line[..11].eq_ignore_ascii_case(b"connection:") {
-                        let mut v = &line[11..];
-                        while matches!(v.first(), Some(b' ' | b'\t')) {
-                            v = &v[1..];
-                        }
-                        if v.len() >= 5 && v[..5].eq_ignore_ascii_case(b"close") {
-                            keep_alive = false;
+                        for tok in line[11..].split(|&b| b == b',') {
+                            let mut t = tok;
+                            while matches!(t.first(), Some(b' ' | b'\t')) {
+                                t = &t[1..];
+                            }
+                            while matches!(t.last(), Some(b' ' | b'\t')) {
+                                t = &t[..t.len() - 1];
+                            }
+                            if t.eq_ignore_ascii_case(b"close") {
+                                keep_alive = false;
+                            } else if t.eq_ignore_ascii_case(b"keep-alive") {
+                                keep_alive = true;
+                            }
                         }
                     }
                 }
@@ -1204,7 +1248,10 @@ pub(crate) fn parse_http_frame_info(bytes: &[u8]) -> Option<HttpFrame> {
                 {
                     is_chunked = true;
                 }
-                b'u' if line.len() > 8 && line[..8].eq_ignore_ascii_case(b"upgrade:") => {
+                b'u' if line.len() > 8
+                    && line[..8].eq_ignore_ascii_case(b"upgrade:")
+                    && line[8..].iter().any(|&b| b != b' ' && b != b'\t') =>
+                {
                     upgrade = true;
                 }
                 _ => {}
@@ -1230,13 +1277,16 @@ pub(crate) fn parse_http_frame_info(bytes: &[u8]) -> Option<HttpFrame> {
                     b'a'..=b'f' => (b - b'a' + 10) as usize,
                     b'A'..=b'F' => (b - b'A' + 10) as usize,
                     b';' | b' ' | b'\t' => break,
-                    _ => return frame(bytes.len(), false, upgrade),
+                    _ => return bad(),
                 };
-                sz = sz.checked_mul(16)?.checked_add(d)?;
+                sz = match sz.checked_mul(16).and_then(|x| x.checked_add(d)) {
+                    Some(x) => x,
+                    None => return bad(),
+                };
                 got = true;
             }
             if !got {
-                return frame(bytes.len(), false, upgrade);
+                return bad();
             }
             pos += rel + 2;
             if sz == 0 {
@@ -1247,14 +1297,27 @@ pub(crate) fn parse_http_frame_info(bytes: &[u8]) -> Option<HttpFrame> {
                 let end_rel = find_header_end(&bytes[pos..])?;
                 return frame(pos + end_rel + 4, keep_alive, upgrade);
             }
-            let next = pos.checked_add(sz)?.checked_add(2)?;
+            let data_end = match pos.checked_add(sz) {
+                Some(x) => x,
+                None => return bad(),
+            };
+            let next = match data_end.checked_add(2) {
+                Some(x) => x,
+                None => return bad(),
+            };
             if bytes.len() < next {
                 return None;
+            }
+            if &bytes[data_end..next] != b"\r\n" {
+                return bad();
             }
             pos = next;
         }
     } else if let Some(cl) = content_length {
-        let total = body_start.checked_add(cl)?;
+        let total = match body_start.checked_add(cl) {
+            Some(x) => x,
+            None => return bad(),
+        };
         if bytes.len() >= total {
             frame(total, keep_alive, upgrade)
         } else {

@@ -1174,13 +1174,13 @@ impl Cli {
                     .await
             }
             crate::config::CompilationTarget::Wasm => {
-                // Links to a temporary module; the object file is removed there.
-                return match &wasm_runner {
+                // Links to a temporary module; fall through to Step 3 to clean up IR/objects.
+                match &wasm_runner {
                     Some(runner) => {
                         runner.link_and_run(&compile_result.executable_path, &args, verbose_after)
                     }
                     None => unreachable!("wasm runner is resolved before compiling"),
-                };
+                }
             }
         };
 
@@ -1399,7 +1399,7 @@ impl Cli {
         verbose: bool,
         config: crate::config::CompilerConfig,
     ) -> Result<(), CliError> {
-        ensure_runnable(&config)?;
+        ensure_host_runnable(&config)?;
         // 过滤 / 详细 通过环境变量传给测试进程（测试框架读 QI_TEST_FILTER / QI_TEST_VERBOSE）
         if let Some(ref f) = filter {
             std::env::set_var("QI_TEST_FILTER", f);
@@ -1797,7 +1797,7 @@ impl Cli {
         lldb: bool,
         config: crate::config::CompilerConfig,
     ) -> Result<(), CliError> {
-        ensure_runnable(&config)?;
+        ensure_host_runnable(&config)?;
         if flamegraph.is_some() {
             profile = true;
         }
@@ -2416,6 +2416,12 @@ pub(super) fn program_failure(status: std::process::ExitStatus) -> CliError {
 /// Fails if programs built for the configured target cannot run on this machine.
 fn ensure_runnable(config: &crate::config::CompilerConfig) -> Result<(), CliError> {
     crate::cross_target::ensure_runnable(config)
+        .map_err(|message| crate::CompilerError::Diagnosed(message).into())
+}
+
+/// Fails if the target cannot run natively on this machine (`qi test` / `qi debug`).
+fn ensure_host_runnable(config: &crate::config::CompilerConfig) -> Result<(), CliError> {
+    crate::cross_target::ensure_host_runnable(config)
         .map_err(|message| crate::CompilerError::Diagnosed(message).into())
 }
 

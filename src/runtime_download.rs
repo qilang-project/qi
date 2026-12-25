@@ -11,6 +11,9 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 const RELEASES: &str = "https://github.com/qilang-project/qi/releases/download";
 const CHECKSUMS: &str = "SHA256SUMS.txt";
 const RUNTIME_IN_PACKAGE: &str = "lib/qi/libqi_runtime.a";
+/// Hard cap on extracted `libqi_runtime.a` size before SHA-256 verification completes (512 MiB).
+const MAX_RUNTIME_BYTES: u64 = 512 * 1024 * 1024;
+static DOWNLOAD_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// The cached archive for `arch`, if it was downloaded before.
 pub fn cached(arch: &str) -> Option<PathBuf> {
@@ -32,6 +35,13 @@ pub fn download(arch: &str) -> Result<PathBuf, String> {
     // A mirror serves the same layout: <base>/<version>/<file>
     let base = std::env::var("QI_RELEASE_URL").unwrap_or_else(|_| RELEASES.to_string());
     let base = base.trim_end_matches('/');
+    if !base.starts_with("https://")
+        && std::env::var_os("QI_ALLOW_INSECURE_DOWNLOAD").is_none_or(|v| v.is_empty() || v == "0")
+    {
+        return Err(format!(
+            "为防止篡改，QI_RELEASE_URL 必须使用 https://（当前：{base}）"
+        ));
+    }
     let package = package_name(package_arch);
     let url = format!("{base}/{VERSION}/{package}");
     eprintln!("首次编译 Linux {arch} 程序，正在下载运行时（约 110 MB，只需一次）…\n  {url}");
@@ -139,8 +149,9 @@ fn extract_verified(package: impl Read, checksum: &str, dest: &Path) -> Result<(
     let interrupted = |e: std::io::Error| format!("下载或解包中断：{e}");
     let dir = dest.parent().ok_or("缓存路径无效")?;
     std::fs::create_dir_all(dir).map_err(interrupted)?;
-    // Unique name: two compilers may download at the same time.
-    let partial = dir.join(format!("download-{}.part", std::process::id()));
+    // Unique name: two compilers or threads may download at the same time.
+    let seq = DOWNLOAD_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let partial = dir.join(format!("download-{}-{seq}.part", std::process::id()));
     let mut package = HashingReader {
         inner: package,
         hasher: Sha256::new(),
@@ -154,7 +165,15 @@ fn extract_verified(package: impl Read, checksum: &str, dest: &Path) -> Result<(
                 "校验和不符，已丢弃下载的文件\n    应为 {checksum}\n    实际 {actual}"
             ));
         }
-        std::fs::rename(&partial, dest).map_err(interrupted)
+        match std::fs::rename(&partial, dest) {
+            Ok(()) => Ok(()),
+            // On Windows, a concurrent process may have already placed the verified cache file.
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && dest.is_file() => {
+                let _ = std::fs::remove_file(&partial);
+                Ok(())
+            }
+            Err(e) => Err(interrupted(e)),
+        }
     });
     if result.is_err() {
         let _ = std::fs::remove_file(&partial);
@@ -170,6 +189,16 @@ fn extract_runtime(package: impl Read, dest: &Path) -> Result<(), String> {
         let mut entry = entry.map_err(interrupted)?;
         let path = entry.path().map_err(interrupted)?;
         if path.strip_prefix(".").unwrap_or(&path) == Path::new(RUNTIME_IN_PACKAGE) {
+            if !entry.header().entry_type().is_file() {
+                return Err(format!("{RUNTIME_IN_PACKAGE} 不是普通文件"));
+            }
+            if entry.size() > MAX_RUNTIME_BYTES {
+                return Err(format!(
+                    "{RUNTIME_IN_PACKAGE} 体积超出上限（{} > {} 字节）",
+                    entry.size(),
+                    MAX_RUNTIME_BYTES
+                ));
+            }
             return save(&mut entry, dest).map_err(interrupted);
         }
     }

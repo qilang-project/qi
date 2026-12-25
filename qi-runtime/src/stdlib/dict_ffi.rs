@@ -155,7 +155,7 @@ impl AccessVersion {
             return None;
         }
         self.0
-            .compare_exchange(v, v.wrapping_add(1), Ordering::Acquire, Ordering::Relaxed)
+            .compare_exchange(v, v.wrapping_add(1), Ordering::AcqRel, Ordering::Relaxed)
             .ok()
     }
 
@@ -200,6 +200,19 @@ fn fatal_concurrent_access(message: &str) -> ! {
     std::process::abort();
 }
 
+/// RAII guard that guarantees `end_write` runs even if `f` unwinds.
+struct WriteGuard {
+    version: *const AccessVersion,
+    begun: u64,
+}
+
+impl Drop for WriteGuard {
+    #[inline(always)]
+    fn drop(&mut self) {
+        unsafe { (*self.version).end_write(self.begun) };
+    }
+}
+
 /// Runs `f` with exclusive write access to the dictionary, aborting on a race.
 ///
 /// # Safety
@@ -211,9 +224,8 @@ unsafe fn with_write<R>(p: *mut u8, f: impl FnOnce(&mut QiDict) -> R) -> R {
     let Some(begun) = (*version).try_begin_write() else {
         fatal_concurrent_access("多个任务同时修改同一个字典");
     };
-    let result = f(&mut *(p as *mut QiDict));
-    (*version).end_write(begun);
-    result
+    let _guard = WriteGuard { version, begun };
+    f(&mut *(p as *mut QiDict))
 }
 
 /// Runs the read `f`, aborting if a write overlapped it.
@@ -584,14 +596,52 @@ pub extern "C" fn qi_dict_len(p: *const u8) -> i64 {
     }
 }
 
-/// 清空全部条目并释放所有 RC 值。
+/// 清空全部条目并释放所有 RC 值（析构在写临界区外执行，避免重入误报并发中止）。
 #[no_mangle]
 pub extern "C" fn qi_dict_clear(p: *mut u8) {
     if p.is_null() {
         return;
     }
-    unsafe {
-        with_write(p, |dict| dict.clear_entries());
+    let (to_release, val_is_rc, val_dtor) = unsafe {
+        with_write(p, |dict| {
+            let mut vals = Vec::new();
+            if dict.val_is_rc {
+                match &mut dict.storage {
+                    DictStorage::Str(map) => {
+                        vals.reserve(map.len());
+                        for (_, v) in map.drain() {
+                            if v != 0 {
+                                vals.push(v);
+                            }
+                        }
+                    }
+                    DictStorage::Int(map) => {
+                        vals.reserve(map.len());
+                        for (_, v) in map.drain() {
+                            if v != 0 {
+                                vals.push(v);
+                            }
+                        }
+                    }
+                }
+            } else {
+                match &mut dict.storage {
+                    DictStorage::Str(map) => map.clear(),
+                    DictStorage::Int(map) => map.clear(),
+                }
+            }
+            (vals, dict.val_is_rc, dict.val_dtor)
+        })
+    };
+    if val_is_rc {
+        for v in to_release {
+            let ptr = v as usize as *mut u8;
+            if let Some(dtor) = val_dtor {
+                dtor(ptr);
+            } else {
+                qi_rc_release_any(ptr);
+            }
+        }
     }
 }
 
@@ -599,61 +649,73 @@ pub extern "C" fn qi_dict_clear(p: *mut u8) {
 /// 字符串键会分配新的 RC 串写入数组槽，由数组释放函数回收。
 #[no_mangle]
 pub extern "C" fn qi_dict_keys(p: *const u8) -> *mut u8 {
-    let n = qi_dict_len(p).max(0) as usize;
-    let arr = qi_obj_alloc(((n + 1) * 8) as i64);
-    unsafe {
-        let slots = arr as *mut i64;
-        *slots = n as i64;
-        if !p.is_null() && n > 0 {
-            // `take(n)`: a racing insert must not write past the array before it is reported.
-            with_read(p, |dict| match &dict.storage {
-                DictStorage::Str(map) => {
-                    for (i, k) in map.keys().take(n).enumerate() {
-                        let s = rc_cstr_from_str(k.as_str());
-                        *slots.add(i + 1) = s as usize as i64;
-                    }
-                }
-                DictStorage::Int(map) => {
-                    for (i, k) in map.keys().take(n).enumerate() {
-                        *slots.add(i + 1) = *k;
-                    }
-                }
-            });
-        }
+    if p.is_null() {
+        let arr = qi_obj_alloc(8);
+        unsafe { *(arr as *mut i64) = 0 };
+        return arr;
     }
-    arr
+    unsafe {
+        with_read(p, |dict| match &dict.storage {
+            DictStorage::Str(map) => {
+                let n = map.len();
+                let arr = qi_obj_alloc(((n + 1) * 8) as i64);
+                let slots = arr as *mut i64;
+                *slots = n as i64;
+                for (i, k) in map.keys().take(n).enumerate() {
+                    let s = rc_cstr_from_str(k.as_str());
+                    *slots.add(i + 1) = s as usize as i64;
+                }
+                arr
+            }
+            DictStorage::Int(map) => {
+                let n = map.len();
+                let arr = qi_obj_alloc(((n + 1) * 8) as i64);
+                let slots = arr as *mut i64;
+                *slots = n as i64;
+                for (i, k) in map.keys().take(n).enumerate() {
+                    *slots.add(i + 1) = *k;
+                }
+                arr
+            }
+        })
+    }
 }
 
 /// 返回全部值的 OWNED RC 数组 `[len, v0, v1, ...]`。
 /// 若字典存放 RC 值，每个值槽都会 retain(+1) 归返回数组所有。
 #[no_mangle]
 pub extern "C" fn qi_dict_values(p: *const u8) -> *mut u8 {
-    let n = qi_dict_len(p).max(0) as usize;
-    let arr = qi_obj_alloc(((n + 1) * 8) as i64);
-    unsafe {
-        let slots = arr as *mut i64;
-        *slots = n as i64;
-        if !p.is_null() && n > 0 {
-            let mut idx = 1usize;
-            with_read(p, |dict| match &dict.storage {
-                DictStorage::Str(map) => {
-                    for &v in map.values().take(n) {
-                        dict.retain_val(v);
-                        *slots.add(idx) = v;
-                        idx += 1;
-                    }
-                }
-                DictStorage::Int(map) => {
-                    for &v in map.values().take(n) {
-                        dict.retain_val(v);
-                        *slots.add(idx) = v;
-                        idx += 1;
-                    }
-                }
-            });
-        }
+    if p.is_null() {
+        let arr = qi_obj_alloc(8);
+        unsafe { *(arr as *mut i64) = 0 };
+        return arr;
     }
-    arr
+    unsafe {
+        with_read(p, |dict| match &dict.storage {
+            DictStorage::Str(map) => {
+                let n = map.len();
+                let arr = qi_obj_alloc(((n + 1) * 8) as i64);
+                let slots = arr as *mut i64;
+                *slots = n as i64;
+                for (i, &v) in map.values().take(n).enumerate() {
+                    dict.retain_val(v);
+                    *slots.add(i + 1) = v;
+                }
+                arr
+            }
+            DictStorage::Int(map) => {
+                let n = map.len();
+                let arr = qi_obj_alloc(((n + 1) * 8) as i64);
+                let slots = arr as *mut i64;
+                *slots = n as i64;
+                for (i, &v) in map.values().take(n).enumerate() {
+                    dict.retain_val(v);
+                    *slots.add(i + 1) = v;
+                }
+                arr
+            }
+        })
+    }
 }
 
 #[cfg(test)]

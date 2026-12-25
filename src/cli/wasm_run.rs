@@ -61,7 +61,7 @@ impl WasmRunner {
             }
         }
         Err(failure(
-            "运行 WebAssembly 需要 wasmtime 或 Node.js（18 以上），两个都没找到。\n  \
+            "运行 WebAssembly 需要 wasmtime 或 Node.js（20 以上），两个都没找到。\n  \
              安装 wasmtime：https://wasmtime.dev\n  \
              只想编译不运行：qi --target wasm compile 程序.qi -o 程序.wasm"
                 .to_string(),
@@ -75,7 +75,9 @@ impl WasmRunner {
         args: &[String],
         verbose: bool,
     ) -> Result<(), CliError> {
-        let dir = std::env::temp_dir().join(format!("qi-wasm-{}", std::process::id()));
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("qi-wasm-{}-{seq}", std::process::id()));
         std::fs::create_dir_all(&dir)?;
         let name = object.file_stem().unwrap_or_default();
         let module = dir.join(name).with_extension("wasm");
@@ -126,7 +128,7 @@ fn failure(message: String) -> CliError {
 }
 
 fn runner_kind(program: &Path) -> Option<RunnerKind> {
-    match program.file_stem()?.to_str()? {
+    match program.file_stem()?.to_str()?.to_ascii_lowercase().as_str() {
         "wasmtime" => Some(RunnerKind::Wasmtime),
         "node" | "nodejs" => Some(RunnerKind::Node),
         _ => None,
@@ -152,14 +154,60 @@ fn imports_module(wasm: &[u8], wanted: &[u8]) -> bool {
             return false;
         };
         if id == IMPORT_SECTION {
-            // Each import starts with its length-prefixed module name.
-            let mut needle = vec![wanted.len() as u8];
-            needle.extend_from_slice(wanted);
-            return section.windows(needle.len()).any(|w| w == needle);
+            // Parse structured import entries: count * (mod_name, field_name, kind, desc)
+            let Some((count, mut cur)) = read_leb128(section) else {
+                return false;
+            };
+            for _ in 0..count {
+                let Some((mod_len, after_ml)) = read_leb128(cur) else {
+                    return false;
+                };
+                let Some((mod_name, after_mn)) = after_ml.split_at_checked(mod_len) else {
+                    return false;
+                };
+                if mod_name == wanted {
+                    return true;
+                }
+                let Some((field_len, after_fl)) = read_leb128(after_mn) else {
+                    return false;
+                };
+                let Some((_, after_fn)) = after_fl.split_at_checked(field_len) else {
+                    return false;
+                };
+                let Some((&kind, after_kind)) = after_fn.split_first() else {
+                    return false;
+                };
+                cur = match kind {
+                    0x00 => read_leb128(after_kind).map(|(_, r)| r),
+                    0x01 => {
+                        // table: elemtype(1) + limits(flags + min [+ max])
+                        after_kind.get(1..).and_then(skip_limits)
+                    }
+                    0x02 => skip_limits(after_kind),
+                    0x03 => after_kind.get(2..), // global: valtype(1) + mutability(1)
+                    0x04 => after_kind
+                        .get(1..)
+                        .and_then(|r| read_leb128(r).map(|(_, r)| r)),
+                    _ => return false,
+                }
+                .unwrap_or_default();
+            }
+            return false;
         }
         rest = &body[size..];
     }
     false
+}
+
+fn skip_limits(bytes: &[u8]) -> Option<&[u8]> {
+    let (&flags, rest) = bytes.split_first()?;
+    let (_, after_min) = read_leb128(rest)?;
+    if flags & 0x01 != 0 {
+        let (_, after_max) = read_leb128(after_min)?;
+        Some(after_max)
+    } else {
+        Some(after_min)
+    }
 }
 
 /// Decodes an unsigned LEB128 number; returns it with the remaining bytes.

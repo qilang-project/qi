@@ -180,6 +180,15 @@ declare namespace QiUI {
     argsText: string;
     status: ToolStatus;
     summary?: string;
+    /** 工具完整返回；服务端打开 配置流事件带工具输出 才有。 */
+    output?: unknown;
+  }
+
+  /** 一次运行的令牌用量（各轮相加）。 */
+  export interface AgentUsage {
+    prompt: number;
+    completion: number;
+    total: number;
   }
 
   export type AgentStep =
@@ -231,6 +240,7 @@ declare namespace QiUI {
     /** 工具名到中文展示名/目标摘要的映射表。 */
     toolLabels?: ToolLabelMap;
     autoStart?: boolean;
+    onUsage?: (usage: AgentUsage) => void;
     onMeta?: (meta: Record<string, unknown>) => void;
     onTool?: (tool: AgentToolCall) => void;
     onUpdate?: (snap: AgentStreamSnapshot) => void;
@@ -247,6 +257,7 @@ declare namespace QiUI {
     readonly streaming: ReadonlySignal<boolean>;
     readonly activeTool: ReadonlySignal<AgentToolCall | null>;
     readonly error: ReadonlySignal<string | null>;
+    readonly usage: ReadonlySignal<AgentUsage | null>;
     readonly connected: ReadonlySignal<boolean>;
     send(message: string, extra?: Record<string, unknown>): void;
     abort(): void;
@@ -408,6 +419,33 @@ declare namespace QiUI {
     cycle(): ThemeMode;
   }
 
+  export type ColorScheme = 'green_up' | 'red_up';
+
+  export interface PrefsData {
+    currency?: string;
+    color_scheme?: ColorScheme;
+    /** 1 单位该币种折合多少基准币。 */
+    rates?: Record<string, number>;
+  }
+
+  export interface PrefsController {
+    readonly currency: ReadonlySignal<string>;
+    readonly colorScheme: ReadonlySignal<ColorScheme>;
+    readonly rates: ReadonlySignal<Record<string, number>>;
+    apply(p: PrefsData): void;
+    load(url?: string): Promise<void>;
+    save(next: PrefsData, url?: string): Promise<void>;
+    /** 换算金额；缺汇率时返回 null。 */
+    convert(amount: number, from: string, to: string): number | null;
+    /** 换算成用户选的币种并格式化。 */
+    money(amount: number, from: string, autoCurrency?: string): string;
+  }
+
+  export interface VersionCheckHandle {
+    check(apiMissing?: boolean): Promise<void>;
+    stop(): void;
+  }
+
   export interface LiveReloadHandle {
     stop(): void;
   }
@@ -504,8 +542,12 @@ declare namespace QiUI {
     createRouter(opts?: RouterOptions): Router;
     /** 全局 Light / Dark / System 主题引擎。 */
     readonly theme: ThemeController;
+    /** 用户显示偏好：显示币种与涨跌配色。 */
+    readonly prefs: PrefsController;
     /** 启用开发期热重载客户端轮询。 */
     enableLiveReload(url?: string, intervalMs?: number): LiveReloadHandle;
+    /** 检查页面与服务器版本是否一致（`<html data-qi-version-check>` 自动开启）。 */
+    enableVersionCheck(url?: string, intervalMs?: number): VersionCheckHandle;
     /** 弹出非阻塞 Toast 提示条。 */
     toast(message: string, kind?: ToastKind, durationMs?: number): void;
     /** 弹出确认框，返回用户确认结果 Promise。 */
