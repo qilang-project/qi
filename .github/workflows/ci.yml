@@ -106,6 +106,19 @@ jobs:
         env:
           CARGO_PROFILE_RELEASE_OPT_LEVEL: z
       - run: make -j3 --output-sync=target wasm grpc fuzz
+      # 没装 Rust 的机器用的是发行版的 wasi-libc，比 Rust 自带的老得多，缺的符号要在链接时才看得出来。
+      # 用 24.04 的包；22.04 那份是 2020 年的，能链接，但删目录不起作用
+      - run: |
+          set -o pipefail
+          curl -sSfL --retry 3 -o /tmp/wasi-libc.deb 'http://archive.ubuntu.com/ubuntu/pool/universe/w/wasi-libc/wasi-libc_0.0~git20230113.4362b18-3_all.deb'
+          echo '27d110012b8f82a92f5c8b5d0e959cd4d7edb23359577c37b92f7ba49eec6bd1  /tmp/wasi-libc.deb' | sha256sum -c
+          dpkg-deb -x /tmp/wasi-libc.deb /tmp/wasi-libc
+          export QI_WASM_SYSROOT=/tmp/wasi-libc/usr/lib/wasm32-wasi
+          export QI_RUNTIME_LIB=$PWD/qi-runtime/target/release/libqi_runtime.a
+          export QI_WASM_RUNTIME_LIB=$PWD/qi-runtime/wasm/target/wasm32-wasip1/release/libqi_runtime_wasm.a
+          bash tests/wasm/断言.sh "$PWD/target/release/qi" | tee /tmp/wasi-libc.log
+          # 缺东西时脚本会跳过并返回 0，这里必须真跑过
+          grep -q '通过$' /tmp/wasi-libc.log
 
   clippy:
     name: Clippy (lib)

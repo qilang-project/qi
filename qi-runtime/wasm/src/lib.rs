@@ -205,6 +205,8 @@ pub mod async_runtime {
 #[path = "../../src/tool_control.rs"]
 pub mod tool_control;
 
+mod pthread_keys;
+
 // 主运行时的错误类型整个搬过来（只依赖 std）：conversion / math / system 用
 // `crate::RuntimeError::{conversion, internal, system}` 这几个构造器
 #[path = "../../src/error/mod.rs"]
