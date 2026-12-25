@@ -34,6 +34,20 @@ warn() { echo "${YELLOW}警告${RESET}: $*" >&2; }
 ok()   { echo "${GREEN}✓${RESET} $*" >&2; }
 info() { echo "${BOLD}→${RESET} $*" >&2; }
 
+# 下载 $1 到文件 $2，其余参数原样给 curl。网络抖动、5xx、限流都重试；404 是真没有，不重试。
+# 不用 curl 的 --retry-all-errors：Ubuntu 20.04 的 curl 还不认识它。
+fetch() {
+    local url="$1" out="$2" try code
+    shift 2
+    for try in 1 2 3 4 5; do
+        code=$(curl -fL --connect-timeout 20 -o "$out" -w '%{http_code}' "$@" "$url") && return 0
+        [ "$code" = 404 ] && return 1
+        [ "$try" = 5 ] && return 1
+        warn "下载没成功（HTTP ${code:-000}），$((try * 3)) 秒后重试：$url"
+        sleep $((try * 3))
+    done
+}
+
 # 1. 探测平台
 detect_platform() {
     local os arch
@@ -85,12 +99,22 @@ need_sudo_for() {
 resolve_version() {
     if [ "$VERSION" = latest ]; then
         info "查询最新 release..."
-        VERSION=$(curl -fsSL "https://api.github.com/repos/$REPO/releases/latest" \
-            | grep -o '"tag_name": *"[^"]*"' \
-            | head -1 \
-            | sed 's/.*"\([^"]*\)"/\1/')
+        # 看 releases/latest 跳转到哪个 tag，不走 api.github.com：
+        # 匿名调 API 每个 IP 每小时只有 60 次，CI 机器共用出口 IP，常常直接 403。
+        local page try
+        VERSION=""
+        for try in 1 2 3 4 5; do
+            page=$(curl -fsSLI --connect-timeout 20 -o /dev/null -w '%{url_effective}' \
+                "https://github.com/$REPO/releases/latest") || page=""
+            case "$page" in
+                */releases/tag/*) VERSION="${page##*/releases/tag/}"; break ;;
+            esac
+            [ "$try" = 5 ] && break
+            warn "没查到最新版本，$((try * 3)) 秒后重试"
+            sleep $((try * 3))
+        done
         if [ -z "$VERSION" ]; then
-            err "查不到 latest tag（检查仓库是否发布过 release：$REPO/releases）"
+            err "查不到最新版本（网络不通，或仓库还没发布过：https://github.com/$REPO/releases）"
         fi
     fi
     echo "$VERSION"
@@ -117,7 +141,7 @@ main() {
     info "URL: $url"
     TMP_WORK=$(mktemp -d); tmp="$TMP_WORK"
     trap 'rm -rf "$TMP_WORK"' EXIT
-    if ! curl -fL --progress-bar -o "$tmp/$archive" "$url"; then
+    if ! fetch "$url" "$tmp/$archive" --progress-bar; then
         err "下载失败。手动看一眼：$url"
     fi
 

@@ -30,11 +30,9 @@ runs:
         QI_VERSION: ${{ inputs.version }}
       run: |
         set -euo pipefail
-        if [ "$QI_VERSION" = "latest" ]; then
-          curl -fsSL https://raw.githubusercontent.com/qilang-project/qi/main/scripts/install.sh | bash
-        else
-          curl -fsSL https://raw.githubusercontent.com/qilang-project/qi/main/scripts/install.sh | bash -s -- --version "$QI_VERSION"
-        fi
+        # The whole repo is checked out alongside this action, so run its own
+        # installer instead of downloading it again. It reads QI_VERSION.
+        bash "$GITHUB_ACTION_PATH/../../../scripts/install.sh"
         echo "$HOME/.local/bin" >> "$GITHUB_PATH"
         echo "/usr/local/bin" >> "$GITHUB_PATH"
 
