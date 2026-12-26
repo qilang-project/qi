@@ -1,0 +1,4 @@
+{"名字":"扫地","完成":true}
+{"名字":"洗碗","完成":false}
+[true,true,false,false,false,false]
+完成：应为布尔，实际是 1

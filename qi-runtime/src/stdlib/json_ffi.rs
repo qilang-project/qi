@@ -316,6 +316,15 @@ pub extern "C" fn qi_json_get_float(obj_id: i64, key: *const c_char) -> f64 {
     0.0
 }
 
+/// Booleans from SQLite and MySQL rows arrive as 0 / 1, so numbers count too.
+fn json_truthy(value: Option<&Value>) -> i64 {
+    match value {
+        Some(Value::Bool(b)) => *b as i64,
+        Some(Value::Number(n)) => n.as_f64().is_some_and(|f| f != 0.0) as i64,
+        _ => 0,
+    }
+}
+
 /// 获取布尔字段
 #[no_mangle]
 pub extern "C" fn qi_json_get_bool(obj_id: i64, key: *const c_char) -> i64 {
@@ -333,9 +342,7 @@ pub extern "C" fn qi_json_get_bool(obj_id: i64, key: *const c_char) -> i64 {
     let storage = JSON_VALUES.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(ref map) = *storage {
         if let Some(Value::Object(ref obj)) = map.get(&(obj_id as u64)) {
-            if let Some(Value::Bool(b)) = obj.get(key_str) {
-                return if *b { 1 } else { 0 };
-            }
+            return json_truthy(obj.get(key_str));
         }
     }
     0
@@ -643,9 +650,7 @@ pub extern "C" fn qi_json_array_get_bool(array_id: i64, index: i64) -> i64 {
     let storage = JSON_VALUES.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(ref map) = *storage {
         if let Some(Value::Array(ref array)) = map.get(&(array_id as u64)) {
-            if let Some(Value::Bool(b)) = array.get(index as usize) {
-                return if *b { 1 } else { 0 };
-            }
+            return json_truthy(array.get(index as usize));
         }
     }
     0
