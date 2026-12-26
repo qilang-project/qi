@@ -132,9 +132,9 @@ impl UnitChecker {
     /// `{真}`/`{3.14}` 得到字面量、`{加一(n)}` 得到调用……解析失败 → 沉默
     /// （codegen 编译时会自己报）。
     ///
-    /// 开火面（2026-07 波2，先窄后宽）：只保留洞内的**未定义变量/未定义函数**
-    /// ——这两类与洞外同样有把握；家族比对等其余报错全部丢弃（302 语料模板串
-    /// 使用极多，宽面开火易爆误报）。
+    /// 洞内和洞外同一套检查：能报的本来就都是有把握的（字面量来源的实参、
+    /// 元数、未定义）。以前只留「未定义」，`"${加倍("5")}"` 于是编译得过，
+    /// 把字符串指针当整数算，打印一个垃圾数字。
     ///
     /// span：洞内节点的 span 是洞文本内的相对偏移（ExprParser 从 0 起算），
     /// 换算不回原文件 → 统一改指模板串本体（grammar 给 f.span 回填了真值）。
@@ -154,17 +154,8 @@ impl UnitChecker {
                 }
             }
         }
-        let collected = self.err.split_off(start_pos);
-        for mut e in collected {
-            let kept = match &e {
-                TypeError::UndefinedVariable { .. } => true,
-                TypeError::FunctionCallError { message, .. } => message.contains("未定义的函数"),
-                _ => false,
-            };
-            if kept {
-                e.with_span(f.span);
-                self.err.push(e);
-            }
+        for e in &mut self.err[start_pos..] {
+            e.with_span(f.span);
         }
     }
 

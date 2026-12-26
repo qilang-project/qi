@@ -1117,6 +1117,21 @@ impl<'ctx> CodegenBackend<'ctx> {
             return Ok((c.into(), QiType::Bool));
         }
 
+        // The type inference above could not tell, but a value turned out to be a string
+        if lt == QiType::String || rt == QiType::String {
+            if b.operator != Add {
+                return Err("字符串只能用 + 拼接或比较，不能做 - * / % 运算".to_string());
+            }
+            let lhs_owned = self.arc_enabled() && self.expr_owns_str(&b.left);
+            let rhs_owned = self.arc_enabled() && self.expr_owns_str(&b.right);
+            let (l, lhs_new) = self.value_to_concat_operand(&b.left, lv, lt, lhs_owned)?;
+            let (r, rhs_new) = self.value_to_concat_operand(&b.right, rv, rt, rhs_owned)?;
+            return Ok((
+                self.concat_strings_with_release(l, lhs_new, r, rhs_new)?,
+                QiType::String,
+            ));
+        }
+
         // 指针比较：任一操作数是 指针 → 两侧统一 ptrtoint 成 i64 再整数比较。
         // 覆盖 `malloc(n) != 0`（右侧是整数字面量）、指针==指针、指针!=指针。
         // 指针不参与算术（malloc 结果只能比较/传回 C），算术运算人话报错，
@@ -1509,10 +1524,21 @@ impl<'ctx> CodegenBackend<'ctx> {
         } else {
             is_fresh_string_expr(node)
         };
-        let is_char = self.is_char_expr(node);
         let (v, t) = self
             .emit_expr(node)?
             .ok_or_else(|| "字符串拼接操作数无值".to_string())?;
+        self.value_to_concat_operand(node, v, t, struct_newly_created)
+    }
+
+    /// Second half of `emit_concat_operand`: the value is already emitted.
+    fn value_to_concat_operand(
+        &mut self,
+        node: &AstNode,
+        v: BasicValueEnum<'ctx>,
+        t: QiType,
+        struct_newly_created: bool,
+    ) -> Result<(inkwell::values::PointerValue<'ctx>, bool), String> {
+        let is_char = self.is_char_expr(node);
         match t {
             QiType::String => Ok((v.into_pointer_value(), struct_newly_created)),
             // 字符拼进字符串是那个字符，不是码点数字（见 char_display.rs）

@@ -1720,6 +1720,73 @@ fn resolve_type_readonly(t: &crate::parser::ast::TypeNode, table: &SymbolTable) 
     }
 }
 
+/// Return type of a generic function call, without instantiating it: bind the
+/// type parameters from the explicit type arguments or the call arguments, then
+/// read the declared return type under that binding. Unknown when undecided.
+fn infer_generic_call_type(
+    call: &crate::parser::ast::FunctionCallExpression,
+    table: &SymbolTable,
+) -> QiType {
+    use crate::parser::ast::TypeNode;
+    let Some(template) = table.generic_fn_templates.get(&call.callee) else {
+        return QiType::Unknown;
+    };
+    let decl = &template.decl;
+    let mut binding: HashMap<&str, QiType> = HashMap::new();
+    if call.type_arguments.is_empty() {
+        for (param, arg) in decl.parameters.iter().zip(&call.arguments) {
+            if let Some(TypeNode::CustomType(name)) = &param.type_annotation {
+                if decl.type_params.contains(name) && !binding.contains_key(name.as_str()) {
+                    let t = infer_expr_type(arg, table);
+                    if t != QiType::Unknown {
+                        binding.insert(name, t);
+                    }
+                }
+            }
+        }
+    } else {
+        for (name, t) in decl.type_params.iter().zip(&call.type_arguments) {
+            binding.insert(name, resolve_type_readonly(t, table));
+        }
+    }
+    match &decl.return_type {
+        Some(t) => resolve_bound_type(t, &decl.type_params, &binding, table),
+        None => QiType::Void,
+    }
+}
+
+/// `resolve_type_readonly` with a template's type parameters filled in.
+fn resolve_bound_type(
+    t: &crate::parser::ast::TypeNode,
+    type_params: &[String],
+    binding: &HashMap<&str, QiType>,
+    table: &SymbolTable,
+) -> QiType {
+    use super::types::ElemType;
+    use crate::parser::ast::TypeNode;
+    match t {
+        TypeNode::CustomType(name) if type_params.contains(name) => binding
+            .get(name.as_str())
+            .copied()
+            .unwrap_or(QiType::Unknown),
+        TypeNode::ArrayType(at) => {
+            match resolve_bound_type(&at.element_type, type_params, binding, table) {
+                QiType::Unknown => QiType::Unknown,
+                elem => QiType::Array(ElemType::from_scalar(elem)),
+            }
+        }
+        TypeNode::DictType(dt) => {
+            let key = resolve_bound_type(&dt.key_type, type_params, binding, table);
+            let value = resolve_bound_type(&dt.value_type, type_params, binding, table);
+            if key == QiType::Unknown || value == QiType::Unknown {
+                return QiType::Unknown;
+            }
+            QiType::dict_type(ElemType::from_scalar(key), ElemType::from_scalar(value))
+        }
+        _ => resolve_type_readonly(t, table),
+    }
+}
+
 fn infer_expr_with_locals(
     node: &AstNode,
     table: &SymbolTable,
@@ -1856,6 +1923,10 @@ pub fn infer_expr_type(node: &AstNode, table: &SymbolTable) -> QiType {
                         return sig.ret;
                     }
                 }
+            }
+            // Codegen resolves templates before ordinary functions, so do the same here
+            if table.generic_fn_templates.contains_key(&call.callee) {
+                return infer_generic_call_type(call, table);
             }
             table
                 .call_ret(&call.callee, call.arguments.len())

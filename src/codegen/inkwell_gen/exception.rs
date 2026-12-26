@@ -165,15 +165,26 @@ impl<'ctx> CodegenBackend<'ctx> {
         let release_before_throw = (self.arc_enabled() || !self.defer_stack.is_empty())
             && self.try_depth == 0
             && self.coro_curr.is_none();
-        if release_before_throw {
+        // A message made just for this throw (`"坏了：" + 话`, or a number turned into
+        // a string) is freed once stage has copied it.
+        let msg_is_temp = self.arc_enabled()
+            && (!v.is_pointer_value()
+                || (vt == super::types::QiType::String && self.expr_owns_str(&t.expression)));
+        if release_before_throw || msg_is_temp {
             let stage_fn = self.get_exc_runtime("qi_exc_stage")?;
             self.builder
                 .build_call(stage_fn, &[msg.into()], "")
                 .map_err(|e| e.to_string())?;
-            if let Some(cur_func) = self.builder.get_insert_block().and_then(|b| b.get_parent()) {
-                self.emit_defers(cur_func)?;
+            if msg_is_temp {
+                self.arc_release_str(msg.into());
             }
-            self.arc_release_locals()?;
+            if release_before_throw {
+                if let Some(cur_func) = self.builder.get_insert_block().and_then(|b| b.get_parent())
+                {
+                    self.emit_defers(cur_func)?;
+                }
+                self.arc_release_locals()?;
+            }
             let throw_fn = self.get_exc_runtime("qi_exc_throw_staged")?;
             self.builder
                 .build_call(throw_fn, &[], "")
