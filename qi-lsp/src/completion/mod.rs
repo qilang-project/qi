@@ -31,7 +31,10 @@ pub async fn handle_completion(
     // implementation always pushed keywords+types unconditionally then ran a
     // second filter step that recomputed context, producing duplicates and
     // useless work on every keystroke.
-    let completion_items = match document_manager.get_document_ast(&uri) {
+    let ast = document_manager
+        .get_document_ast(&uri)
+        .or_else(|| document_manager.parse_without_line(&uri, position.line as usize));
+    let completion_items = match ast {
         Some(ast) => get_context_completions(&ast, &uri, position, document_manager),
         None => {
             // Parse failed: fall back to keyword+type completions so the user
@@ -229,11 +232,19 @@ fn get_context_completions(
         CompletionContext::FunctionCall => {
             // Add function suggestions
             completions.extend(get_function_completions(ast));
+            completions.extend(get_scope_completions(ast, uri, position, document_manager));
         }
         CompletionContext::StructFieldAccess { struct_name } => {
             // Add field completions for struct
-            completions.extend(get_field_completions(ast, &struct_name));
+            let lines = lines_in_scope(uri, position, document_manager);
+            let type_name = type_of_variable(&lines, &struct_name).unwrap_or(struct_name);
+            completions.extend(get_field_completions(ast, &type_name));
+            // 不是结构体（文字、列表、字典……）：给内建方法
+            if completions.is_empty() {
+                completions.extend(get_method_completions(ast));
+            }
         }
+        CompletionContext::NewName => {}
         CompletionContext::MethodAccess => {
             // Add method completions
             completions.extend(get_method_completions(ast));
@@ -247,13 +258,28 @@ fn get_context_completions(
             completions.extend(get_package_completions());
         }
         CompletionContext::VariableReference => {
-            // Add local variables and parameters in scope
+            // `小狗的年…`：前半截是结构体变量，就只给它的字段
+            let lines = lines_in_scope(uri, position, document_manager);
+            let word = trailing_identifier(&before_cursor);
+            if let Some((owner, _)) = word.rsplit_once('的') {
+                if let Some(type_name) = type_of_variable(&lines, owner) {
+                    completions.extend(get_field_completions(ast, &type_name));
+                    if !completions.is_empty() {
+                        return completions;
+                    }
+                }
+            }
+            // 打到一半的词可能是关键字、函数，也可能是变量
+            completions.extend(get_keyword_completions());
+            completions.extend(get_type_completions());
+            completions.extend(get_function_completions(ast));
             completions.extend(get_scope_completions(ast, uri, position, document_manager));
         }
         CompletionContext::General => {
             // Add all appropriate completions
             completions.extend(get_keyword_completions());
             completions.extend(get_type_completions());
+            completions.extend(get_function_completions(ast));
             completions.extend(get_scope_completions(ast, uri, position, document_manager));
         }
     }
@@ -266,11 +292,15 @@ fn get_context_completions(
 enum CompletionContext {
     VariableDeclaration,
     FunctionCall,
-    StructFieldAccess { struct_name: String },
+    StructFieldAccess {
+        struct_name: String,
+    },
     MethodAccess,
     ImportStatement,
     PackageDeclaration,
     VariableReference,
+    /// 正在给新东西起名字（`变量 …`、`函数 …`），什么都不该提示
+    NewName,
     General,
 }
 
@@ -283,6 +313,19 @@ fn analyze_completion_context(
 ) -> CompletionContext {
     // Trim whitespace
     let trimmed = before_cursor.trim_end();
+
+    // `句.替…`：点后面已经打了几个字，和刚打完点是一回事
+    let word = trailing_identifier(trimmed);
+    let before_word = &trimmed[..trimmed.len() - word.len()];
+    let trimmed = if before_word.ends_with('.') || before_word.ends_with('。') {
+        before_word
+    } else {
+        trimmed
+    };
+
+    if is_naming(before_cursor) {
+        return CompletionContext::NewName;
+    }
 
     // Check for specific patterns
     if trimmed.ends_with(':') || trimmed.ends_with('：') {
@@ -298,13 +341,149 @@ fn analyze_completion_context(
         CompletionContext::FunctionCall
     } else if trimmed.starts_with("导入") || trimmed.starts_with("import") {
         CompletionContext::ImportStatement
-    } else if trimmed.starts_with("包") || trimmed.starts_with("package") {
+    } else if trimmed == "包" || trimmed.starts_with("包 ") || trimmed.starts_with("package") {
         CompletionContext::PackageDeclaration
     } else if is_identifier_context(trimmed) {
         CompletionContext::VariableReference
     } else {
         CompletionContext::General
     }
+}
+
+/// 光标前正在打的那个词（可能为空）
+fn trailing_identifier(text: &str) -> &str {
+    let start = text
+        .char_indices()
+        .rev()
+        .take_while(|(_, ch)| crate::text::is_identifier_char(*ch))
+        .last()
+        .map_or(text.len(), |(index, _)| index);
+    &text[start..]
+}
+
+/// 光标正停在一个新名字上：`变量 名…`、`函数 名…`、`对于 名…`
+fn is_naming(before_cursor: &str) -> bool {
+    let head = &before_cursor[..before_cursor.len() - trailing_identifier(before_cursor).len()];
+    let Some(head) = head.strip_suffix([' ', '\u{3000}']) else {
+        return false;
+    };
+    matches!(
+        trailing_identifier(head.trim_end()),
+        "变量" | "常量" | "函数" | "结构体" | "枚举" | "特性" | "对于" | "捕获"
+    )
+}
+
+/// 光标所在函数从开头到光标前一行的文本；不在函数里就是空的。
+///
+/// 直接看文本而不看语法树：打字打到一半时，语法树要么没有，要么位置对不上。
+fn lines_in_scope(
+    uri: &str,
+    position: Position,
+    document_manager: &DocumentManager,
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    for number in (0..position.line as usize).rev() {
+        let Some(line) = document_manager.get_line_content(uri, number) else {
+            continue;
+        };
+        let line = line.split("//").next().unwrap_or("").trim_end().to_string();
+        // 顶格的 } 是上一个函数的结尾，说明光标在函数外面
+        if line.starts_with('}') {
+            return Vec::new();
+        }
+        let is_header = line
+            .split_whitespace()
+            .take(3)
+            .any(|word| word == "函数" || word.starts_with("方法"));
+        lines.push(line);
+        if is_header {
+            lines.reverse();
+            return lines;
+        }
+    }
+    Vec::new()
+}
+
+/// 函数头里的参数：`函数 比(甲: 宠物, 乙: 整数)` → [(甲, 宠物), (乙, 整数)]
+fn header_parameters(header: &str) -> Vec<(String, String)> {
+    let header = header
+        .replace('（', "(")
+        .replace('）', ")")
+        .replace('：', ":");
+    let Some((_, rest)) = header.split_once('(') else {
+        return Vec::new();
+    };
+    rest.split(')')
+        .next()
+        .unwrap_or("")
+        .split([',', '，'])
+        .filter_map(|part| part.split_once(':'))
+        .map(|(name, kind)| (name.trim().to_string(), kind.trim().to_string()))
+        .filter(|(name, _)| !name.is_empty())
+        .collect()
+}
+
+/// 光标前声明过的局部变量名，按出现顺序，不重复
+fn local_names(lines: &[String]) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    if let Some(header) = lines.first() {
+        names.extend(header_parameters(header).into_iter().map(|(name, _)| name));
+    }
+    for line in lines.iter().skip(1) {
+        let words: Vec<&str> = line
+            .split(|ch: char| !crate::text::is_identifier_char(ch))
+            .filter(|word| !word.is_empty())
+            .collect();
+        for (index, word) in words.iter().enumerate() {
+            match *word {
+                "变量" | "常量" | "捕获" => {
+                    names.extend(words.get(index + 1).map(|name| name.to_string()));
+                }
+                "对于" => names.extend(
+                    words[index + 1..]
+                        .iter()
+                        .take_while(|name| **name != "在")
+                        .take(2)
+                        .map(|name| name.to_string()),
+                ),
+                _ => {}
+            }
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    names.retain(|name| seen.insert(name.clone()));
+    names
+}
+
+/// 变量的结构体类型：看参数标注、`变量 甲: 宠物` 或 `变量 甲 = 新建 宠物`
+fn type_of_variable(lines: &[String], name: &str) -> Option<String> {
+    for line in lines.iter().skip(1).rev() {
+        let Some((_, rest)) = line.split_once("变量 ") else {
+            continue;
+        };
+        let rest = rest.trim_start();
+        let Some(rest) = rest.strip_prefix(name) else {
+            continue;
+        };
+        let rest = rest.trim_start();
+        let kind = if let Some(kind) = rest.strip_prefix([':', '：']) {
+            kind
+        } else if let Some((_, kind)) = rest.split_once("新建 ") {
+            kind
+        } else {
+            continue;
+        };
+        let kind: String = kind
+            .trim_start()
+            .chars()
+            .take_while(|ch| crate::text::is_identifier_char(*ch))
+            .collect();
+        return (!kind.is_empty()).then_some(kind);
+    }
+    header_parameters(lines.first()?)
+        .into_iter()
+        .find(|(parameter, _)| parameter == name)
+        .map(|(_, kind)| kind)
 }
 
 /// Extract struct name before a dot
@@ -377,14 +556,24 @@ fn get_function_completions(ast: &qi_compiler::parser::Program) -> Vec<Completio
             completions.push(CompletionItem {
                 label: func_decl.name.clone(),
                 kind: Some(CompletionItemKind::FUNCTION),
-                detail: Some(format!("函数{}{}", params, return_type)),
+                detail: Some(format!("函数({}){}", params, return_type)),
                 documentation: None,
                 deprecated: Some(false),
                 preselect: Some(false),
                 sort_text: Some(format!("func{}", func_decl.name)),
                 filter_text: Some(func_decl.name.clone()),
-                insert_text: Some(func_decl.name.clone()),
-                insert_text_format: Some(InsertTextFormat::PLAIN_TEXT),
+                insert_text: Some(format!(
+                    "{}({})",
+                    func_decl.name,
+                    func_decl
+                        .parameters
+                        .iter()
+                        .enumerate()
+                        .map(|(i, p)| format!("${{{}:{}}}", i + 1, p.name))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )),
+                insert_text_format: Some(InsertTextFormat::SNIPPET),
                 insert_text_mode: None,
                 label_details: None,
                 text_edit: None,
@@ -705,11 +894,15 @@ fn get_package_completions() -> Vec<CompletionItem> {
 /// Get completions for symbols in scope
 fn get_scope_completions(
     ast: &qi_compiler::parser::Program,
-    _uri: &str,
-    _position: Position,
-    _document_manager: &DocumentManager,
+    uri: &str,
+    position: Position,
+    document_manager: &DocumentManager,
 ) -> Vec<CompletionItem> {
-    let mut completions = Vec::new();
+    let mut completions: Vec<CompletionItem> =
+        local_names(&lines_in_scope(uri, position, document_manager))
+            .iter()
+            .map(|name| create_simple_completion(name, CompletionItemKind::VARIABLE, Some("变量")))
+            .collect();
 
     // Extract top-level symbols
     for statement in &ast.statements {
@@ -1010,5 +1203,74 @@ mod tests {
         assert!(!items
             .iter()
             .any(|i| i.label == "函数" && i.kind == Some(CompletionItemKind::KEYWORD)));
+    }
+
+    /// 光标放在 `|` 处，走和真实请求一样的路，返回补全的名字
+    fn complete(source: &str) -> Vec<String> {
+        let at = source.find('|').expect("用 | 标出光标");
+        let before = &source[..at];
+        let position = Position {
+            line: before.matches('\n').count() as u32,
+            character: before.rsplit('\n').next().unwrap().chars().count() as u32,
+        };
+        let (dm, uri) = mgr_with(&source.replacen('|', "", 1));
+        let ast = dm
+            .get_document_ast(&uri)
+            .or_else(|| dm.parse_without_line(&uri, position.line as usize))
+            .expect("去掉正在打的那一行应该能解析");
+        get_context_completions(&ast, &uri, position, &dm)
+            .into_iter()
+            .map(|item| item.label)
+            .collect()
+    }
+
+    fn has(labels: &[String], name: &str) -> bool {
+        labels.iter().any(|label| label == name)
+    }
+
+    const 宠物程序: &str = "包 主程序\n结构体 宠物 {\n    名字: 字符串,\n    年龄: 整数\n}\n函数 比(甲: 宠物, 几次: 整数) {\n    @\n}\n函数 入口() {\n    变量 小狗 = 新建 宠物 { 名字: \"旺财\", 年龄: 2 }\n    对于 (键名, 分数) 在 成绩 {\n    }\n    #\n}\n";
+
+    fn 主(text: &str) -> Vec<String> {
+        complete(&宠物程序.replace('@', "").replace('#', text))
+    }
+
+    #[test]
+    fn partial_word_offers_keywords_functions_and_locals() {
+        let labels = 主("小|");
+        for name in ["打印行", "如果", "比", "小狗", "键名", "分数"] {
+            assert!(has(&labels, name), "缺 {name}");
+        }
+        // 别的函数的参数不该出现
+        assert!(!has(&labels, "几次"));
+    }
+
+    #[test]
+    fn parameters_are_offered_inside_their_function() {
+        let labels = complete(&宠物程序.replace('#', "").replace('@', "几|"));
+        assert!(has(&labels, "几次") && !has(&labels, "小狗"));
+    }
+
+    #[test]
+    fn fields_after_dot_and_possessive() {
+        for text in ["小狗.|", "小狗.年|", "小狗的|", "打印行(小狗的年|)"] {
+            assert_eq!(主(text), ["名字", "年龄"], "{text}");
+        }
+        assert_eq!(
+            complete(&宠物程序.replace('#', "").replace('@', "甲的|")),
+            ["名字", "年龄"]
+        );
+    }
+
+    #[test]
+    fn builtin_methods_after_text() {
+        for text in ["\"你好\".|", "\"你好\".替|"] {
+            assert!(has(&主(text), "替换"), "{text}");
+        }
+    }
+
+    #[test]
+    fn nothing_offered_while_naming() {
+        assert!(主("变量 小|").is_empty());
+        assert!(主("变量 |").is_empty());
     }
 }
