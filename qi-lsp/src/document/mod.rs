@@ -141,6 +141,18 @@ impl DocumentManager {
             .collect()
     }
 
+    /// 正在打字的那一行多半还不完整，整份文件就解析不出来。
+    /// 把那一行当空行再解析一次，补全才知道文件里别处有什么。
+    pub fn parse_without_line(&self, uri: &str, line: usize) -> Option<Arc<Program>> {
+        let content = self.documents.get(uri)?.rope.to_string();
+        let kept: Vec<&str> = content
+            .split('\n')
+            .enumerate()
+            .map(|(i, text)| if i == line { "" } else { text })
+            .collect();
+        self.parse_content(&kept.join("\n")).0
+    }
+
     /// Parse content and return AST and errors
     fn parse_content(&self, content: &str) -> (Option<Arc<Program>>, Option<Arc<Vec<ParseError>>>) {
         match self.parser.parse_source(content) {
