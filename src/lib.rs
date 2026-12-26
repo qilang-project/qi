@@ -106,6 +106,37 @@ struct CollectState {
     resolved_imports: std::collections::HashMap<(PathBuf, Vec<String>), Option<PathBuf>>,
     /// 每个模块解析时读到的源码文本的 SHA-256（构建缓存的键）
     source_digests: std::collections::HashMap<PathBuf, String>,
+    /// 已收进来的已装包文件，见 [`installed_copy_key`]
+    installed_files: std::collections::HashSet<InstalledCopyKey>,
+}
+
+/// (包名, 版本, 包内相对路径, 源码 SHA-256)
+type InstalledCopyKey = (String, String, PathBuf, String);
+
+/// `qi_packages/` 里一个文件的身份。
+///
+/// 菱形依赖会把同一个版本的包装成几份（`qi_packages/Web` 与
+/// `qi_packages/观测/qi_packages/Web`）。按路径去重认不出来，两份都编进去，
+/// 报「两个形参个数都是 N 的定义」。四项全同才算同一个模块；版本或内容
+/// 不同的照旧各算各的。`qi_packages/` 之外的文件一律返回 None。
+fn installed_copy_key(file: &std::path::Path, digest: &str) -> Option<InstalledCopyKey> {
+    let root = file
+        .ancestors()
+        .skip(1)
+        .find(|dir| dir.join("qi.toml").is_file())?;
+    if !root.components().any(|c| c.as_os_str() == "qi_packages") {
+        return None;
+    }
+    let manifest = crate::package::ResolvedPackageManifest::load_dir(root)
+        .ok()
+        .flatten()?;
+    let package = manifest.manifest.package.as_ref()?;
+    Some((
+        package.name.clone()?,
+        package.version.clone()?,
+        file.strip_prefix(root).ok()?.to_path_buf(),
+        digest.to_string(),
+    ))
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -1181,9 +1212,16 @@ impl QiCompiler {
             Some(src) => src,
             None => std::fs::read_to_string(file_path).map_err(CompilerError::Io)?,
         };
+        let digest = sha256_hex(source_code.as_bytes());
+        // 摘要先记下：跳过的副本一旦改动，构建缓存也得失效
         visited
             .source_digests
-            .insert(file_path.clone(), sha256_hex(source_code.as_bytes()));
+            .insert(file_path.clone(), digest.clone());
+        if let Some(key) = installed_copy_key(file_path, &digest) {
+            if !visited.installed_files.insert(key) {
+                return Ok(());
+            }
+        }
 
         // 直接 parse_source。以前这里先跑一遍 src/lexer 产 token、再由
         // parse_with_source 把 token 重组回字符串交给 parse_source ——
