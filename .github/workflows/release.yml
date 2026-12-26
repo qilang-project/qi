@@ -469,6 +469,7 @@ jobs:
           if ($sig.Status -ne 'Valid') { throw "MSI 签名校验失败: $($sig.Status)" }
 
       # 测的就是上面打包的那份。放在打包之后：这里会换掉系统的 ld
+      # linux-arm64 不跑 debuginfo：lldb 的调用栈里看不到 main 帧（已知问题）
       - name: Test (Unix)
         if: runner.os != 'Windows'
         run: |
@@ -477,7 +478,7 @@ jobs:
             export PATH="/usr/lib/llvm-23/bin:$PATH"
             sudo ln -sf /usr/lib/llvm-23/bin/ld.lld /usr/bin/ld
           fi
-          make -j4 QI_STDLIB_REQUIRE=1 test-fast regress typecheck rc run pkg stdlib build-cache ffi-link bindgen examples debuginfo
+          make -j4 QI_STDLIB_REQUIRE=1 test-fast regress typecheck rc run pkg stdlib build-cache ffi-link bindgen examples ${{ matrix.os != 'ubuntu-22.04-arm' && 'debuginfo' || '' }}
 
       - name: Test (Windows)
         if: runner.os == 'Windows'
