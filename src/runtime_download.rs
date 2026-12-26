@@ -5,9 +5,11 @@
 use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use std::time::Duration;
 
-const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// The release tag of this compiler.
+static TAG: LazyLock<String> = LazyLock::new(|| release_tag(env!("CARGO_PKG_VERSION")));
 const RELEASES: &str = "https://github.com/qilang-project/qi/releases/download";
 const CHECKSUMS: &str = "SHA256SUMS.txt";
 const RUNTIME_IN_PACKAGE: &str = "lib/qi/libqi_runtime.a";
@@ -43,7 +45,7 @@ pub fn download(arch: &str) -> Result<PathBuf, String> {
         ));
     }
     let package = package_name(package_arch);
-    let url = format!("{base}/{VERSION}/{package}");
+    let url = format!("{base}/{}/{package}", *TAG);
     eprintln!("首次编译 Linux {arch} 程序，正在下载运行时（约 110 MB，只需一次）…\n  {url}");
     // The CLI runs inside an async runtime, where a blocking HTTP client would panic.
     std::thread::scope(|scope| {
@@ -66,15 +68,25 @@ fn package_arch(arch: &str) -> Option<&'static str> {
     }
 }
 
+/// Tags zero-pad the month and day (`2027.01.05-1`), which Cargo does not allow
+/// in a version (`2027.1.5-1`).
+fn release_tag(version: &str) -> String {
+    let (date, release) = version.split_once('-').unwrap_or((version, ""));
+    match date.split('.').collect::<Vec<_>>()[..] {
+        [year, month, day] if year.len() == 4 => format!("{year}.{month:0>2}.{day:0>2}-{release}"),
+        _ => version.to_string(),
+    }
+}
+
 fn package_name(package_arch: &str) -> String {
-    format!("qi-{VERSION}-linux-{package_arch}.tar.gz")
+    format!("qi-{}-linux-{package_arch}.tar.gz", *TAG)
 }
 
 fn cache_path(arch: &str) -> Option<PathBuf> {
     let root = crate::build_cache::cache_root()?;
     Some(
         root.join("runtime")
-            .join(VERSION)
+            .join(TAG.as_str())
             .join(format!("linux-{arch}"))
             .join("libqi_runtime.a"),
     )
@@ -105,7 +117,7 @@ fn fetch_checksum(base: &str, package: &str) -> Result<String, String> {
     }
     let mut error = String::new();
     for source in sources {
-        let list = get(&format!("{source}/{VERSION}/{CHECKSUMS}"))
+        let list = get(&format!("{source}/{}/{CHECKSUMS}", *TAG))
             .and_then(|r| r.text().map_err(|e| format!("下载失败：{e}")));
         match list {
             Ok(list) => {
@@ -116,7 +128,8 @@ fn fetch_checksum(base: &str, package: &str) -> Result<String, String> {
         }
     }
     Err(format!(
-        "拿不到 {VERSION} 版的校验和，为安全起见不下载\n    {error}"
+        "拿不到 {} 版的校验和，为安全起见不下载\n    {error}",
+        *TAG
     ))
 }
 
@@ -288,8 +301,15 @@ mod tests {
     fn package_names_match_the_release_workflow() {
         assert_eq!(
             package_name("arm64"),
-            format!("qi-{VERSION}-linux-arm64.tar.gz")
+            format!("qi-{}-linux-arm64.tar.gz", *TAG)
         );
         assert!(!is_published("loongarch64"));
+    }
+
+    #[test]
+    fn release_tags_are_zero_padded() {
+        assert_eq!(release_tag("2027.1.5-1"), "2027.01.05-1");
+        assert_eq!(release_tag("2026.12.26-10"), "2026.12.26-10");
+        assert_eq!(release_tag("0.0.0-dev"), "0.0.0-dev");
     }
 }
