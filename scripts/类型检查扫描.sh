@@ -16,7 +16,27 @@ set -uo pipefail
 #   QI_SCAN_ROOT=~/Things/dev/lang/qilang qi/scripts/类型检查扫描.sh <qi二进制>
 ROOT="${QI_SCAN_ROOT:-$(cd "$(dirname "$0")/../.." && pwd)}"
 QI="${1:-$ROOT/target/debug/qi}"
-export QI_PACKAGES_PATH="$ROOT/qi_packages"
+# 真实项目在 qilang 旁边的 qilang-projects/
+PROJECTS="${QI_SCAN_PROJECTS:-$ROOT/../qilang-projects}"
+
+# 本次运行的临时目录：注册中心包 + 各文件的编译产物与输出
+TMP=$(mktemp -d) || exit 1
+trap 'rm -rf "$TMP"' EXIT
+mkdir "$TMP/pkgs" "$TMP/out"
+
+# 没有自己 qi_packages/ 的文件（qi 示例、部分包 examples）用注册中心的最新版，
+# 装在临时目录里，不往任何仓库写东西。有 qi_packages/ 的项目用它自己锁定的版本
+# （QI_PACKAGES_PATH 优先于 qi_packages/，混用会冒假警告，见下面的 unset）。
+{
+  printf '[包]\n名称 = "scan"\n版本 = "0.1.0"\n\n[依赖]\n'
+  for n in Web Harness CLI Graph KV 测试 观测 组件 海龟 gRPC; do
+    v=$("$QI" 包 搜索 "$n" 2>/dev/null | awk -v n="$n" '$1==n{print $2; exit}')
+    [ -n "$v" ] || { echo "注册中心查不到包: $n" >&2; exit 1; }
+    printf '%s = "%s"\n' "$n" "$v"
+  done
+} > "$TMP/pkgs/qi.toml" || exit 1
+(cd "$TMP/pkgs" && "$QI" 包 安装 >/dev/null) || { echo "从注册中心安装包失败" >&2; exit 1; }
+export QI_PACKAGES_PATH="$TMP/pkgs/qi_packages"
 # 扫描只量假阳性，绝不能让 strict（现在的默认档）中止在第一个报错上
 export QI_TYPECHECK=warn
 
@@ -31,13 +51,22 @@ LOG=/tmp/类型检查扫描.log
 # 211 个示例入口 0 条，221 个项目入口 4 条且全是真错。语料窄 = 抬档没底气，
 # 所以这里按「带 入口() 的文件」全收，而不是手点几个。
 #
-# 缺席的目录（独立 git 仓没 clone 全、worktree 里不存在）由 -f 判断静默跳过，
-# 跟 make ci 里 gRPC 那一节同样的降级方式。
+# 缺席的目录（独立 git 仓没 clone 全、worktree 里不存在）跳过，但要列出来，
+# 免得语料悄悄缩水。
+DIRS=(
+  "$ROOT/packages/qi-web/examples" "$ROOT/packages/qi-harness/examples"
+  "$ROOT/packages/qi-cli/examples" "$ROOT/packages/qi-registry"
+  "$ROOT/qi-widgets" "$ROOT/qi-playground"
+  "$PROJECTS" "$ROOT/aione/aione-spike"
+)
+MISSING=()
+for d in "$ROOT/qi/examples" "${DIRS[@]}"; do
+  [ -d "$d" ] || MISSING+=("$d")
+done
 FILES=$(
-  find "$ROOT/qi/示例" -name '*.qi' 2>/dev/null
-  for d in qi-web/examples qi-harness/examples qi-cli/examples qi-widgets \
-           qi-registry qi-playground qi-todo-web qi-todo-api qi-todo-cli 项目 aione-spike; do
-    grep -rl "函数 入口()" --include='*.qi' "$ROOT/$d" 2>/dev/null | grep -v qi_packages
+  find "$ROOT/qi/examples" -name '*.qi' 2>/dev/null
+  for d in "${DIRS[@]}"; do
+    grep -rl "函数 入口()" --include='*.qi' "$d" 2>/dev/null | grep -v qi_packages
   done
 )
 
@@ -47,7 +76,7 @@ is_excluded() {
   case "$1" in
     # 重构到一半：取课文/生成语言版/记课文 三处实参个数对不上，compile 本身就失败。
     # 这恰好是宽语料捞出来的**真错**，留个坑位提醒去修。
-    */项目/学外语/出一课.qi) return 0 ;;
+    */学外语/出一课.qi) return 0 ;;
     # 存量解析错误（意外的标记 `{`），与类型检查无关。
     */qi-todo-web/主程序.qi) return 0 ;;
   esac
@@ -55,21 +84,31 @@ is_excluded() {
 }
 
 total=0; bad=0; skipped=0
+LIST=()
 while IFS= read -r f; do
   [ -f "$f" ] || continue
   if is_excluded "$f"; then skipped=$((skipped+1)); continue; fi
-  total=$((total+1))
-  out=$("$QI" compile "$f" -o /tmp/类型检查扫描.ll 2>&1 | grep -E '^(错误|警告)：')
-  if [ -n "$out" ]; then
-    bad=$((bad+1))
-    echo "### $f" >> "$LOG"
-    echo "$out" >> "$LOG"
-  fi
+  LIST+=("$f")
 done <<< "$FILES"
-rm -f /tmp/类型检查扫描.ll
+total=${#LIST[@]}
+
+# 并行编译（QI_SCAN_JOBS 可调），每个文件单独的产物和输出，最后按语料顺序合并
+export QI TMP
+for i in "${!LIST[@]}"; do printf '%s\0%s\0' "$i" "${LIST[$i]}"; done |
+  xargs -0 -n 2 -P "${QI_SCAN_JOBS:-8}" bash -c \
+    'd=${1%/*}; while [ -n "$d" ]; do [ -d "$d/qi_packages" ] && { unset QI_PACKAGES_PATH; break; }; d=${d%/*}; done
+     "$QI" compile "$1" -o "$TMP/out/$0.ll" 2>&1 | grep -E "^(错误|警告)：" > "$TMP/out/$0.log"; rm -f "$TMP/out/$0.ll"'
+for i in "${!LIST[@]}"; do
+  if [ -s "$TMP/out/$i.log" ]; then
+    bad=$((bad+1))
+    echo "### ${LIST[$i]}" >> "$LOG"
+    cat "$TMP/out/$i.log" >> "$LOG"
+  fi
+done
 
 echo "==================== 类型检查扫描结果 ===================="
 echo "语料: $total 文件 | 有报错: $bad 文件 | 已知坏码跳过: $skipped"
+for d in ${MISSING[@]+"${MISSING[@]}"}; do echo "缺席未扫: $d"; done
 echo ""
 echo "--- 按类别聚合 ---"
 printf "未定义函数     : %s\n" "$(grep -o "未定义的函数 '[^']*'" "$LOG" | wc -l | tr -d ' ')"

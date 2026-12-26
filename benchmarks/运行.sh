@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 基准：qi（默认 -O basic 与 -O maximum）对 C(-O2)/Go/Rust(-O)/Java/Node/Python。
-# 先 ./跑.sh 构建 && 核对校验和，再计时；结果 JSON 在 结果/。
+# 先 ./运行.sh 构建 && 核对校验和，再计时；结果 JSON 在 结果/。
 set -euo pipefail
 cd "$(dirname "$0")"
 QI="${QI_BIN:-../../target/release/qi}"
