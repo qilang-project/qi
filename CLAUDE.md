@@ -103,7 +103,7 @@ qi --target wasm compile 程序.qi -o 程序.wasm
 
 ## Release Process
 
-1. Merge to `main` with green CI, then tag it: `make release V=YYYY.MM.DD-N` (or `git tag -a YYYY.MM.DD-N -m YYYY.MM.DD-N origin/main && git push origin YYYY.MM.DD-N`). No version commit and no release PR.
+1. Merge to `main` with green CI, then run `make release`. It tags `origin/main` as `YYYY.MM.DD-N` (next free N today) and pushes the tag. No version commit and no release PR.
 2. Manifests stay at `0.0.0-dev`; the release workflow writes the tag into them with `scripts/set-version.sh`.
 3. If GitHub has no runner for a job, `.github/workflows/release-retry.yml` re-runs it.
 4. `.github/workflows/release.yml` automatically builds all 4 targets (`macos-arm64`, `linux-x64`, `linux-arm64`, `windows-x64`, bundling `bin/qi`, `bin/奇`, `lib/qi/*`), publishes the GitHub Release, and updates `qilang-project/homebrew-qi` & `winget-pkgs`.

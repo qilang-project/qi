@@ -28,7 +28,7 @@
 #   make gui-archive      运行时归档选择（CLI 程序链普通版、GUI 程序链 GUI 版，不开窗）
 #   make ci               CI 跑的全部（= check naming test integration typecheck rc run pkg stdlib regress build-cache ffi-link bindgen examples debuginfo fuzz grpc wasm）
 #   make install          装到 /usr/local（同步编译器 + 运行时归档）
-#   make release V=2026.07.29-2   给 origin/main 打 tag 并推送（触发 Release workflow）
+#   make release          给 origin/main 打 tag 并推送（触发 Release workflow）
 
 SHELL := /bin/bash
 .DEFAULT_GOAL := help
@@ -324,14 +324,11 @@ version:
 
 # 发布只要一个 tag：版本号由 release.yml 从 tag 写进各清单，仓库里固定是 0.0.0-dev。
 # 全套测试在 tag 上跑，不过就不发布。
+# 版本号 = 今天的日期 + 当天第几个，自动算。
 release:
-ifndef V
-	$(error 用法: make release V=2026.07.29-2)
-endif
-	@[[ "$(V)" =~ ^20[0-9]{2}\.[0-9]{2}\.[0-9]{2}-[1-9][0-9]*$$ ]] || { echo "版本号要写成 2026.07.29-2"; exit 1; }
-	git fetch origin main
-	git tag -a $(V) origin/main -m "$(V)"
-	git push origin $(V)
+	@set -e; git fetch -q --tags origin main; day=$$(date +%Y.%m.%d); \
+	  n=$$(git tag -l "$$day-*" | sed 's/.*-//' | sort -n | tail -1); v="$$day-$$(($${n:-0} + 1))"; \
+	  git tag -a "$$v" origin/main -m "$$v"; git push origin "$$v"
 
 clean:
 	cargo clean
