@@ -34,11 +34,12 @@ impl<'ctx> CodegenBackend<'ctx> {
         let (v, vt) = self
             .emit_expr(&m.value)?
             .ok_or_else(|| "匹配 的目标表达式无值".to_string())?;
+        let pin = self.pin_match_target(func, v, vt, &m.value)?;
 
         // 枚举 scrutinee → 专用降级（tag 比较 + 载荷解构 + 穷尽性检查）
         if let Some(idx) = vt.enum_index() {
             let boxed = matches!(vt, QiType::BoxedEnum(_));
-            return self.emit_enum_match(idx, boxed, v, vt, m, func);
+            return self.emit_enum_match(idx, boxed, v, vt, m, func, pin);
         }
 
         // 非枚举 scrutinee 用变体分支 → 报人话错误
@@ -87,14 +88,12 @@ impl<'ctx> CodegenBackend<'ctx> {
 
             // 变量绑定：目标值拷入分支局部槽（entry 块 alloca），体内可读。
             // 分支结束后恢复同名旧绑定（避免污染 匹配 之后的作用域）。
+            let mut rc_slot: Vec<(PointerValue<'ctx>, QiType)> = Vec::new();
             let old_binding = if let MatchPattern::Binding(name) = &arm.pattern {
                 let llvmt = self
                     .llvm_basic_type(vt)
                     .ok_or_else(|| "匹配 绑定变量类型无效".to_string())?;
-                let slot = self.entry_block_alloca(llvmt, name)?;
-                self.builder
-                    .build_store(slot, v)
-                    .map_err(|e| e.to_string())?;
+                let slot = self.bind_match_value(func, name, v, vt, llvmt, &mut rc_slot)?;
                 let old = self.var_table.insert(name.clone(), (slot, vt));
                 self.symbol.declare_var(name, vt);
                 Some((name.clone(), old))
@@ -108,13 +107,13 @@ impl<'ctx> CodegenBackend<'ctx> {
                 let guard_ok = self
                     .ctx
                     .append_basic_block(func, &format!("match.guard{}", i));
-                self.builder
-                    .build_conditional_branch(gv, guard_ok, next_bb)
-                    .map_err(|e| e.to_string())?;
-                self.builder.position_at_end(guard_ok);
+                self.branch_on_guard(func, gv, guard_ok, next_bb, &rc_slot)?;
             }
 
             let r = self.emit_match_arm_body(&arm.body, func);
+            if r.is_ok() && !self.cur_block_terminated() {
+                self.release_match_bindings(&rc_slot)?;
+            }
             if let Some((name, old)) = old_binding {
                 match old {
                     Some(o) => {
@@ -125,6 +124,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                     }
                 }
             }
+            self.hide_match_bindings(rc_slot);
             let arm_result = r?;
             if !self.cur_block_terminated() {
                 has_branch_merge = true;
@@ -175,10 +175,129 @@ impl<'ctx> CodegenBackend<'ctx> {
             end_bb,
         )?;
 
-        // ARC：目标值若是结构上新建的 OWNED RC 临时（如函数调用返回的串）→ 释放。
-        // 变量 / 字面量（BORROWED / immortal）不动。
-        self.arc_release_if_owned(v, vt, &m.value);
+        self.unpin_match_target(pin, vt)?;
         Ok(merged_result)
+    }
+
+    /// ARC: a target that is an OWNED temporary (a call result, a value built in
+    /// place) goes into a hidden local slot. Arms may leave by 返回 / 抛出 / 跳出 /
+    /// 继续 and never reach the end of the match; function exits release hidden
+    /// slots, and running the match again releases what a 跳出 / 继续 left behind.
+    /// Variables and literals are borrowed: no slot.
+    fn pin_match_target(
+        &mut self,
+        func: FunctionValue<'ctx>,
+        v: BasicValueEnum<'ctx>,
+        vt: QiType,
+        node: &AstNode,
+    ) -> Result<Option<PointerValue<'ctx>>, String> {
+        if !self.arc_enabled() || !super::ownership::is_rc_type(vt) || !self.expr_owns_rc(node, vt)
+        {
+            return Ok(None);
+        }
+        let slot = self.arc_rc_slot(func, "match.pin")?;
+        self.arc_release_old_rc_slot(slot, vt)?;
+        self.builder
+            .build_store(slot, v)
+            .map_err(|e| e.to_string())?;
+        self.arc_hidden_rc_slots
+            .push(("match.pin".to_string(), slot, vt));
+        Ok(Some(slot))
+    }
+
+    /// End of the match: release the pinned target and clear its slot.
+    fn unpin_match_target(
+        &mut self,
+        pin: Option<PointerValue<'ctx>>,
+        vt: QiType,
+    ) -> Result<(), String> {
+        match pin {
+            Some(slot) => self.release_match_bindings(&[(slot, vt)]),
+            None => Ok(()),
+        }
+    }
+
+    /// Store a value bound by an arm into a local slot. An RC value is retained:
+    /// the name is an ordinary local for the function exits, which release it.
+    fn bind_match_value(
+        &mut self,
+        func: FunctionValue<'ctx>,
+        name: &str,
+        v: BasicValueEnum<'ctx>,
+        t: QiType,
+        llvm_type: inkwell::types::BasicTypeEnum<'ctx>,
+        rc_slot: &mut Vec<(PointerValue<'ctx>, QiType)>,
+    ) -> Result<PointerValue<'ctx>, String> {
+        let counted = self.arc_enabled() && super::ownership::is_rc_type(t) && v.is_pointer_value();
+        let slot = if counted {
+            let slot = self.arc_rc_slot(func, name)?;
+            self.arc_retain_any(v, t);
+            self.arc_release_old_rc_slot(slot, t)?; // left by 跳出 / 继续 last time round
+            rc_slot.push((slot, t));
+            slot
+        } else {
+            self.entry_block_alloca(llvm_type, name)?
+        };
+        self.builder
+            .build_store(slot, v)
+            .map_err(|e| e.to_string())?;
+        Ok(slot)
+    }
+
+    /// Release the slots and clear them, so that no later exit releases them again.
+    fn release_match_bindings(
+        &mut self,
+        slots: &[(PointerValue<'ctx>, QiType)],
+    ) -> Result<(), String> {
+        let null = self
+            .ctx
+            .ptr_type(inkwell::AddressSpace::default())
+            .const_null();
+        for (slot, t) in slots {
+            self.arc_release_old_rc_slot(*slot, *t)?;
+            self.builder
+                .build_store(*slot, null)
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    /// The names are gone after the arm, but 跳出 / 继续 may have left a value in
+    /// their slots: function exits still have to release them.
+    fn hide_match_bindings(&mut self, slots: Vec<(PointerValue<'ctx>, QiType)>) {
+        for (slot, t) in slots {
+            self.arc_hidden_rc_slots
+                .push(("match.bind".to_string(), slot, t));
+        }
+    }
+
+    /// Guard: true goes on to the arm body, false releases the bindings first and
+    /// then tries the next arm. Leaves the builder at the arm body.
+    fn branch_on_guard(
+        &mut self,
+        func: FunctionValue<'ctx>,
+        cond: IntValue<'ctx>,
+        guard_ok: BasicBlock<'ctx>,
+        next_bb: BasicBlock<'ctx>,
+        rc_slot: &[(PointerValue<'ctx>, QiType)],
+    ) -> Result<(), String> {
+        if rc_slot.is_empty() {
+            self.builder
+                .build_conditional_branch(cond, guard_ok, next_bb)
+                .map_err(|e| e.to_string())?;
+        } else {
+            let guard_fail = self.ctx.append_basic_block(func, "match.gfail");
+            self.builder
+                .build_conditional_branch(cond, guard_ok, guard_fail)
+                .map_err(|e| e.to_string())?;
+            self.builder.position_at_end(guard_fail);
+            self.release_match_bindings(rc_slot)?;
+            self.builder
+                .build_unconditional_branch(next_bb)
+                .map_err(|e| e.to_string())?;
+        }
+        self.builder.position_at_end(guard_ok);
+        Ok(())
     }
 
     /// 枚举 匹配降级：tag 比较 if-else 链 + 载荷解构（BORROWED 借用，retain/release 平衡）。
@@ -196,6 +315,7 @@ impl<'ctx> CodegenBackend<'ctx> {
         vt: QiType,
         m: &MatchExpression,
         func: inkwell::values::FunctionValue<'ctx>,
+        pin: Option<PointerValue<'ctx>>,
     ) -> Result<Option<(BasicValueEnum<'ctx>, QiType)>, String> {
         let i64t = self.ctx.i64_type();
         let variant_table = self.symbol.enum_def[idx as usize].variant.clone();
@@ -430,14 +550,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                 let llvmt = self
                     .llvm_basic_type(vt)
                     .ok_or_else(|| "匹配 整体绑定类型无效".to_string())?;
-                let slot = self.entry_block_alloca(llvmt, name)?;
-                if self.arc_enabled() && super::ownership::is_rc_type(vt) && v.is_pointer_value() {
-                    self.arc_retain_any(v, vt); // +1，出口/fall-through -1 平衡
-                    rc_slot.push((slot, vt));
-                }
-                self.builder
-                    .build_store(slot, v)
-                    .map_err(|e| e.to_string())?;
+                let slot = self.bind_match_value(func, name, v, vt, llvmt, &mut rc_slot)?;
                 let old = self.var_table.insert(name.clone(), (slot, vt));
                 self.symbol.declare_var(name, vt);
                 old_binding.push((name.clone(), old));
@@ -470,18 +583,8 @@ impl<'ctx> CodegenBackend<'ctx> {
                             .builder
                             .build_load(llvmt, slotp, &name)
                             .map_err(|e| e.to_string())?;
-                        let local = self.entry_block_alloca(llvmt, &name)?;
-                        // RC 载荷绑定：retain +1（出口/fall-through -1 平衡），借用不动 scrutinee
-                        if self.arc_enabled()
-                            && super::ownership::is_rc_type(*ft)
-                            && val.is_pointer_value()
-                        {
-                            self.arc_retain_any(val, *ft);
-                            rc_slot.push((local, *ft));
-                        }
-                        self.builder
-                            .build_store(local, val)
-                            .map_err(|e| e.to_string())?;
+                        let local =
+                            self.bind_match_value(func, &name, val, *ft, llvmt, &mut rc_slot)?;
                         let old = self.var_table.insert(name.clone(), (local, *ft));
                         self.symbol.declare_var(&name, *ft);
                         old_binding.push((name.clone(), old));
@@ -496,45 +599,14 @@ impl<'ctx> CodegenBackend<'ctx> {
                 let guard_ok = self
                     .ctx
                     .append_basic_block(func, &format!("ematch.guard{}", i));
-                if rc_slot.is_empty() {
-                    self.builder
-                        .build_conditional_branch(gv, guard_ok, next_bb)
-                        .map_err(|e| e.to_string())?;
-                } else {
-                    let guard_fail = self
-                        .ctx
-                        .append_basic_block(func, &format!("ematch.gfail{}", i));
-                    self.builder
-                        .build_conditional_branch(gv, guard_ok, guard_fail)
-                        .map_err(|e| e.to_string())?;
-                    self.builder.position_at_end(guard_fail);
-                    let ptrt = self.ctx.ptr_type(inkwell::AddressSpace::default());
-                    for (slot, t) in &rc_slot {
-                        let cur = self
-                            .builder
-                            .build_load(ptrt, *slot, "arc.gfail")
-                            .map_err(|e| e.to_string())?;
-                        self.arc_release_any(cur, *t);
-                    }
-                    self.builder
-                        .build_unconditional_branch(next_bb)
-                        .map_err(|e| e.to_string())?;
-                }
-                self.builder.position_at_end(guard_ok);
+                self.branch_on_guard(func, gv, guard_ok, next_bb, &rc_slot)?;
             }
 
             let r = self.emit_match_arm_body(&arm.body, func);
             // fall-through（体未终结）：平衡释放 RC 绑定（+1 归还）；
             // 注意 生成匹配分支体 已对返回的 BORROWED RC 值完成 retain(+1)，此处释放安全。
             if r.is_ok() && !self.cur_block_terminated() {
-                for (slot, t) in &rc_slot {
-                    let ptrt = self.ctx.ptr_type(inkwell::AddressSpace::default());
-                    let cur = self
-                        .builder
-                        .build_load(ptrt, *slot, "arc.bind")
-                        .map_err(|e| e.to_string())?;
-                    self.arc_release_any(cur, *t);
-                }
+                self.release_match_bindings(&rc_slot)?;
             }
             // 恢复旧绑定（无论体是否终结）：匹配 之后作用域不被污染
             for (name, old) in old_binding.into_iter().rev() {
@@ -547,6 +619,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                     }
                 }
             }
+            self.hide_match_bindings(rc_slot);
             let arm_result = r?;
             if !self.cur_block_terminated() {
                 has_branch_merge = true;
@@ -584,8 +657,7 @@ impl<'ctx> CodegenBackend<'ctx> {
             end_bb,
         )?;
 
-        // ARC：scrutinee 若是 OWNED 临时（如就地构造的装箱枚举）→ 释放
-        self.arc_release_if_owned(v, vt, &m.value);
+        self.unpin_match_target(pin, vt)?;
         Ok(merged_result)
     }
 
