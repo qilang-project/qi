@@ -106,14 +106,23 @@ fn display_type_name(nm: &str) -> String {
     }
 }
 
+/// Drops every `结构体{N}_` prefix (see `SymbolTable::type_name`), also inside `数组<…>`.
 fn clean_type_segment(segment: &str) -> String {
-    // 结构体实例名片段形如 `结构体{N}_{原名}`（见 符号表::类型名）；还原为原名。
-    if let Some(rest) = segment.strip_prefix("结构体") {
-        if let Some(us) = rest.find('_') {
-            return rest[us + 1..].to_string();
+    let mut out = String::new();
+    let mut rest = segment;
+    while let Some(at) = rest.find("结构体") {
+        let after = &rest[at + "结构体".len()..];
+        let digits = after.bytes().take_while(u8::is_ascii_digit).count();
+        out.push_str(&rest[..at]);
+        if digits > 0 && after[digits..].starts_with('_') {
+            rest = &after[digits + 1..];
+        } else {
+            out.push_str("结构体");
+            rest = after;
         }
     }
-    segment.to_string()
+    out.push_str(rest);
+    out
 }
 
 /// 从符号表构建 RC 强引用有向图。

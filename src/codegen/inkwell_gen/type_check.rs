@@ -1015,10 +1015,27 @@ impl SymbolTable {
         }
     }
 
+    /// Like `type_name`, but unique per type: containers spell out their element types.
+    /// Instance names must use this. With plain `type_name`, `结果<数组<甲>>` and
+    /// `结果<数组<乙>>` shared one instance and the second was read with the first's layout.
+    fn unique_type_name(&self, t: QiType) -> String {
+        let elem = |e: super::types::ElemType| self.unique_type_name(e.scalar());
+        match t {
+            QiType::Array(e) => format!("数组<{}>", elem(e)),
+            QiType::Channel(e) => format!("通道<{}>", elem(e)),
+            QiType::Future(e) => format!("未来<{}>", elem(e)),
+            QiType::Dict(_) => match t.dict_key_val() {
+                Some((k, v)) => format!("字典<{},{}>", elem(k), elem(v)),
+                None => self.type_name(t),
+            },
+            _ => self.type_name(t),
+        }
+    }
+
     /// (模板名, 类型实参) 的稳定实例名：`盒装$字符串`、`对$整数`、`映射$整数$字符串`。
     /// 嵌套实例天然复用内层实例名（`盒装$对$整数`）。
     pub fn generic_instance_name(&self, template: &str, args: &[QiType]) -> String {
-        let piece: Vec<String> = args.iter().map(|t| self.type_name(*t)).collect();
+        let piece: Vec<String> = args.iter().map(|t| self.unique_type_name(*t)).collect();
         format!("{}${}", template, piece.join("$"))
     }
 
@@ -1222,7 +1239,10 @@ impl SymbolTable {
 
     /// Intern an anonymous lightweight tuple struct `(T0, T1, ...)` with fields `"0"`, `"1"`, ...
     pub fn intern_tuple_struct(&mut self, elem_types: &[QiType]) -> u32 {
-        let parts: Vec<String> = elem_types.iter().map(|t| self.type_name(*t)).collect();
+        let parts: Vec<String> = elem_types
+            .iter()
+            .map(|t| self.unique_type_name(*t))
+            .collect();
         let name = format!("__元组${}", parts.join("$"));
         if let Some(&idx) = self.struct_key_idx.get(&(None, name.clone())) {
             return idx;
