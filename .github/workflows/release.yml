@@ -1,14 +1,19 @@
 name: Release
 
+# 推 tag 就发布：每个平台一个 job，编译、打包、确认能用。测试在 ci.yml 里。
+#
+# 依赖变了的 main 提交也跑一遍（不发布），给 tag 备好缓存：tag 只读得到 main 存的缓存。
+# 改打包流程先推到 release-dryrun/** 分支演练，同样不发布。
 on:
   push:
     tags:
       - '[0-9]*.[0-9]*.[0-9]*'
-    # 演练：推到 release-dryrun/** 分支会把四个平台的构建 + 打包 + 打包后验收
-    # 完整跑一遍，但不建 Release、不刷 winget/brew（release job 只认 tag）。
-    # 改打包流程（比如加一份归档）先在这儿跑绿，别拿真 tag 试。
     branches:
+      - main
       - 'release-dryrun/**'
+    paths:
+      - '**/Cargo.toml'
+      - .github/workflows/release.yml
 
 permissions:
   contents: write
@@ -36,11 +41,6 @@ jobs:
           fi
           scripts/set-version.sh "$v"
           echo "version=$v" >> "$GITHUB_OUTPUT"
-
-  # Windows、GUI、macOS 的完整验收平时不跑，发布前在这里补上
-  full:
-    needs: version
-    uses: ./.github/workflows/full.yml
 
   build:
     name: Build (${{ matrix.target }})
@@ -84,6 +84,22 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+
+      # 写版本号之前算 key，这样 tag 和 main 用的是同一个
+      - name: Restore cargo
+        id: cargo
+        uses: actions/cache/restore@v4
+        with:
+          path: &cargo_paths |
+            ~/.cargo/registry
+            Cargo.lock
+            target
+            qi-runtime/Cargo.lock
+            qi-runtime/target
+            qi-runtime/wasm/Cargo.lock
+            qi-runtime/wasm/target
+          key: release-${{ matrix.target }}-v1-${{ hashFiles('**/Cargo.toml') }}
+          restore-keys: release-${{ matrix.target }}-v1-
 
       # assume-unchanged：不然 build.rs 会把这次改动当成没提交，版本号后面带「+改动」
       - name: Set version
@@ -141,13 +157,15 @@ jobs:
           Copy-Item "$prefix\lib\zlibstatic.lib" "$prefix\lib\z.lib" -Force
           echo "LLVM_SYS_231_PREFIX=$prefix" | Out-File -FilePath $env:GITHUB_ENV -Append
 
+      # 编译器 + 两份运行时：普通版给命令行程序，GUI 版（libqi_runtime_gui.a）只在程序
+      # 导入 标准库.图形化 时才链，服务器程序不会因此依赖 libasound。
       - name: Build
-        run: cargo build --release --target ${{ matrix.target }}
+        run: make -j3 build runtime runtime-gui
 
       - name: Check version
         shell: bash
         run: |
-          got="$(./target/${{ matrix.target }}/release/${{ matrix.artifact }} --version)"
+          got="$(./target/release/${{ matrix.artifact }} --version)"
           want="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1) (${GITHUB_SHA::7})"
           echo "$got"
           case "$got" in *"$want") ;; *) echo "::error::版本号应为 $want"; exit 1 ;; esac
@@ -157,23 +175,10 @@ jobs:
         shell: pwsh
         run: |
           $llvm = Join-Path $env:MAMBA_ROOT_PREFIX "envs\llvm\Library\bin\llvm-readobj.exe"
-          $deps = & $llvm --coff-imports "target\${{ matrix.target }}\release\qi.exe" | Select-String '^\s*Name: ' | ForEach-Object { ($_ -split ':\s*',2)[1].Trim() }
+          $deps = & $llvm --coff-imports "target\release\qi.exe" | Select-String '^\s*Name: ' | ForEach-Object { ($_ -split ':\s*',2)[1].Trim() }
           $deps
           $bad = $deps | Where-Object { $_ -match '(?i)zstd|xml2|iconv|zlib|LLVM|clang|lzma' }
           if ($bad) { Write-Error "qi.exe 依赖了 conda 环境里的 DLL：$($bad -join ', ')"; exit 1 }
-
-      # 编译产物要链接的运行时归档（仓内 ./qi-runtime，与编译器同提交）
-      - name: Build qi-runtime
-        run: make runtime
-
-      # GUI 版运行时归档（--features gui，编在 ../qi-runtime/target/gui，不覆盖普通版）。
-      # 发布包里叫 libqi_runtime_gui.a，编译器只在程序导入 标准库.图形化 时链它；
-      # 命令行程序照旧链普通版，Linux 服务器上不会因此被迫依赖 libasound。
-      # 以前发布包只有普通版 —— GUI 那套 FFI 全是桩，用户程序报「GUI 库未安装」。
-      # ⚠ 上一步 clone 的 qi-gui tag 必须跟 qi-runtime tag 配套：runtime 转发的
-      # qi_gui_*_impl 符号在 qi-gui 里得有，不然这一步就编不过。
-      - name: Build qi-runtime (GUI)
-        run: make runtime-gui
 
       # wasm 版运行时归档：纯 Rust，任何宿主都能编 wasm32-wasip1 目标。装进 lib/qi/ 之后
       # `qi --target wasm compile` 开箱即用（编译器第一个候选就是 <prefix>/lib/qi/）。
@@ -202,7 +207,7 @@ jobs:
           # 2.0 之前靠编译器的祖先目录扫描白捡，那套已经删了。
           printf '[覆盖]\nCLI = "./qi-cli"\n' > ../qi工作区.toml
           QI_RUNTIME_LIB=$(pwd)/qi-runtime/target/release/libqi_runtime.a \
-            ./target/${{ matrix.target }}/release/${{ matrix.artifact }} \
+            ./target/release/${{ matrix.artifact }} \
             compile ../qi-pkg/命令行/主程序.qi -o qipkg-build
           test -s qipkg-build
 
@@ -283,7 +288,7 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           mkdir -p pkg/bin pkg/lib/qi dist
-          cp target/${{ matrix.target }}/release/${{ matrix.artifact }} pkg/bin/qi
+          cp target/release/${{ matrix.artifact }} pkg/bin/qi
           ln -sf qi pkg/bin/奇
           cp qi-runtime/target/release/libqi_runtime.a pkg/lib/qi/
           cp qi-runtime/target/gui/release/libqi_runtime.a pkg/lib/qi/libqi_runtime_gui.a
@@ -338,7 +343,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path pkg\bin, pkg\lib\qi, dist | Out-Null
-          Copy-Item target\${{ matrix.target }}\release\${{ matrix.artifact }} pkg\bin\qi.exe
+          Copy-Item target\release\${{ matrix.artifact }} pkg\bin\qi.exe
           Copy-Item pkg\bin\qi.exe pkg\bin\奇.exe
           Copy-Item qi-runtime\target\release\qi_runtime.lib pkg\lib\qi\
           Copy-Item qi-runtime\target\gui\release\qi_runtime.lib pkg\lib\qi\qi_runtime_gui.lib
@@ -461,15 +466,44 @@ jobs:
           $sig | Format-List
           if ($sig.Status -ne 'Valid') { throw "MSI 签名校验失败: $($sig.Status)" }
 
+      # 解开发布包，编译并运行一个程序
+      - name: Smoke test
+        shell: bash
+        run: |
+          mkdir smoke
+          case "${{ matrix.archive }}" in
+            *.zip)
+              unzip -q "dist/${{ matrix.archive }}" -d smoke
+              export PATH="$(cygpath -u "$LLVM_SYS_231_PREFIX")/bin:$PATH" ;;
+            *) tar xzf "dist/${{ matrix.archive }}" -C smoke ;;
+          esac
+          cd smoke
+          printf '包 主程序;\n函数 入口() { 打印行("好"); }\n' > hello.qi
+          ./bin/qi --version
+          ./bin/qi compile hello.qi -o hello.exe
+          test "$(./hello.exe | tr -d '\r')" = 好
+
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: dist-${{ matrix.target }}
           path: dist/*
 
+      - name: Trim cargo cache
+        if: github.ref_type == 'branch' && steps.cargo.outputs.cache-hit != 'true'
+        shell: bash
+        run: scripts/trim-target.sh
+
+      - name: Save cargo
+        if: github.ref_type == 'branch' && steps.cargo.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: *cargo_paths
+          key: ${{ steps.cargo.outputs.cache-primary-key }}
+
   release:
     name: Create Release
-    needs: [build, full]
+    needs: build
     # release-dryrun/** 分支只演练构建和打包
     if: github.ref_type == 'tag'
     runs-on: ubuntu-22.04

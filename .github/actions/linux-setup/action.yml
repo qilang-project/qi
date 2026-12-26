@@ -72,5 +72,5 @@ runs:
           qi-runtime/target
           qi-runtime/wasm/Cargo.lock
           qi-runtime/wasm/target
-        key: ${{ inputs.cache }}-v1-${{ hashFiles('**/Cargo.toml') }}
-        restore-keys: ${{ inputs.cache }}-v1-
+        key: ${{ inputs.cache }}-v2-${{ hashFiles('**/Cargo.toml') }}
+        restore-keys: ${{ inputs.cache }}-v2-
