@@ -312,12 +312,10 @@ cd qi-installer-0.1.0-darwin-arm64
 
 ## 版本管理
 
-所有安装包的版本号从 `qi/Cargo.toml` 自动读取：
+仓库里的版本号固定是 `0.0.0-dev`，正式发布时由 tag 决定。本地要打带版本号的包，先写进清单：
 
-```toml
-[package]
-name = "qi-compiler"
-version = "0.1.0"
+```bash
+scripts/set-version.sh 2026.07.29-2
 ```
 
 构建脚本会自动提取版本号并应用到：

@@ -3,7 +3,7 @@
 
 [package]
 name = "qi-runtime"
-version = "2026.12.26-4"
+version = "0.0.0-dev"
 edition = "2021"
 authors = ["Qi Language Team"]
 license-file = "LICENSE"

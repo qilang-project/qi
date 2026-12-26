@@ -14,12 +14,37 @@ permissions:
   contents: write
 
 jobs:
+  # tag 就是版本号，发布不改仓库里的文件。格式不对、或提交不在 main 上（没过 CI），这里就停。
+  version:
+    name: Version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: v
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            v="$GITHUB_REF_NAME"
+            git merge-base --is-ancestor HEAD origin/main || { echo "::error::$v 不在 main 上"; exit 1; }
+          else
+            v="$(date -u +%Y.%m.%d)-1"
+          fi
+          scripts/set-version.sh "$v"
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
   # Windows、GUI、macOS 的完整验收平时不跑，发布前在这里补上
   full:
+    needs: version
     uses: ./.github/workflows/full.yml
 
   build:
     name: Build (${{ matrix.target }})
+    needs: version
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     # GitHub Actions 的 step if: 不能直接引用 secrets.*，放到 job 级 env 供条件判断
@@ -59,6 +84,13 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+
+      # assume-unchanged：不然 build.rs 会把这次改动当成没提交，版本号后面带「+改动」
+      - name: Set version
+        shell: bash
+        run: |
+          scripts/set-version.sh "${{ needs.version.outputs.version }}"
+          git diff --name-only -z | xargs -0 git update-index --assume-unchanged
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -111,6 +143,14 @@ jobs:
 
       - name: Build
         run: cargo build --release --target ${{ matrix.target }}
+
+      - name: Check version
+        shell: bash
+        run: |
+          got="$(./target/${{ matrix.target }}/release/${{ matrix.artifact }} --version)"
+          want="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1) (${GITHUB_SHA::7})"
+          echo "$got"
+          case "$got" in *"$want") ;; *) echo "::error::版本号应为 $want"; exit 1 ;; esac
 
       - name: Check qi.exe has no conda DLL dependencies (Windows)
         if: runner.os == 'Windows'

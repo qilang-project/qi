@@ -1,0 +1,30 @@
+# GitHub 偶尔分不到 macOS 机器，任务排队 15 分钟后被取消，整次发布就停了。
+# 只在「没有任务真的失败、只有没分到机器的」时候重跑那几个任务，最多 4 次。
+name: Retry release
+
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+
+permissions:
+  actions: write
+
+jobs:
+  retry:
+    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt < 5
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RUN: repos/${{ github.repository }}/actions/runs/${{ github.event.workflow_run.id }}
+    steps:
+      - run: |
+          set -euo pipefail
+          gh api "$RUN/jobs?per_page=100" > jobs.json
+          failed=$(jq '[.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out")] | length' jobs.json)
+          no_runner=$(jq '[.jobs[] | select(.conclusion == "cancelled" and (.runner_name // "") == "")] | length' jobs.json)
+          echo "失败 $failed 个，没分到机器 $no_runner 个"
+          if [ "$failed" = 0 ] && [ "$no_runner" -gt 0 ]; then
+            gh api -X POST "$RUN/rerun-failed-jobs"
+          fi
