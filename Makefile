@@ -147,12 +147,6 @@ test:
 test-runtime:
 	cd qi-runtime && cargo test --release --lib
 
-# 发布时用：同样的单测，只有本仓代码不优化，依赖沿用发布构建的产物。
-RUNTIME_TESTS ?=
-test-fast:
-	cargo test --release --lib --config 'profile.release.package.qi-compiler.opt-level=0' -- --test-threads=1
-	cd qi-runtime && cargo test --release --lib --config 'profile.release.package.qi-runtime.opt-level=0' $(RUNTIME_TESTS)
-
 # tests/*.rs 全部集成测试。`make test` 只跑 --lib，这些以前没有任何门禁跑过。
 # diff_fuzz 是 #[ignore]，仍归 make fuzz。
 integration: build $(RUNTIME_LIB)

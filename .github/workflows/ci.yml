@@ -1,4 +1,4 @@
-# PR 和 main 的快速检查。Windows、macOS、GUI 和优化构建的测试在 release.yml，发布时跑。
+# PR 和 main 的快速检查。Windows 和 macOS 在 release.yml，发布时测。
 name: CI
 
 on:
