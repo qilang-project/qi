@@ -1,6 +1,6 @@
 name: Release
 
-# 推 tag 就发布：每个平台一个 job，编译、打包、跑一套测试。其余测试在 ci.yml 里。
+# 推 tag 就发布：每个平台一个 job，编译、打包、确认能用。测试在 ci.yml 里。
 #
 # 依赖变了的 main 提交也跑一遍（不发布），给 tag 备好缓存：tag 只读得到 main 存的缓存。
 # 改打包流程先推到 release-dryrun/** 分支演练，同样不发布。
@@ -466,18 +466,22 @@ jobs:
           $sig | Format-List
           if ($sig.Status -ne 'Valid') { throw "MSI 签名校验失败: $($sig.Status)" }
 
-      # 用刚打包的编译器编译并运行一百多个程序
-      - name: Test
+      # 解开发布包，编译并运行一个程序
+      - name: Smoke test
         shell: bash
         run: |
-          if [ "$RUNNER_OS" = Windows ]; then
-            export PATH="$(cygpath -u "$LLVM_SYS_231_PREFIX")/bin:$PATH"
-            # qi.exe 不认 /d/a/... 这种路径，环境变量又不会自动转换
-            export QI_RUNTIME_LIB="$(cygpath -w "$PWD/qi-runtime/target/release/qi_runtime.lib")"
-          else
-            export QI_RUNTIME_LIB="$PWD/qi-runtime/target/release/libqi_runtime.a"
-          fi
-          bash tests/codegen回归/断言.sh "target/release/${{ matrix.artifact }}"
+          mkdir smoke
+          case "${{ matrix.archive }}" in
+            *.zip)
+              unzip -q "dist/${{ matrix.archive }}" -d smoke
+              export PATH="$(cygpath -u "$LLVM_SYS_231_PREFIX")/bin:$PATH" ;;
+            *) tar xzf "dist/${{ matrix.archive }}" -C smoke ;;
+          esac
+          cd smoke
+          printf '包 主程序;\n函数 入口() { 打印行("好"); }\n' > hello.qi
+          ./bin/qi --version
+          ./bin/qi compile hello.qi -o hello.exe
+          test "$(./hello.exe | tr -d '\r')" = 好
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
