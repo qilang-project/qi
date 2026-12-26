@@ -30,4 +30,4 @@ replace qi-vscode/package.json 1 "s/^(  \"version\": )\"[^\"]*\"/\1\"$npm_v\"/" 
 replace qi-tree-sitter/package.json 1 "s/^(  \"version\": )\"[^\"]*\"/\1\"$npm_v\"/" "\"version\": \"$npm_v\""
 # 顶层和 packages[""] 各一处，都在前 12 行；后面是第三方依赖的版本，不能动
 replace qi-vscode/package-lock.json 2 "1,12s/^( +\"version\": )\"[^\"]*\"/\1\"$npm_v\"/" "\"version\": \"$npm_v\""
-echo "版本号：$cargo_v（npm $npm_v）"
+echo "版本号：${cargo_v}（npm ${npm_v}）"
