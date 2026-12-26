@@ -399,8 +399,8 @@ async fn h2_serve_inner(
 }
 
 /// HTTP/1.1 over TLS 回退路径 — 复用 qi 端的处理逻辑
-async fn fallback_http1(
-    mut tls: tokio_rustls::server::TlsStream<tokio::net::TcpStream>,
+async fn fallback_http1<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+    mut tls: S,
     process_fn_addr: usize,
     app_addr: usize,
 ) {
@@ -436,7 +436,9 @@ async fn fallback_http1(
             b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 21\r\nConnection: close\r\n\r\nInternal Server Error".to_vec()
         });
 
-        if tls.write_all(&resp).await.is_err() {
+        // write_all only hands the data to rustls; without flush the tail of a large
+        // response can stay in its buffer while we wait for the next request.
+        if tls.write_all(&resp).await.is_err() || tls.flush().await.is_err() {
             break;
         }
         // 只看响应头（大小写不敏感），且尊重请求侧 keep_alive 标志
@@ -725,6 +727,56 @@ mod tests {
             cli.abort();
             srv.abort();
             let _ = srv.await;
+            drop(closure);
+        });
+    }
+
+    /// A keep-alive response must be flushed before waiting for the next request.
+    /// `BufStream` holds written bytes until flush, like rustls does under backpressure.
+    #[test]
+    fn http1_fallback_flushes_keep_alive_response() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        extern "C-unwind" fn reply(_env: *const c_void, _app: *const c_void, req: i64) -> i64 {
+            let _ = clone_bytes(req);
+            register_bytes(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".to_vec())
+        }
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let closure = Box::new(FakeClosure {
+                trampoline: reply as *const c_void,
+                tag: 99,
+            });
+            let fn_addr = (&*closure as *const FakeClosure) as usize;
+            let (mut client, server_io) = tokio::io::duplex(64 * 1024);
+            let srv = tokio::spawn(fallback_http1(
+                tokio::io::BufStream::new(server_io),
+                fn_addr,
+                0,
+            ));
+
+            // Twice on one connection: the client keeps it open while reading.
+            for _ in 0..2 {
+                client
+                    .write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+                    .await
+                    .unwrap();
+                let mut got = [0u8; 40];
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(5),
+                    client.read_exact(&mut got),
+                )
+                .await
+                .expect("response was never flushed")
+                .unwrap();
+                assert!(got.ends_with(b"\r\n\r\nok"));
+            }
+            drop(client);
+            srv.await.unwrap();
             drop(closure);
         });
     }
