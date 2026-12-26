@@ -27,15 +27,20 @@ mkdir "$TMP/pkgs" "$TMP/out"
 # 没有自己 qi_packages/ 的文件（qi 示例、部分包 examples）用注册中心的最新版，
 # 装在临时目录里，不往任何仓库写东西。有 qi_packages/ 的项目用它自己锁定的版本
 # （QI_PACKAGES_PATH 优先于 qi_packages/，混用会冒假警告，见下面的 unset）。
+PKGS="Web Harness CLI Graph KV 测试 观测 组件 海龟 gRPC"
 {
   printf '[包]\n名称 = "scan"\n版本 = "0.1.0"\n\n[依赖]\n'
-  for n in Web Harness CLI Graph KV 测试 观测 组件 海龟 gRPC; do
-    v=$("$QI" 包 搜索 "$n" 2>/dev/null | awk -v n="$n" '$1==n{print $2; exit}')
+  for n in $PKGS; do
+    # LC_ALL=C：macOS 的 awk 按 locale 排序规则比较，不同的中文词会被当成相等，匹配到表头
+    v=$("$QI" 包 搜索 "$n" 2>/dev/null | LC_ALL=C awk -v n="$n" '$1==n{print $2; exit}')
     [ -n "$v" ] || { echo "注册中心查不到包: $n" >&2; exit 1; }
     printf '%s = "%s"\n' "$n" "$v"
   done
 } > "$TMP/pkgs/qi.toml" || exit 1
 (cd "$TMP/pkgs" && "$QI" 包 安装 >/dev/null) || { echo "从注册中心安装包失败" >&2; exit 1; }
+for n in $PKGS; do
+  [ -d "$TMP/pkgs/qi_packages/$n" ] || { echo "包没装上: $n" >&2; exit 1; }
+done
 export QI_PACKAGES_PATH="$TMP/pkgs/qi_packages"
 # 扫描只量假阳性，绝不能让 strict（现在的默认档）中止在第一个报错上
 export QI_TYPECHECK=warn
