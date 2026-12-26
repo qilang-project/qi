@@ -1,5 +1,4 @@
-# PR 和 main 的快速检查，目标 2 分钟以内。Windows、macOS、GUI 和优化构建的全套
-# 测试在 full.yml，发布时才跑。
+# PR 和 main 的快速检查。Windows、macOS、GUI 和优化构建的测试在 release.yml，发布时跑。
 name: CI
 
 on:
@@ -33,6 +32,7 @@ jobs:
         with:
           cache: unit
       - run: make naming test
+      - run: scripts/trim-target.sh
 
   runtime:
     name: Runtime unit tests
@@ -45,6 +45,7 @@ jobs:
           cache: runtime
           llvm: false
       - run: make test-runtime
+      - run: scripts/trim-target.sh
 
   integration:
     name: Integration tests
@@ -57,6 +58,7 @@ jobs:
           cache: integration
       - run: make -j2 build runtime
       - run: make integration
+      - run: scripts/trim-target.sh
 
   # main 的合并规则认的是这个名字，所以三个测试 job 在这里汇总。改名要同时改规则。
   tests:
@@ -82,6 +84,7 @@ jobs:
       - run: >-
           make -j4 --output-sync=target QI_STDLIB_REQUIRE=1
           regress typecheck rc run pkg stdlib build-cache ffi-link bindgen examples debuginfo
+      - run: scripts/trim-target.sh
 
   wasm-grpc:
     name: Wasm + gRPC + fuzz
@@ -119,6 +122,7 @@ jobs:
           bash tests/wasm/断言.sh "$PWD/target/release/qi" | tee /tmp/wasi-libc.log
           # 缺东西时脚本会跳过并返回 0，这里必须真跑过
           grep -q '通过$' /tmp/wasi-libc.log
+      - run: scripts/trim-target.sh
 
   clippy:
     name: Clippy (lib)
@@ -131,6 +135,7 @@ jobs:
         with:
           cache: clippy
       - run: cargo clippy --lib
+      - run: scripts/trim-target.sh
 
   # 格式检查**只在这一处**跑。Build + Test 那边用浮动 @stable，
   # 曾经也跑一遍(make check 里)，结果 stable 一升级就跟这儿的钉死版本
