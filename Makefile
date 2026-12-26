@@ -28,8 +28,7 @@
 #   make gui-archive      运行时归档选择（CLI 程序链普通版、GUI 程序链 GUI 版，不开窗）
 #   make ci               CI 跑的全部（= check naming test integration typecheck rc run pkg stdlib regress build-cache ffi-link bindgen examples debuginfo fuzz grpc wasm）
 #   make install          装到 /usr/local（同步编译器 + 运行时归档）
-#   make release V=2026.07.29-2   全量门禁 → 改版本号 → 提交 → 打 tag
-#   make push-release V=…         推 tag（触发 Release workflow）
+#   make release          给 origin/main 打 tag 并推送（触发 Release workflow）
 
 SHELL := /bin/bash
 .DEFAULT_GOAL := help
@@ -110,7 +109,7 @@ check-llvm:
 	  esac
 
 .PHONY: help build runtime runtime-gui test test-runtime integration typecheck rc run pkg stdlib regress build-cache ffi-link bindgen examples debuginfo fuzz grpc gui-smoke gui-archive check lint-strict ci install \
-        release push-release clean version check-llvm
+        release clean version check-llvm
 
 help:
 	@awk '/^# 常用：/{f=1;next} /^$$/{f=0} f{sub(/^#[ ]?/,"");print}' $(MAKEFILE_LIST)
@@ -314,7 +313,6 @@ lint-strict:
 # **不含 fmt-check，别加** —— 格式归 CI 里钉死 1.92.0 的那个独立 job。
 # 2026-09-03 试着加进来过，当场把 ubuntu/macOS 两个 Build+Test 干红：
 # 那两个 job 用浮动 @stable，装不到 1.92.0，fmt-check 的守卫直接 exit 1。
-# 发布路径由 `make release` 单独带一道 fmt-check（那是本机跑，有 1.92.0）。
 # 本地提交前想全查一遍：make fmt-check ci
 ci: check-llvm check naming test test-runtime integration typecheck rc run pkg stdlib regress build-cache ffi-link bindgen examples debuginfo fuzz grpc wasm
 
@@ -324,52 +322,13 @@ install: build $(RUNTIME_LIB)
 version:
 	@grep -m1 '^version' Cargo.toml
 
-# 发布：先过完整门禁，再改版本号 → 提交 → 打 tag。tag 不自动推，
-# 确认无误后跑 make push-release V=…
-#
-# 版本号两种写法：tag 用零填充日期 2026.07.29-2，Cargo.toml 去前导零 2026.7.29-2。
-# 运行时归档的 tag 钉在 .github/workflows/release.yml 里。钉住是对的
-# （发布要可复现），但**忘了跟着 bump 是静默的**：包照样出，用户装上之后
-# 一编译就是 `undefined reference to qi_xxx` —— 2026.08.11-1 就是这么出的，
-# 运行时还停在 07-29，后来加的 WebSocket/mailbox/JSON 那批符号一个都不在。
-# 所以发布前对一次：钉的 tag 必须是 qi-runtime 的最新 tag。
-# qi-runtime 与 qi-gui 已合并进本仓同一提交，不再存在跨仓 tag 漂移。
-check-runtime-pin:
-	@test -f "$(RUNTIME_DIR)/Cargo.toml" && test -f "qi-gui/Cargo.toml"
-	@echo "仓内 qi-runtime 与 qi-gui 就绪（同仓同提交，无需跨仓钉 tag）"
-
+# 发布只要一个 tag：版本号由 release.yml 从 tag 写进各清单，仓库里固定是 0.0.0-dev。
+# 全套测试在 tag 上跑，不过就不发布。
+# 版本号 = 今天的日期 + 当天第几个，自动算。
 release:
-ifndef V
-	$(error 用法: make release V=2026.07.29-2)
-endif
-	@echo "==> 运行时 tag"
-	$(MAKE) check-runtime-pin
-	@echo "==> 格式（用 CI 钉的 rustfmt —— 本机 stable 版本不同，直接 cargo fmt 查不出来）"
-	$(MAKE) fmt-check
-	@echo "==> 门禁"
-	$(MAKE) ci
-	@echo "==> 改版本号 $(V)"
-	@cargo_v=$$(echo "$(V)" | sed 's/\.0*\([0-9]\)/.\1/g'); \
-	  sed -i.bak "s/^version = \".*\"/version = \"$$cargo_v\"/" Cargo.toml && rm -f Cargo.toml.bak; \
-	  echo "    Cargo.toml → $$cargo_v"
-	@echo "==> 重建（版本号进二进制）"
-	cargo build --release
-	@$(QI) --version
-	@echo "==> 提交 + 打 tag"
-	git add Cargo.toml
-	git commit -m "release: $(V)"
-	git tag -a $(V) -m "$(V)"
-	@echo ""
-	@echo "已打 tag $(V)。确认后推："
-	@echo "  make push-release V=$(V)"
-
-push-release:
-ifndef V
-	$(error 用法: make push-release V=2026.07.29-2)
-endif
-	git push origin main
-	git push origin $(V)
-	@echo "已推 $(V)，Release workflow 开始构建三平台产物。"
+	@set -e; git fetch -q --tags origin main; day=$$(date +%Y.%m.%d); \
+	  n=$$(git tag -l "$$day-*" | sed 's/.*-//' | sort -n | tail -1); v="$$day-$$(($${n:-0} + 1))"; \
+	  git tag -a "$$v" origin/main -m "$$v"; git push origin "$$v"
 
 clean:
 	cargo clean
