@@ -466,6 +466,18 @@ jobs:
           $sig | Format-List
           if ($sig.Status -ne 'Valid') { throw "MSI 签名校验失败: $($sig.Status)" }
 
+      - name: Trim cargo cache
+        if: github.ref_type == 'branch' && steps.cargo.outputs.cache-hit != 'true'
+        shell: bash
+        run: scripts/trim-target.sh
+
+      - name: Save cargo
+        if: github.ref_type == 'branch' && steps.cargo.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: *cargo_paths
+          key: ${{ steps.cargo.outputs.cache-primary-key }}
+
       # 解开发布包，编译并运行一个程序
       - name: Smoke test
         shell: bash
@@ -473,7 +485,7 @@ jobs:
           mkdir smoke
           case "${{ matrix.archive }}" in
             *.zip)
-              unzip -q "dist/${{ matrix.archive }}" -d smoke
+              pwsh -NoProfile -Command "Expand-Archive dist/${{ matrix.archive }} smoke"
               export PATH="$(cygpath -u "$LLVM_SYS_231_PREFIX")/bin:$PATH" ;;
             *) tar xzf "dist/${{ matrix.archive }}" -C smoke ;;
           esac
@@ -488,18 +500,6 @@ jobs:
         with:
           name: dist-${{ matrix.target }}
           path: dist/*
-
-      - name: Trim cargo cache
-        if: github.ref_type == 'branch' && steps.cargo.outputs.cache-hit != 'true'
-        shell: bash
-        run: scripts/trim-target.sh
-
-      - name: Save cargo
-        if: github.ref_type == 'branch' && steps.cargo.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: *cargo_paths
-          key: ${{ steps.cargo.outputs.cache-primary-key }}
 
   release:
     name: Create Release
