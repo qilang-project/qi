@@ -77,7 +77,7 @@ cargo clippy --workspace
 4. **Codegen** (`src/codegen/inkwell_gen/`): LLVM 23 via `inkwell`. `qi compile` defaults to `-O2`; `qi run` defaults to `-O1`. Non-ASCII symbols are UTF-8 hex-mangled (`_Z_<HEX>`).
 5. **Runtime** (`qi-runtime/`): Static archive linked into output executables (zero runtime dependencies).
 
-### Two-Tier Standard Library (54 Built-in Modules)
+### Two-Tier Standard Library (55 Built-in Modules)
 - **Pure-Qi layer (`stdlib/*.qi`, 13 modules)**: Embedded at compile time via `build.rs` → `src/qi_stdlib.rs` (`大模型`, `时间`, `事件流`, `路径`, `CSV`, `JWT`, `日志`, `定时`, `多段表单`, `配置`, `测试`, `MCP服务器`, `MCP客户端`).
 - **Rust native layer (`qi-runtime/src/{stdlib,io}/`)**: Registered in `src/codegen/module_registry.rs`.
 - **Per-function dispatch**: Functions present in `stdlib/<M>.qi` override FFI; unimplemented functions in hybrid modules (`时间`, `路径`, `配置`) fall back to FFI automatically.

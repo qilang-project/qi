@@ -78,6 +78,11 @@ libc = "0.2.191"
 # 无系统 BLAS 依赖，wasm32-wasip1 也能编；threading 按物理核数多线程分块。
 matrixmultiply = { version = "0.3.11", features = ["threading"] }
 num_cpus = "1.17.0"
+# 标准库.本地嵌入：权重文件映射、BERT 分词的 Unicode 规范化与字符分类、GELU 用的 erf
+memmap2 = "0.9.12"
+unicode-normalization = "0.1.26"
+unicode-general-category = "1.1.0"
+libm = "0.2"
 chrono = { version = "0.4.45", features = ["serde"] }
 regex = "1.13.2"
 
