@@ -221,10 +221,17 @@ fn platform_peak_rss_bytes() -> i64 {
         .unwrap_or(0)
 }
 
+/// 读 /proc 里带进程名的文件。内核把进程名截到 15 字节，中文名会断在字中间，
+/// 整个文件就不是合法 UTF-8，不能用 read_to_string。
+#[cfg(target_os = "linux")]
+fn read_proc(path: &str) -> Option<String> {
+    let bytes = std::fs::read(path).ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
 #[cfg(target_os = "linux")]
 fn platform_thread_count() -> i64 {
-    std::fs::read_to_string("/proc/self/status")
-        .ok()
+    read_proc("/proc/self/status")
         .and_then(|s| {
             s.lines()
                 .find(|l| l.starts_with("Threads:"))
@@ -246,7 +253,7 @@ fn platform_open_fd_count() -> i64 {
 fn platform_uptime_ms() -> Option<i64> {
     // /proc/self/stat 的第 22 个字段是 starttime（开机以来的 clock tick）。
     // 第 2 个字段 comm 带括号且可能含空格，所以先按最后一个 ')' 切，再数字段。
-    let stat = std::fs::read_to_string("/proc/self/stat").ok()?;
+    let stat = read_proc("/proc/self/stat")?;
     let after = &stat[stat.rfind(')')? + 1..];
     // after 里第一个字段是 state（原第 3 个），所以 starttime 是 after 里的第 20 个（下标 19）
     let start_ticks: i64 = after.split_whitespace().nth(19)?.parse().ok()?;
@@ -780,5 +787,21 @@ mod tests {
         assert_eq!(crate::stdlib::json_ffi::live_handle_count(), before + 1);
         crate::stdlib::json_ffi::qi_json_free(h);
         assert_eq!(crate::stdlib::json_ffi::live_handle_count(), before);
+    }
+
+    /// 进程名断在汉字中间时，各项统计照样读得出来
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn stats_survive_truncated_chinese_process_name() {
+        let old = std::fs::read("/proc/self/comm").unwrap();
+        let name = "运行统计_测".as_bytes();
+        std::fs::write("/proc/self/comm", &name[..15]).unwrap();
+        let not_utf8 = std::fs::read_to_string("/proc/self/status").is_err();
+        let threads = platform_thread_count();
+        let uptime = platform_uptime_ms();
+        std::fs::write("/proc/self/comm", old.trim_ascii_end()).unwrap();
+        assert!(not_utf8);
+        assert!(threads >= 1);
+        assert!(uptime.is_some());
     }
 }
