@@ -470,6 +470,7 @@ impl ModuleRegistry {
             &[
                 ("MD5哈希", "md5"),
                 ("SHA256哈希", "sha256"),
+                ("SHA256字节", "sha256_bytes"),
                 ("SHA512哈希", "sha512"),
                 ("Base64编码", "base64_encode"),
                 ("Base64解码", "base64_decode"),
@@ -1224,6 +1225,14 @@ impl ModuleRegistry {
             "SHA256哈希",
             "qi_crypto_sha256",
             vec!["字符串".to_string()],
+            "字符串",
+        ));
+
+        // SHA256字节：直接对字节切片句柄算，二进制安全
+        crypto_module.add_function(ModuleFunction::new(
+            "SHA256字节",
+            "qi_crypto_sha256_bytes",
+            vec!["整数".to_string()],
             "字符串",
         ));
 

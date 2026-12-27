@@ -4,6 +4,7 @@
 
 use super::crypto::{CryptoModule, CryptoOp};
 use super::StdlibValue;
+use sha2::{Digest, Sha256};
 use std::ffi::CStr;
 use std::os::raw::c_char;
 use std::sync::OnceLock;
@@ -57,6 +58,22 @@ pub extern "C" fn qi_crypto_sha256(input: *const c_char) -> *mut c_char {
             _ => std::ptr::null_mut(),
         }
     }
+}
+
+/// 对字节切片句柄算 SHA256（二进制安全，不经 C 字符串）；句柄无效返回空串
+#[no_mangle]
+pub extern "C" fn qi_crypto_sha256_bytes(handle: i64) -> *mut c_char {
+    // 0 是「没读到」的句柄，别把它算成空内容的摘要
+    if handle == 0 {
+        return crate::stdlib::qi_str::rc_cstr_from_string(String::new());
+    }
+    let digest = super::bytes_ffi::with_bytes(handle, |b| {
+        Sha256::digest(b)
+            .iter()
+            .map(|x| format!("{x:02x}"))
+            .collect::<String>()
+    });
+    crate::stdlib::qi_str::rc_cstr_from_string(digest.unwrap_or_default())
 }
 
 /// SHA512 哈希
@@ -198,6 +215,33 @@ mod tests {
         assert_eq!(result_str, "5d41402abc4b2a76b9719d911017c592");
 
         qi_crypto_free_string(result);
+    }
+
+    #[test]
+    fn sha256_bytes_hashes_past_nul() {
+        use crate::stdlib::bytes_ffi::{qi_bytes_create, qi_bytes_push};
+        let hash = |bytes: &[u8]| {
+            let h = qi_bytes_create();
+            for b in bytes {
+                qi_bytes_push(h, *b as i64);
+            }
+            let p = qi_crypto_sha256_bytes(h);
+            let s = unsafe { CStr::from_ptr(p).to_string_lossy().into_owned() };
+            qi_crypto_free_string(p);
+            s
+        };
+        assert_eq!(
+            hash(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(
+            hash(&[0]),
+            "6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d"
+        );
+        assert_ne!(hash(&[0, 1]), hash(&[0, 2]));
+        let p = qi_crypto_sha256_bytes(0);
+        assert_eq!(unsafe { CStr::from_ptr(p) }.to_bytes(), b"");
+        qi_crypto_free_string(p);
     }
 
     #[test]
