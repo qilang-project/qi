@@ -486,7 +486,7 @@ pub fn matmul(a: &Tensor, ta: bool, b: &Tensor, tb: bool, op: &str) -> Result<Te
 /// lda/ldb 是**存储**的行宽（转不转置都一样）。C 至少有 m*n 个元素的空间，
 /// 可以未初始化（beta = 0，只写不读）。
 #[allow(clippy::too_many_arguments)]
-fn sgemm(
+pub(crate) fn sgemm(
     m: usize,
     n: usize,
     k: usize,

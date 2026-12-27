@@ -126,6 +126,7 @@ impl ModuleRegistry {
 
         // Register vector module (向量模块)
         self.register_vector_module();
+        self.register_local_embed_module();
 
         // Register tensor module (张量模块：f32 二维张量 + 矩阵乘，训练小模型用)
         self.register_tensor_module();
@@ -2049,6 +2050,30 @@ impl ModuleRegistry {
             .insert("WebSocket".to_string(), ws_module.clone());
         self.modules
             .insert("标准库.WebSocket".to_string(), ws_module);
+    }
+
+    /// 标准库.本地嵌入：进程内句向量模型（qi-runtime/src/stdlib/local_embed）
+    fn register_local_embed_module(&mut self) {
+        let mut module = Module::new("本地嵌入");
+        for (name, runtime, params, ret) in [
+            ("安装", "qi_local_embed_install", 1, "字符串"),
+            ("从目录安装", "qi_local_embed_install_from", 2, "字符串"),
+            ("检查", "qi_local_embed_check", 1, "字符串"),
+            ("嵌入", "qi_local_embed_text", 2, "字符串"),
+            ("嵌入查询", "qi_local_embed_query", 2, "字符串"),
+            ("地址", "qi_local_embed_url", 1, "字符串"),
+            ("维度", "qi_local_embed_dim", 1, "整数"),
+            ("相似下限", "qi_local_embed_floor", 1, "浮点数"),
+        ] {
+            module.add_function(ModuleFunction::new(
+                name,
+                runtime,
+                vec!["字符串".to_string(); params],
+                ret,
+            ));
+        }
+        self.modules.insert("本地嵌入".to_string(), module.clone());
+        self.modules.insert("标准库.本地嵌入".to_string(), module);
     }
 
     /// Register the vector module

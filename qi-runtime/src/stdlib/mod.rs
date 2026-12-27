@@ -36,6 +36,7 @@ pub mod lexical_ffi;
 pub mod list;
 pub mod llm;
 pub mod llm_ffi;
+pub mod local_embed;
 pub mod logger_ffi;
 pub mod mailbox_ffi;
 pub mod math;

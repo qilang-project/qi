@@ -722,6 +722,7 @@ fn map_traditional_stdlib_module(name: &str) -> Option<&'static str> {
         "雜湊表" => "哈希表",
         "信號" => "信号",
         "張量" => "张量",
+        "本地嵌入" | "本機嵌入" => "本地嵌入",
         "郵箱" => "邮箱",
         "子進程" => "子进程",
         _ => return None,
