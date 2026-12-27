@@ -98,11 +98,11 @@ Prebuilt archives for macOS (arm64), Linux (x64 / arm64), and Windows (x64) are 
 
 ```bash
 # Claude Code plugin marketplace
-/plugin marketplace add qilang-project/qi
+/plugin marketplace add qilang-project/qi-skills
 /plugin install qilang@qilang
 
 # Codex / local skill directories
-./skills/install.sh
+git clone https://github.com/qilang-project/qi-skills.git && ./qi-skills/skills/install.sh
 ```
 
 ## CLI Reference
@@ -159,7 +159,6 @@ This repository is the unified monorepo for the entire Qi toolchain:
 | [`qi-vscode/`](qi-vscode/) | TypeScript | VS Code / Cursor extension (syntax highlighting, snippets, LSP, LLDB debug) |
 | [`qi-installer/`](qi-installer/) | Shell / WiX | Packaging recipes for Homebrew, Winget, macOS `.pkg`, and Windows `.msi` |
 | [`qi-tree-sitter/`](qi-tree-sitter/) | JS | Tree-sitter grammar and highlight queries |
-| [`skills/`](skills/) | Markdown | AI assistant skills (`.claude-plugin` & `.codex-plugin`) |
 | [`examples/`](examples/) | Qi | Categorized runnable examples ([`examples/README.md`](examples/README.md)) |
 | [`benchmarks/`](benchmarks/) | Qi / C / Rust / Go | Cross-language microbenchmarks and raw JSON results |
 | [`tests/`](tests/) | Rust / Qi / Shell | Compiler unit tests, codegen regression, DWARF, FFI, GUI, Wasm, and differential fuzzing |
