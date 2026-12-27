@@ -1,0 +1,139 @@
+name: Package release
+
+# 奇语包的统一发布流程，由各包仓库的 release.yml 调用：
+#   推 tag v主.次.补 → 核对版本与 CI → 发布到 pkg.qilang.org → 空项目试装 → 建 GitHub Release
+# 可以重跑：注册中心或 GitHub 上已有的版本会跳过。
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: "要发布的 tag，默认取触发本次运行的 tag"
+        type: string
+        default: ""
+    secrets:
+      QI_REGISTRY_TOKEN:
+        required: false
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: package-release-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Release
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+      REGISTRY: https://pkg.qilang.org
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check version
+        id: pkg
+        run: |
+          set -euo pipefail
+          field() { sed -nE "/^\[包\]/,/^\[[^包]/s/^$1[[:space:]]*=[[:space:]]*\"([^\"]+)\".*/\1/p" qi.toml | head -n 1; }
+          name="$(field 名称)"
+          version="$(field 版本)"
+          [ -n "$name" ] && [ -n "$version" ] || { echo "::error::qi.toml 缺少 [包] 名称或版本"; exit 1; }
+          [ "$TAG" = "v$version" ] || { echo "::error::tag $TAG 与 qi.toml 版本 $version 不一致"; exit 1; }
+          git merge-base --is-ancestor HEAD "origin/${{ github.event.repository.default_branch }}" \
+            || { echo "::error::$TAG 不在默认分支上"; exit 1; }
+          {
+            echo "name=$name"
+            echo "version=$version"
+            echo "sha=$(git rev-parse HEAD)"
+            echo "url=$REGISTRY/api/v1/packages/$(jq -rn --arg n "$name" '$n|@uri')"
+          } >> "$GITHUB_OUTPUT"
+
+      # 注册中心的版本撤不回来，所以先等这个提交的 CI 通过。
+      - name: Wait for CI
+        env:
+          SHA: ${{ steps.pkg.outputs.sha }}
+        run: |
+          set -euo pipefail
+          if [ ! -f .github/workflows/ci.yml ]; then
+            echo "::warning::仓库没有 ci.yml，未核对 CI"
+            exit 0
+          fi
+          for _ in $(seq 1 60); do
+            state="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$SHA&event=push&per_page=1" \
+              --jq '.workflow_runs[0] | if . == null then "none" else "\(.status)/\(.conclusion)" end')"
+            case "$state" in
+              completed/success) echo "CI 已通过"; exit 0 ;;
+              completed/*) echo "::error::$SHA 的 CI 结果是 ${state#completed/}"; exit 1 ;;
+            esac
+            sleep 30
+          done
+          echo "::error::等不到 $SHA 的 CI 结果（$state）"
+          exit 1
+
+      - uses: qilang-project/qi/.github/actions/setup-qi@main
+        with:
+          cache: "false"
+
+      - name: Publish to registry
+        env:
+          URL: ${{ steps.pkg.outputs.url }}
+          VERSION: ${{ steps.pkg.outputs.version }}
+          QI_REGISTRY_TOKEN: ${{ secrets.QI_REGISTRY_TOKEN }}
+        run: |
+          set -euo pipefail
+          code="$(curl -sS --retry 3 -o "$RUNNER_TEMP/pkg.json" -w '%{http_code}' "$URL")"
+          case "$code" in
+            200) published="$(jq -r --arg v "$VERSION" '.versions[] | select(.version == $v) | .sha256' "$RUNNER_TEMP/pkg.json")" ;;
+            404) published="" ;;
+            *) echo "::error::查询注册中心失败（HTTP $code）"; exit 1 ;;
+          esac
+          if [ -n "$published" ]; then
+            local_sha="$(qi 包 发布 --只打包 | sed -nE 's/.*sha256 ([0-9a-f]{64}).*/\1/p')"
+            [ "$local_sha" = "$published" ] || echo "::warning::$VERSION 已发布，但内容与 $TAG 不同（$published / $local_sha）"
+            echo "$VERSION 已在注册中心，跳过"
+            exit 0
+          fi
+          [ -n "$QI_REGISTRY_TOKEN" ] || { echo "::error::没有设置 QI_REGISTRY_TOKEN"; exit 1; }
+          qi 包 发布
+
+      - name: Install from registry
+        env:
+          NAME: ${{ steps.pkg.outputs.name }}
+          VERSION: ${{ steps.pkg.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/试装" && cd "$RUNNER_TEMP/试装"
+          printf '[包]\n名称 = "试装"\n版本 = "0.1.0"\n入口 = "主.qi"\n' > qi.toml
+          qi 包 添加 "$NAME" "$VERSION"
+
+      # 说明取 CHANGELOG.md 里该版本的一节，没有就用 GitHub 自动生成的
+      - name: GitHub release
+        env:
+          NAME: ${{ steps.pkg.outputs.name }}
+          VERSION: ${{ steps.pkg.outputs.version }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "$TAG 的 GitHub Release 已存在，跳过"
+            exit 0
+          fi
+          notes="$RUNNER_TEMP/notes.md"
+          : > "$notes"
+          if [ -f CHANGELOG.md ]; then
+            awk -v v="$VERSION" '
+              /^## / { h = $2; gsub(/[][]/, "", h); sub(/^v/, "", h); on = (h == v); next }
+              on' CHANGELOG.md > "$notes"
+          fi
+          if grep -q '[^[:space:]]' "$notes"; then
+            gh release create "$TAG" -R "$GITHUB_REPOSITORY" --verify-tag --title "${GITHUB_REPOSITORY#*/} $TAG" --notes-file "$notes"
+          else
+            gh release create "$TAG" -R "$GITHUB_REPOSITORY" --verify-tag --title "${GITHUB_REPOSITORY#*/} $TAG" --generate-notes
+          fi
