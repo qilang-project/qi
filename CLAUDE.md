@@ -20,7 +20,6 @@ qi/
 ├── qi-vscode/             # VS Code extension (TextMate grammar, icons, snippets, LSP, CodeLLDB)
 ├── qi-tree-sitter/        # Tree-sitter grammar
 ├── qi-installer/          # Installers (install.sh, macOS .pkg, Windows .msi/winget, Homebrew formula)
-├── skills/                # AI agent skills (qi-lang, qi-web, qi-cli, qi-harness, qi-kv, qi-graph, qi-release)
 ├── docs/                  # Concise user-facing documentation (6 files)
 ├── examples/              # Categorized examples: tour / basic / stdlib / concurrency / gui / wasm / advanced
 ├── benchmarks/            # Cross-language benchmarks (kept as benchmarks/, never benches/, so Cargo doesn't pull standalone scripts)
@@ -34,7 +33,7 @@ qi/
 - **Qi language surface** (`.qi` code, stdlib modules/functions, keywords, user-facing diagnostics): **100% Chinese** with natural, idiomatic naming (avoid awkward compressed abbreviations or non-human `们` plurals — use `表` / `组` / `列表` / `清单`).
 - **Chinese stays in Qi only**: Never use Chinese identifiers in HTML attributes, CSS class/id names, JS/TS variables/functions (including inline `<script>` inside `.qi`), or wire JSON/HTTP protocol keys.
 - **Default punctuation**: ASCII `{ } ( ) , : =` (trailing semicolons optional / ASI); full-width Chinese punctuation (`【】｛｝（）「」《》“”；：，。`) is an optional IME convenience.
-- **Keep Skills & MCP in sync**: Any language, syntax, builtin, or stdlib API change must update `skills/qi-lang/` and `src/cli/mcp_server.rs` in the same change.
+- **Keep Skills & MCP in sync**: Any language, syntax, builtin, or stdlib API change must update `src/cli/mcp_server.rs` in the same change, and `skills/qi-lang/` in [qi-skills](https://github.com/qilang-project/qi-skills).
 - **Docs policy**: Keep `docs/` strictly user-facing and concise (no internal design specs, handover TODOs, or private infra IPs). Primary README is Chinese (`README.md`), English secondary (`README.en.md`).
 - **License**: `MITNC-1.0` (`LICENSE`, `https://github.com/the-shop/mitnc`). Never add `Co-authored-by` trailers.
 

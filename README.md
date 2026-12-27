@@ -98,11 +98,11 @@ macOS（arm64）、Linux（x64 / arm64）与 Windows（x64）预编译归档均�
 
 ```bash
 # Claude Code 插件市场
-/plugin marketplace add qilang-project/qi
+/plugin marketplace add qilang-project/qi-skills
 /plugin install qilang@qilang
 
 # Codex 或其他本地 Agent 工具
-./skills/install.sh
+git clone https://github.com/qilang-project/qi-skills.git && ./qi-skills/skills/install.sh
 ```
 
 ## 常用命令行速查
@@ -159,7 +159,6 @@ macOS（arm64）、Linux（x64 / arm64）与 Windows（x64）预编译归档均�
 | [`qi-vscode/`](qi-vscode/) | TypeScript | VS Code / Cursor 插件（语法高亮、代码片段、LSP、LLDB 调试） |
 | [`qi-installer/`](qi-installer/) | Shell / WiX | Homebrew、Winget、macOS `.pkg` 与 Windows `.msi` 打包配方 |
 | [`qi-tree-sitter/`](qi-tree-sitter/) | JS | Tree-sitter 语法定义与高亮查询 |
-| [`skills/`](skills/) | Markdown | AI 编程助手技能定义（`.claude-plugin` / `.codex-plugin`） |
 | [`examples/`](examples/) | Qi | 分类可运行示例（索引见 [`examples/README.md`](examples/README.md)） |
 | [`benchmarks/`](benchmarks/) | Qi / C / Rust / Go | 跨语言微基准源码与原始 JSON 结果 |
 | [`tests/`](tests/) | Rust / Qi / Shell | 单测、codegen 回归、DWARF、FFI、GUI、Wasm 与差分模糊测试 |
