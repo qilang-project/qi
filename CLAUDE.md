@@ -20,7 +20,7 @@ qi/
 ├── qi-vscode/             # VS Code extension (TextMate grammar, icons, snippets, LSP, CodeLLDB)
 ├── qi-tree-sitter/        # Tree-sitter grammar
 ├── qi-installer/          # Installers (install.sh, macOS .pkg, Windows .msi/winget, Homebrew formula)
-├── skills/                # AI agent skills (qi-lang, qi-web, qi-cli, qi-harness, qi-kv, qi-graph, qi-test)
+├── skills/                # AI agent skills (qi-lang, qi-web, qi-cli, qi-harness, qi-kv, qi-graph, qi-release)
 ├── docs/                  # Concise user-facing documentation (6 files)
 ├── examples/              # Categorized examples: tour / basic / stdlib / concurrency / gui / wasm / advanced
 ├── benchmarks/            # Cross-language benchmarks (kept as benchmarks/, never benches/, so Cargo doesn't pull standalone scripts)
