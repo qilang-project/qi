@@ -12,7 +12,7 @@ use super::qi_str::{
     alloc_owned, as_bytes, as_str_unchecked, clone, drop_str, from_bytes_lossy, from_str,
     rc_cstr_from_bytes, QiStr, EMPTY,
 };
-use std::ffi::{CStr, CString};
+use std::ffi::CStr;
 use std::os::raw::c_char;
 
 // ============================================================================
@@ -322,10 +322,6 @@ pub extern "C" fn qi_str_trim(s: QiStr) -> QiStr {
 /// 因为列表库还没改成持有 QiStr。这是一个 placeholder；Phase 6 会切到原生 QiStr 列表。
 #[no_mangle]
 pub extern "C" fn qi_str_split(s: QiStr, delim: QiStr) -> i64 {
-    use crate::stdlib::list::qi_list_string_create;
-    use crate::stdlib::list::qi_list_string_push;
-
-    let list_handle = qi_list_string_create();
     let st = unsafe { as_str_unchecked(&s) };
     let dl = unsafe { as_str_unchecked(&delim) };
     let parts: Vec<&str> = if dl.is_empty() {
@@ -333,15 +329,13 @@ pub extern "C" fn qi_str_split(s: QiStr, delim: QiStr) -> i64 {
     } else {
         st.split(dl).collect()
     };
-    for part in parts {
-        match CString::new(part) {
-            Ok(c) => {
-                qi_list_string_push(list_handle, c.as_ptr());
-            }
-            Err(_) => continue,
-        }
-    }
-    list_handle
+    // 列表元素还是 C 串，装不下 NUL
+    crate::stdlib::list::string_list(
+        parts
+            .into_iter()
+            .filter(|part| !part.contains('\0'))
+            .map(str::to_owned),
+    )
 }
 
 // ============================================================================
@@ -450,7 +444,7 @@ mod tests {
 
     #[test]
     fn from_cstr_roundtrip() {
-        let c = CString::new("test").unwrap();
+        let c = std::ffi::CString::new("test").unwrap();
         let s = qi_str_from_cstr(c.as_ptr());
         assert_eq!(s.len, 4);
         assert_eq!(unsafe { as_str_unchecked(&s) }, "test");
