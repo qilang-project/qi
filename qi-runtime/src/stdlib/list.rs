@@ -304,6 +304,12 @@ pub extern "C" fn qi_list_string_create() -> i64 {
     register_list(ListValue::String(Vec::new()))
 }
 
+/// 运行时内部建字符串列表用这个，不要拿 `CString` 去调 [`qi_list_string_push`]：
+/// 它按 RC 串读指针前 24 字节的 header，裸 C 串前面可能是未映射的内存。
+pub(crate) fn string_list(items: impl IntoIterator<Item = String>) -> i64 {
+    register_list(ListValue::String(items.into_iter().collect()))
+}
+
 /// 向字符串列表添加元素
 #[no_mangle]
 pub extern "C" fn qi_list_string_push(list_id: i64, value: *const c_char) -> i64 {
