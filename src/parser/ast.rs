@@ -21,6 +21,7 @@ pub enum AstNode {
     TupleDestructureDecl(TupleDestructureDeclaration),
     FnDecl(FunctionDeclaration),
     StructDecl(StructDeclaration),
+    TypeAliasDecl(TypeAliasDeclaration),
     MethodDecl(MethodDeclaration),
     EnumDecl(EnumDeclaration),
     TraitDecl(TraitDeclaration),
@@ -135,6 +136,7 @@ pub fn set_decl_public(mut node: AstNode) -> AstNode {
         AstNode::FnDecl(f) => f.visibility = Visibility::Public,
         AstNode::MethodDecl(m) => m.visibility = Visibility::Public,
         AstNode::StructDecl(s) => s.visibility = Visibility::Public,
+        AstNode::TypeAliasDecl(ta) => ta.visibility = Visibility::Public,
         AstNode::EnumDecl(e) => e.visibility = Visibility::Public,
         AstNode::TraitDecl(t) => t.visibility = Visibility::Public,
         _ => {}
@@ -614,6 +616,15 @@ pub struct StringConcatExpression {
     pub span: Span,
 }
 
+/// Type alias declaration (`类型 别名 = 原类型;`)
+#[derive(Debug, Clone)]
+pub struct TypeAliasDeclaration {
+    pub name: String,
+    pub target: TypeNode,
+    pub visibility: Visibility,
+    pub span: Span,
+}
+
 /// Struct declaration
 #[derive(Debug, Clone)]
 pub struct StructDeclaration {
@@ -660,7 +671,7 @@ impl PartialEq for StructField {
 /// Method declaration (associated with a struct)
 #[derive(Debug, Clone)]
 pub struct MethodDeclaration {
-    pub receiver_name: String,         // 接收者变量名，如 "自己"
+    pub receiver_name: String,         // 接收者变量名，如 "自身"
     pub receiver_type: String,         // 接收者类型名
     pub is_receiver_mutable: bool,     // 接收者是否可变
     pub method_name: String,           // 方法名
@@ -1104,10 +1115,7 @@ pub fn make_generic_call(
     args: Vec<AstNode>,
     sp_l: usize,
     sp_r: usize,
-) -> Result<
-    AstNode,
-    lalrpop_util::ParseError<usize, lalrpop_util::lexer::Token<'static>, &'static str>,
-> {
+) -> Result<AstNode, lalrpop_util::ParseError<usize, crate::lexer::Tok, &'static str>> {
     match callee {
         AstNode::IdentExpr(id) => Ok(AstNode::CallExpr(FunctionCallExpression {
             module_qualifier: None,
@@ -1116,8 +1124,20 @@ pub fn make_generic_call(
             arguments: args,
             span: Span::new(sp_l, sp_r),
         })),
+        AstNode::FieldAccessExpr(fa) => match *fa.object {
+            AstNode::IdentExpr(obj_id) => Ok(AstNode::CallExpr(FunctionCallExpression {
+                module_qualifier: Some(obj_id.name),
+                callee: fa.field,
+                type_arguments: targs,
+                arguments: args,
+                span: Span::new(sp_l, sp_r),
+            })),
+            _ => Err(lalrpop_util::ParseError::User {
+                error: "显式泛型类型实参只能跟在函数名或模块.函数名后，例如 最大::<整数>(3, 5) 或 测试.断言相等::<整数>(1, 1, \"ok\")",
+            }),
+        },
         _ => Err(lalrpop_util::ParseError::User {
-            error: "显式泛型类型实参只能跟在函数名后，例如 最大::<整数>(3, 5)",
+            error: "显式泛型类型实参只能跟在函数名或模块.函数名后，例如 最大::<整数>(3, 5)",
         }),
     }
 }
@@ -1173,112 +1193,6 @@ pub fn unescape_string(s: &str) -> String {
         }
     }
     out
-}
-
-/// Parse a format string content into a FormatStringExpression
-/// Format: "text {expr} more text {expr2}" -> FormatStringExpression with parts
-pub fn parse_format_string(content: &str) -> AstNode {
-    let mut parts = Vec::new();
-    let mut current_text = String::new();
-    let chars: Vec<char> = content.chars().collect();
-    let mut i = 0;
-
-    while i < chars.len() {
-        if chars[i] == '\\' && i + 1 < chars.len() {
-            // Handle escape sequences
-            match chars[i + 1] {
-                'n' => current_text.push('\n'),
-                't' => current_text.push('\t'),
-                'r' => current_text.push('\r'),
-                '\\' => current_text.push('\\'),
-                '"' => current_text.push('"'),
-                '{' => current_text.push('{'),
-                '}' => current_text.push('}'),
-                c => current_text.push(c),
-            }
-            i += 2;
-            continue;
-        }
-
-        // 洞的花括号全/半角等价：{名字} 与 ｛名字｝ 都是插值洞（中文输入法免切换）
-        if chars[i] == '{' || chars[i] == '｛' {
-            // Save current text if any
-            if !current_text.is_empty() {
-                parts.push(FormatStringPart::Text(current_text.clone()));
-                current_text.clear();
-            }
-
-            // Find matching closing brace
-            let start = i + 1;
-            if chars[i] == '{' {
-                // 半角洞：共用扫描器找配对的 }。洞里的字符串 / 反引号串 / 字符字面量
-                // 整段跳过，其中的 {、}、" 都不算数 —— f"{取(表, "}")}" 是一个洞
-                i = crate::parser::interpolation_hole_close(&chars, start).unwrap_or(chars.len());
-            } else {
-                // 全角洞 ｛…｝：老扫描法原样保留（全角括号共用扫描器不认）
-                let mut brace_depth = 1;
-                i += 1;
-                while i < chars.len() && brace_depth > 0 {
-                    if chars[i] == '"' {
-                        // 洞内字符串字面量：整串跳过，其中的 {}/｛｝ 不参与平衡
-                        i += 1;
-                        while i < chars.len() && chars[i] != '"' {
-                            if chars[i] == '\\' {
-                                i += 1;
-                            }
-                            i += 1;
-                        }
-                    } else if chars[i] == '{' || chars[i] == '｛' {
-                        brace_depth += 1;
-                    } else if chars[i] == '}' || chars[i] == '｝' {
-                        brace_depth -= 1;
-                    }
-                    if brace_depth > 0 {
-                        i += 1;
-                    }
-                }
-            }
-
-            if i < chars.len() && (chars[i] == '}' || chars[i] == '｝') {
-                let expr_str: String = chars[start..i].iter().collect();
-                let expr_str = expr_str.trim();
-
-                // 洞在这里就解析成真表达式。以前只造一个「名字是洞原文」的裸标识符，
-                // 让 codegen / 类型检查各自再解析一遍 —— 没再解析的地方就看不见洞里
-                // 的东西：闭包捕获分析碰到 "${号 * 10}" 只看到一个叫「号 * 10」的
-                // 名字，号 于是漏捕，报「未声明的变量」。
-                // 解析失败就退回老的裸标识符：codegen 那边照旧报「不是合法表达式」，
-                // 报错位置和措辞都不变。
-                let expr = match crate::parser::cached_expr_parser().parse(expr_str) {
-                    Ok(node) => node,
-                    Err(_) => AstNode::IdentExpr(IdentifierExpression {
-                        name: expr_str.to_string(),
-                        span: Default::default(),
-                    }),
-                };
-
-                parts.push(FormatStringPart::Expr {
-                    expr: Box::new(expr),
-                    format: None,
-                });
-                i += 1;
-            }
-            continue;
-        }
-
-        current_text.push(chars[i]);
-        i += 1;
-    }
-
-    // Save any remaining text
-    if !current_text.is_empty() {
-        parts.push(FormatStringPart::Text(current_text));
-    }
-
-    AstNode::FormatStringExpr(FormatStringExpression {
-        parts,
-        span: Default::default(),
-    })
 }
 
 // ── 内建类型名 → 类型节点 ────────────────────────────────────────────

@@ -259,9 +259,9 @@ impl<'a> SemanticAnalyzer<'a> {
         }
 
         // Track imports for potential circular dependencies
-        let import_path_str = import.module_path.join("::");
+        let import_path_str = import.module_path.join(".");
         self.symbol_table.insert(
-            format!("import::{}", import_path_str),
+            format!("import.{}", import_path_str),
             SymbolInfo {
                 name: import_path_str.clone(),
                 symbol_type: SymbolType::Type,
@@ -271,7 +271,7 @@ impl<'a> SemanticAnalyzer<'a> {
             },
         );
 
-        // 把导入引入的名字注册成已知符号，否则 IO.打印行 / 字符串::长度 / 解构项
+        // 把导入引入的名字注册成已知符号，否则 IO.打印行 / 字符串.长度 / 解构项
         // 的基名会被误报「未定义的符号」。覆盖三种导入形式：
         //   导入 标准库.输入输出 作为 IO        → 别名 IO
         //   导入 Web::{应用, 上下文}            → 解构项 应用 / 上下文
@@ -317,6 +317,23 @@ impl<'a> SemanticAnalyzer<'a> {
             }
             AstNode::StructDecl(struct_decl) => {
                 self.analyze_struct_declaration(struct_decl);
+            }
+            AstNode::TypeAliasDecl(ta) => {
+                self.symbol_table.insert(
+                    ta.name.clone(),
+                    SymbolInfo {
+                        name: ta.name.clone(),
+                        symbol_type: SymbolType::Type,
+                        span: ta.span,
+                        scope_depth: self.scope_depth,
+                        is_used: false,
+                    },
+                );
+            }
+            AstNode::ImplBlock(ib) => {
+                for method in &ib.methods {
+                    self.analyze_method_declaration(method);
+                }
             }
             AstNode::EnumDecl(enum_decl) => {
                 self.analyze_enum_declaration(enum_decl);
@@ -581,7 +598,7 @@ impl<'a> SemanticAnalyzer<'a> {
     fn analyze_for_statement(&mut self, for_stmt: &qi_compiler::parser::ast::ForStatement) {
         self.scope_depth += 1;
 
-        // Add loop variable to symbol table
+        // Add loop variable(s) to symbol table
         self.symbol_table.insert(
             for_stmt.variable.clone(),
             SymbolInfo {
@@ -595,6 +612,21 @@ impl<'a> SemanticAnalyzer<'a> {
                 is_used: true, // Loop variables are typically used
             },
         );
+        if let Some(val_var) = &for_stmt.value_variable {
+            self.symbol_table.insert(
+                val_var.clone(),
+                SymbolInfo {
+                    name: val_var.clone(),
+                    symbol_type: SymbolType::Variable {
+                        is_mutable: false,
+                        var_type: None,
+                    },
+                    span: for_stmt.span,
+                    scope_depth: self.scope_depth,
+                    is_used: true,
+                },
+            );
+        }
 
         self.analyze_expression(&for_stmt.range);
 

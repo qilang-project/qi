@@ -186,12 +186,12 @@ impl<'ctx> CodegenBackend<'ctx> {
                     format!("{}<{}: {}>", template_name, tp, trait_name)
                 };
                 return Err(format!(
-                    "类型「{}」没有实现特性「{}」，无法用于 {}。请添加 `实现 {} 对于 {} {{ ... }}`",
+                    "类型「{}」没有实现特性「{}」，无法用于 {}。请添加 `为 {} 实现 {} {{ ... }}`",
                     self.symbol.type_display_name(*t),
                     trait_name,
                     usage,
-                    trait_name,
-                    self.symbol.type_display_name(*t)
+                    self.symbol.type_display_name(*t),
+                    trait_name
                 ));
             }
         }

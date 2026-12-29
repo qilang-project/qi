@@ -80,31 +80,37 @@ fn get_keyword_completions() -> Vec<CompletionItem> {
         ("如果", "if statement / value expr", "如果 ${1:条件} {\n    ${2:}\n} 否则 {\n    ${3:}\n}"),
         ("否则如果", "else if", "否则如果 ${1:条件} {\n    ${2:}\n}"),
         ("否则", "else", "否则 {\n    ${1:}\n}"),
-        ("当", "while", "当 ${1:条件} {\n    ${2:}\n}"),
-        ("对于", "for", "对于 ${1:项} 在 ${2:0..10} {\n    ${3:}\n}"),
-        ("在", "in", "在"),
+        ("只要", "while loop", "只要 ${1:条件} {\n    ${2:}\n}"),
+        ("遍历", "for loop", "遍历 ${1:0..10} 取 ${2:项} {\n    ${3:}\n}"),
+        ("取", "for-loop binding", "取 ${1:项}"),
+        ("循环", "infinite loop", "循环 {\n    ${1:}\n}"),
         ("直到", "half-open range [a, b)", "直到"),
         ("到", "inclusive range [a, b]", "到"),
         ("跳出", "break", "跳出"),
         ("继续", "continue", "继续"),
         ("返回", "return", "返回 ${1:值}"),
         ("匹配", "match expression/statement", "匹配 ${1:值} {\n    ${2:模式} => ${3:结果},\n    _ => ${4:默认},\n}"),
-        ("选择", "channel select", "选择 {\n    情况 ${1:值} := <-${2:通道}:\n        ${3:}\n    默认:\n        ${4:}\n}"),
-        ("情况", "select case", "情况 ${1:值} := <-${2:通道}:"),
-        ("默认", "select default", "默认:\n    ${1:}"),
+        ("选择", "channel select", "选择 {\n    变量 ${1:值} = <-${2:通道} => {\n        ${3:}\n    }\n    超时(${4:1000}) => {\n        ${5:}\n    }\n    默认 => {\n        ${6:}\n    }\n}"),
+        ("默认", "select default", "默认 => {\n    ${1:}\n}"),
         // 类型与面向对象
         ("结构体", "struct", "结构体 ${1:名称} {\n    ${2:字段}: ${3:整数},\n}"),
-        ("类型", "type/struct", "类型 ${1:名称} {\n    ${2:字段}: ${3:整数},\n}"),
+        ("类型", "type alias", "类型 ${1:别名} = ${2:原类型}"),
         ("枚举", "enum", "枚举 ${1:名称} {\n    ${2:变体},\n}"),
         ("特性", "trait", "特性 ${1:名称} {\n    函数 ${2:方法名}(${3:参数}: ${4:整数}): ${5:字符串}\n}"),
         ("为", "Chinese-ordered trait impl", "为 ${1:类型名} 实现 ${2:特性名} {\n    函数 ${3:方法名}(): ${4:字符串} => ${5:\"结果\"}\n}"),
         ("实现", "impl block", "实现 ${1:类型名} {\n    函数 ${2:方法名}(${3:参数}: ${4:整数}): ${5:整数} => ${6:0}\n}"),
+        ("自身", "method receiver instance", "自身"),
         ("新建", "construct struct/dict/array/channel", "新建 ${1:类型} { ${2:字段} }"),
         ("新建字典", "new generic dict", "新建 字典<${1:字符串}, ${2:整数}> {\n    ${3:\"键\"} => ${4:1},\n}"),
         ("新建数组", "new generic array", "新建 数组<${1:整数}>(${2:})"),
         ("新建通道", "new channel", "新建 通道<${1:整数}>(${2:16})"),
         ("闭包", "closure (auto return inference with =>)", "闭包(${1:参数}: ${2:整数}) => ${3:${1:参数}}"),
         ("弱", "weak field or closure capture modifier", "弱 ${1:字段或变量}"),
+        // 选项与结果构造子
+        ("成功", "Result Ok constructor", "成功(${1:值})"),
+        ("失败", "Result Err constructor", "失败(${1:\"原因\"})"),
+        ("有", "Option Some constructor", "有(${1:值})"),
+        ("没有", "Option None constructor", "没有"),
         // 并发
         ("启动", "spawn coroutine", "启动 ${1:函数名}(${2:})"),
         ("通道", "channel", "新建 通道<${1:整数}>(${2:16})"),
@@ -226,8 +232,9 @@ fn get_context_completions(
 
     match context {
         CompletionContext::VariableDeclaration => {
-            // Add type suggestions after `:`
+            // Add built-in and user-declared types (structs, enums, type aliases) after `:`
             completions.extend(get_type_completions());
+            completions.extend(get_user_type_completions(ast));
         }
         CompletionContext::FunctionCall => {
             // Add function suggestions
@@ -235,11 +242,16 @@ fn get_context_completions(
             completions.extend(get_scope_completions(ast, uri, position, document_manager));
         }
         CompletionContext::StructFieldAccess { struct_name } => {
-            // Add field completions for struct
+            // 1) Struct fields/methods if receiver is a struct variable or struct type
             let lines = lines_in_scope(uri, position, document_manager);
-            let type_name = type_of_variable(&lines, &struct_name).unwrap_or(struct_name);
-            completions.extend(get_field_completions(ast, &type_name));
-            // 不是结构体（文字、列表、字典……）：给内建方法
+            let var_type = type_of_variable(&lines, &struct_name);
+            let lookup_type = var_type.clone().unwrap_or_else(|| struct_name.clone());
+            completions.extend(get_field_completions(ast, &lookup_type));
+            // 2) Standard library module member completion (`HTTP.`, `字符串.`, or aliased `网卡.`)
+            if completions.is_empty() && var_type.is_none() {
+                completions.extend(get_stdlib_module_completions(&struct_name, ast));
+            }
+            // 3) 不是结构体也不是标准库模块（字符串、数组、字典……）：给内建 SVO 方法
             if completions.is_empty() {
                 completions.extend(get_method_completions(ast));
             }
@@ -361,7 +373,7 @@ fn trailing_identifier(text: &str) -> &str {
     &text[start..]
 }
 
-/// 光标正停在一个新名字上：`变量 名…`、`函数 名…`、`对于 名…`
+/// 光标正停在一个新名字上：`变量 名…`、`函数 名…`、`遍历 ... 取 名…`
 fn is_naming(before_cursor: &str) -> bool {
     let head = &before_cursor[..before_cursor.len() - trailing_identifier(before_cursor).len()];
     let Some(head) = head.strip_suffix([' ', '\u{3000}']) else {
@@ -369,7 +381,7 @@ fn is_naming(before_cursor: &str) -> bool {
     };
     matches!(
         trailing_identifier(head.trim_end()),
-        "变量" | "常量" | "函数" | "结构体" | "枚举" | "特性" | "对于" | "捕获"
+        "变量" | "常量" | "函数" | "结构体" | "枚举" | "特性" | "取" | "捕获"
     )
 }
 
@@ -439,13 +451,16 @@ fn local_names(lines: &[String]) -> Vec<String> {
                 "变量" | "常量" | "捕获" => {
                     names.extend(words.get(index + 1).map(|name| name.to_string()));
                 }
-                "对于" => names.extend(
-                    words[index + 1..]
-                        .iter()
-                        .take_while(|name| **name != "在")
-                        .take(2)
-                        .map(|name| name.to_string()),
-                ),
+                "遍历" => {
+                    if let Some(pos) = words[index + 1..].iter().position(|w| *w == "取") {
+                        names.extend(
+                            words[index + 1 + pos + 1..]
+                                .iter()
+                                .take(2)
+                                .map(|name| name.to_string()),
+                        );
+                    }
+                }
                 _ => {}
             }
         }
@@ -531,6 +546,9 @@ fn get_function_completions(ast: &qi_compiler::parser::Program) -> Vec<Completio
 
     for statement in &ast.statements {
         if let qi_compiler::parser::AstNode::FnDecl(func_decl) = statement {
+            if func_decl.name.starts_with("__内部_") {
+                continue;
+            }
             let params = func_decl
                 .parameters
                 .iter()
@@ -587,6 +605,69 @@ fn get_function_completions(ast: &qi_compiler::parser::Program) -> Vec<Completio
     }
 
     completions
+}
+
+/// Get user-declared type completions (structs, enums, type aliases) from the AST.
+fn get_user_type_completions(ast: &qi_compiler::parser::Program) -> Vec<CompletionItem> {
+    let mut completions = Vec::new();
+    for statement in &ast.statements {
+        match statement {
+            qi_compiler::parser::AstNode::StructDecl(sd) if !sd.name.starts_with("__内部_") => {
+                completions.push(create_simple_completion(
+                    &sd.name,
+                    CompletionItemKind::STRUCT,
+                    Some("结构体"),
+                ));
+            }
+            qi_compiler::parser::AstNode::EnumDecl(ed) if !ed.name.starts_with("__内部_") => {
+                completions.push(create_simple_completion(
+                    &ed.name,
+                    CompletionItemKind::ENUM,
+                    Some("枚举"),
+                ));
+            }
+            qi_compiler::parser::AstNode::TypeAliasDecl(ta) if !ta.name.starts_with("__内部_") => {
+                let detail = format!("类型别名 = {}", format_type_annotation(&ta.target));
+                completions.push(create_simple_completion(
+                    &ta.name,
+                    CompletionItemKind::TYPE_PARAMETER,
+                    Some(&detail),
+                ));
+            }
+            _ => {}
+        }
+    }
+    completions
+}
+
+/// Get function completions for a standard library module (e.g. `HTTP.`, `字符串.`, or alias).
+/// Strictly filters out internal helper functions starting with `__内部_`.
+fn get_stdlib_module_completions(
+    qualifier: &str,
+    ast: &qi_compiler::parser::Program,
+) -> Vec<CompletionItem> {
+    let Some((_full_name, module)) = crate::text::resolve_stdlib_module(qualifier, Some(ast))
+    else {
+        return Vec::new();
+    };
+    let mut names: Vec<&String> = module.function_names();
+    names.sort();
+    let mut out = Vec::new();
+    for fn_name in names {
+        if fn_name.starts_with("__内部_") {
+            continue;
+        }
+        let Some(func) = module.get_function(fn_name) else {
+            continue;
+        };
+        let detail = format!("({}): {}", func.param_types.join(", "), func.return_type);
+        out.push(create_simple_completion(
+            &func.name,
+            CompletionItemKind::FUNCTION,
+            Some(&detail),
+        ));
+    }
+    out
 }
 
 /// Get field completions for a struct
@@ -687,6 +768,9 @@ fn get_method_completions(ast: &qi_compiler::parser::Program) -> Vec<CompletionI
         match statement {
             qi_compiler::parser::AstNode::StructDecl(struct_decl) => {
                 for method in &struct_decl.methods {
+                    if method.method_name.starts_with("__内部_") {
+                        continue;
+                    }
                     completions.push(create_simple_completion(
                         &method.method_name,
                         CompletionItemKind::METHOD,
@@ -698,6 +782,9 @@ fn get_method_completions(ast: &qi_compiler::parser::Program) -> Vec<CompletionI
                 }
             }
             qi_compiler::parser::AstNode::MethodDecl(method) => {
+                if method.method_name.starts_with("__内部_") {
+                    continue;
+                }
                 completions.push(create_simple_completion(
                     &method.method_name,
                     CompletionItemKind::METHOD,
@@ -709,6 +796,9 @@ fn get_method_completions(ast: &qi_compiler::parser::Program) -> Vec<CompletionI
             }
             qi_compiler::parser::AstNode::ImplBlock(impl_block) => {
                 for method in &impl_block.methods {
+                    if method.method_name.starts_with("__内部_") {
+                        continue;
+                    }
                     completions.push(create_simple_completion(
                         &method.method_name,
                         CompletionItemKind::METHOD,
@@ -723,30 +813,30 @@ fn get_method_completions(ast: &qi_compiler::parser::Program) -> Vec<CompletionI
         }
     }
 
-    // 内建原生 SVO 方法与属性补全（字符串 / 数组 / 字典）
+    // 内建原生 v3 SVO 方法与属性补全（字符串 / 数组 / 字典，与编译器 member_rules.rs 对齐）
     for (name, detail) in [
         ("长度", "容器长度或字符串字节数 (整数)"),
+        ("字节数", "字符串 UTF-8 字节数 (整数)"),
         ("字数", "字符串 Unicode 字符数 (整数)"),
         ("为空", "字符串是否为空 (布尔)"),
         ("去空白", "去除首尾空白 -> 字符串"),
         ("切分", "按分隔符切分 -> 数组<字符串>"),
+        ("字符数组", "按 Unicode 字符拆分为数组 -> 数组<字符串>"),
         ("包含", "是否包含子串或键 -> 布尔"),
+        ("开头是", "是否以某前缀开头 -> 布尔"),
+        ("结尾是", "是否以某后缀结尾 -> 布尔"),
+        ("查找", "查找子串字符下标 -> 整数"),
+        ("字节查找", "查找子串字节下标 -> 整数"),
         ("替换", "替换子串 -> 字符串"),
         ("转大写", "转为大写 -> 字符串"),
         ("转小写", "转为小写 -> 字符串"),
-        ("前缀", "是否以某前缀开头 -> 布尔"),
-        ("开头是", "是否以某前缀开头 -> 布尔"),
-        ("后缀", "是否以某后缀结尾 -> 布尔"),
-        ("结尾是", "是否以某后缀结尾 -> 布尔"),
-        ("查找", "查找子串字符下标 -> 整数"),
         ("取字", "按字符范围截取 -> 字符串"),
-        ("第几字", "按字符下标取单字 -> 字符串"),
-        ("从字", "从指定字符下标截取到末尾 -> 字符串"),
         ("添加", "向数组尾部追加元素"),
         ("弹出", "弹出数组尾部元素"),
         ("映射", "对数组每个元素应用函数 -> 数组<U>"),
         ("过滤", "按谓词函数筛选数组元素 -> 数组<T>"),
-        ("折叠", "左折叠数组 (初始值, 函数(累计, 元素)) -> Acc"),
+        ("归约", "左归约数组 (初始值, 函数(累计, 元素)) -> Acc"),
+        ("存在", "字典是否包含指定键 -> 布尔"),
         ("获取", "字典按键取值（带默认值）"),
         ("键", "返回字典全部键 -> 数组<K>"),
         ("值", "返回字典全部值 -> 数组<V>"),
@@ -808,7 +898,12 @@ fn get_import_completions() -> Vec<CompletionItem> {
         // 网络与协议
         ("标准库.网络", "TCP/UDP 网络"),
         ("标准库.TLS", "TLS 加密连接"),
-        ("标准库.HTTP", "HTTP/1.1 & HTTP/2 客户端"),
+        (
+            "标准库.HTTP",
+            "HTTP/1.1 & HTTP/2 客户端 (GET/POST/PUT/DELETE/HEAD/PATCH/OPTIONS)",
+        ),
+        ("标准库.事件流", "Server-Sent Events (SSE) 流式解析与生成"),
+        ("标准库.多段表单", "二进制安全 multipart/form-data 上传解析"),
         ("标准库.WebSocket", "WebSocket 客户端/服务端"),
         ("标准库.gRPC", "gRPC 服务端/客户端与动态 Protobuf"),
         // 数据格式与安全
@@ -908,7 +1003,9 @@ fn get_scope_completions(
     // Extract top-level symbols
     for statement in &ast.statements {
         match statement {
-            qi_compiler::parser::AstNode::VarDecl(var_decl) => {
+            qi_compiler::parser::AstNode::VarDecl(var_decl)
+                if !var_decl.name.starts_with("__内部_") =>
+            {
                 completions.push(CompletionItem {
                     label: var_decl.name.clone(),
                     kind: Some(CompletionItemKind::VARIABLE),
@@ -933,7 +1030,9 @@ fn get_scope_completions(
                     tags: None,
                 });
             }
-            qi_compiler::parser::AstNode::StructDecl(struct_decl) => {
+            qi_compiler::parser::AstNode::StructDecl(struct_decl)
+                if !struct_decl.name.starts_with("__内部_") =>
+            {
                 completions.push(CompletionItem {
                     label: struct_decl.name.clone(),
                     kind: Some(CompletionItemKind::STRUCT),
@@ -955,7 +1054,9 @@ fn get_scope_completions(
                     tags: None,
                 });
             }
-            qi_compiler::parser::AstNode::EnumDecl(enum_decl) => {
+            qi_compiler::parser::AstNode::EnumDecl(enum_decl)
+                if !enum_decl.name.starts_with("__内部_") =>
+            {
                 completions.push(CompletionItem {
                     label: enum_decl.name.clone(),
                     kind: Some(CompletionItemKind::ENUM),
@@ -976,6 +1077,14 @@ fn get_scope_completions(
                     data: None,
                     tags: None,
                 });
+            }
+            qi_compiler::parser::AstNode::TypeAliasDecl(ta) if !ta.name.starts_with("__内部_") => {
+                let detail = format!("类型别名 = {}", format_type_annotation(&ta.target));
+                completions.push(create_simple_completion(
+                    &ta.name,
+                    CompletionItemKind::TYPE_PARAMETER,
+                    Some(&detail),
+                ));
             }
             _ => {}
         }
@@ -1229,7 +1338,7 @@ mod tests {
         labels.iter().any(|label| label == name)
     }
 
-    const 宠物程序: &str = "包 主程序\n结构体 宠物 {\n    名字: 字符串,\n    年龄: 整数\n}\n函数 比(甲: 宠物, 几次: 整数) {\n    @\n}\n函数 入口() {\n    变量 小狗 = 新建 宠物 { 名字: \"旺财\", 年龄: 2 }\n    对于 (键名, 分数) 在 成绩 {\n    }\n    #\n}\n";
+    const 宠物程序: &str = "包 主程序\n结构体 宠物 {\n    名字: 字符串,\n    年龄: 整数\n}\n函数 比(甲: 宠物, 几次: 整数) {\n    @\n}\n函数 入口() {\n    变量 小狗 = 新建 宠物 { 名字: \"旺财\", 年龄: 2 }\n    遍历 成绩 取 (键名, 分数) {\n    }\n    #\n}\n";
 
     fn 主(text: &str) -> Vec<String> {
         complete(&宠物程序.replace('@', "").replace('#', text))
@@ -1273,5 +1382,69 @@ mod tests {
     fn nothing_offered_while_naming() {
         assert!(主("变量 小|").is_empty());
         assert!(主("变量 |").is_empty());
+    }
+
+    #[test]
+    fn v3_keywords_svo_methods_and_stdlib_completions_are_clean() {
+        let kw_labels: Vec<String> = get_keyword_completions()
+            .into_iter()
+            .map(|c| c.label)
+            .collect();
+        for kw in [
+            "遍历", "取", "只要", "循环", "选择", "默认", "类型", "自身", "成功", "失败", "有",
+            "没有",
+        ] {
+            assert!(has(&kw_labels, kw), "missing v3 keyword `{kw}`");
+        }
+        for removed in ["对于", "当", "情况", "在"] {
+            assert!(
+                !has(&kw_labels, removed),
+                "removed v2 keyword `{removed}` should not be offered"
+            );
+        }
+
+        let svo = 主("\"你好\".|");
+        for ok_m in ["归约", "开头是", "结尾是", "查找", "字节查找", "字符数组"] {
+            assert!(has(&svo, ok_m), "missing v3 SVO method `{ok_m}`");
+        }
+        for removed_m in ["折叠", "前缀", "后缀", "第几字", "从字"] {
+            assert!(
+                !has(&svo, removed_m),
+                "removed v2 SVO alias `{removed_m}` must not be offered"
+            );
+        }
+
+        // Stdlib module dot completion (HTTP & 字符串) with `__内部_*` filtered out
+        let http_labels =
+            complete("包 主程序\n导入 标准库.HTTP 作为 网卡\n函数 入口() {\n    网卡.|\n}\n");
+        for verb in ["GET", "POST", "PUT", "DELETE", "HEAD", "PATCH", "OPTIONS"] {
+            assert!(has(&http_labels, verb), "HTTP completion missing `{verb}`");
+        }
+        assert!(
+            !http_labels.iter().any(|l| l.starts_with("__内部_")),
+            "__内部_* must be filtered from HTTP completions"
+        );
+
+        let str_labels =
+            complete("包 主程序\n导入 标准库.字符串\n函数 入口() {\n    字符串.|\n}\n");
+        for fn_name in ["从位置查找", "开头是", "结尾是"] {
+            assert!(
+                has(&str_labels, fn_name),
+                "字符串 completion missing `{fn_name}`"
+            );
+        }
+        assert!(
+            !str_labels.iter().any(|l| l.starts_with("__内部_")),
+            "__内部_* must be filtered from 字符串 completions"
+        );
+    }
+
+    #[test]
+    fn type_alias_offered_after_colon() {
+        let labels = complete("包 主程序\n类型 用户号 = 整数\n函数 入口() {\n    变量 编: |\n}\n");
+        assert!(
+            has(&labels, "用户号"),
+            "TypeAliasDecl `用户号` missing in {labels:?}"
+        );
     }
 }

@@ -19,4 +19,4 @@
 #   **别把干活那一步的 stderr 丢掉**，那等于把失败变成通过。
 #   现在整个扫描交给 python3，不依赖任何 grep 方言。
 set -uo pipefail
-exec python3 "$(dirname "$0")/命名规范.py" "$(cd "$(dirname "$0")/../.." && pwd)"
+exec python3 "$(dirname "$0")/命名规范.py" "$(cd "$(dirname "$0")/.." && pwd)"

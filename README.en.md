@@ -32,7 +32,7 @@
 
 ---
 
-**Qi (奇语)** compiles Chinese source code directly to native machine code via **LLVM 23** and to **WebAssembly** (`wasm32-wasip1`). It combines native performance with Go-style coroutines and channels, automatic reference counting (ARC), a 45-module standard library, and an integrated toolchain (LSP, formatter, package manager, profiler, LLDB debugger, and MCP server).
+**Qi (奇语)** compiles Chinese source code directly to native machine code via **LLVM 23** and to **WebAssembly** (`wasm32-wasip1`). It combines native performance with lightweight M:N coroutines and channels, automatic reference counting (ARC), a 56-module standard library (16 self-hosted in pure Qi), and an integrated toolchain (unified tokenizer, LSP, formatter, package manager, profiler, LLDB debugger, and MCP server).
 
 ## Quick Example
 
@@ -41,14 +41,14 @@ Create `你好.qi`:
 ```qi
 包 主程序
 
-函数 工人(编号: 整数, 结果: 通道<整数>) {
-    结果 <- 编号 * 10
+函数 工作协程(编号: 整数, 输出通道: 通道<整数>) {
+    输出通道 <- 编号 * 10
 }
 
 函数 入口() {
-    变量 管道 = 通道<整数>(2)
-    启动 工人(1, 管道)
-    启动 工人(2, 管道)
+    变量 管道 = 新建 通道<整数>(2)
+    启动 工作协程(1, 管道)
+    启动 工作协程(2, 管道)
 
     变量 总和 = (<-管道) + (<-管道)
     打印行("你好，奇语！总和 = ${总和}")
@@ -67,9 +67,9 @@ qi test                         # Discover and run *_测试.qi / *_测.qi suites
 ## Highlights
 
 - **Native & WebAssembly Codegen**: Direct LLVM 23 IR lowering with `-O0`..`-O3` optimization passes, static runtime linking, and `--target wasm` (`wasm32-wasip1` + browser Worker host bridge).
-- **Concurrency & Memory Safety**: M:N work-stealing coroutine scheduler (`启动`), typed buffered/unbuffered channels (`通道<T>`), `选择` with timeouts, ARC memory management, and `尝试 / 捕获 / 最终` structured error handling.
-- **Chinese-First Language Ergonomics**: Simplified/Traditional Chinese keywords (plus optional file-level English mode), full-width Chinese IME punctuation support (`【】（）“”；，。`), optional semicolons (ASI), pipes (`|>`), arrow lambdas (`=>`), generics, traits, algebraic enums, and C FFI (`外部`).
-- **45 Built-in Standard Library Modules**: HTTP/1.1 & HTTP/2, TLS, WebSocket, gRPC/Protobuf, SQLite/PostgreSQL/MySQL, Redis, JSON/CSV/YAML, JWT, crypto, regex, vector & tensor ops, LLM/MCP primitives, and cross-platform desktop GUI (`winit` + `softbuffer` + `egui`).
+- **Concurrency & Memory Safety**: M:N work-stealing coroutine scheduler (`启动`), typed buffered/unbuffered channels (`通道<T>`), `=>`-style `选择` multiplexing with timeouts, ARC memory management with `弱` references and static cycle checks, `成功`/`失败`/`有`/`没有`, `?`/`??`, `延迟`, and `尝试 / 捕获 / 最终`.
+- **Clean, Idiomatic Chinese Ergonomics**: Only **29 hard reserved words + 19 contextual keywords**; unified single-pass Tokenizer (Unicode XID identifiers, exact byte spans, full-width IME punctuation normalization, and arbitrarily nested `"${...}"`/`￥{...}` string interpolation); natural Chinese loops (`遍历 .. 取`, `只要`, `循环`), block-level `实现`/`为 Type 实现 Trait` with `自身`, `结构体` + cross-package type aliases (`类型 Alias = Target`), possessive `的` field access & single-layer method calls, contextual closure parameter type inference, optional semicolons (ASI), pipes (`|>`), arrow lambdas (`=>`), generics, algebraic enums, C FFI (`外部`), plus Traditional Chinese and file-level English modes.
+- **56 Built-in Standard Library Modules (16 Self-Hosted in Qi)**: Idiomatic Chinese APIs alongside standard protocol verbs (`HTTP.GET`..`OPTIONS`, array `.映射`/`.过滤`/`.归约`), covering HTTP/1.1 & HTTP/2, TLS, WebSocket, gRPC/Protobuf, SQLite/PostgreSQL/MySQL, Redis, JSON/CSV/YAML, JWT, crypto, regex, vector & tensor ops, LLM/MCP primitives, and cross-platform desktop GUI (`winit` + `softbuffer` + `egui`).
 - **Production Diagnostics & Tooling**: DWARF debug info (`qi debug --lldb`), static reference-cycle detection + CPU flamegraphs + heap profiling (`qi doctor --火焰图 --内存详情`), live runtime telemetry (`qi top`), language server (`qi-lsp`), formatter (`qifmt`), C header binding generator (`qi-bindgen`), and built-in `qi mcp`.
 
 ## Installation

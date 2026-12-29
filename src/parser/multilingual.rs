@@ -1,56 +1,27 @@
-//! 多语表面语法归一化（繁体中文 + 文件级纯英文模式）。
+//! Token-stream multilingual surface normalization (Traditional Chinese + file-level English mode).
 //!
-//! 本模块在 `normalize_chinese_punctuation` 之后、`normalize_else_if` /
-//! `rewrite_string_interpolation` / ASI 之前运行，只处理**代码区**及字符串插值洞
-//! `${...}` 内的表达式，绝不触碰普通字符串正文、反引号原始串与字符字面量。
-//!
-//! 两种能力：
-//! 1. **繁体中文（全局无损启用）**：按完整标识符边界将繁体关键字、内置类型、
-//!    内置函数、`標準庫.*` 模块名及原生 SVO 方法映射到简体标准形式；用户自定义的
-//!    繁体变量/结构体/字段名（如 `顧客`、`電話`）原样保留。
-//! 2. **纯英文模式（文件级自动检测）**：仅当源码首个非空白标识符为 `package`
-//!    （后跟包名）时开启，对现有中文 `.qi` 文件 **0 破坏性**（中文文件里的 `in`、
-//!    `type`、`fn`、`let`、`for`、`match` 等仍可自由作变量名）。支持：
-//!    - 全套英文关键字、类型与字面量（`fn` / `let` / `const` / `if` / `else` /
-//!      `while` / `for` / `in` / `match` / `struct` / `enum` / `trait` / `impl` /
-//!      `return` / `defer` / `spawn` / `chan` / `select` / `try` / `catch` / `throw` /
-//!      `true` / `false` / `and` / `or` / `not` / `self` / `Some` / `None` / `Ok` / `Err`）
-//!    - `fn main(` → `函数 入口(`
-//!    - `impl Trait for Type` → `为 Type 实现 Trait`（及固有 `impl Type` → `实现 Type`）
-//!    - `import std.<mod>` → `导入 标准库.<中文模块> 作为 <mod>`
-//!    - 内建函数（`println` / `print` / `json_encode` / `json_decode` / `len` 等）与
-//!      英文 SVO 方法（`.len` / `.is_empty` / `.trim()` / `.split()` / `.replace()` 等）
+//! Runs directly on the [`SpannedTok`] stream produced by [`crate::lexer::Tokenizer`],
+//! BEFORE ASI (`asi::insert_semicolons`) and LALRPOP parsing. Because strings, raw strings,
+//! chars, comments, and `${...}` interpolation fragments are already separated into distinct
+//! tokens by the Tokenizer, this pass NEVER touches plain string text, raw strings, or
+//! `Tok::InterpText`, while automatically normalizing code tokens inside `${...}` holes!
 
-use super::literal_scan::{
-    char_literal_end, interpolation_hole_close, quoted_string_close, raw_string_end,
-};
+use crate::lexer::{SpannedTok, Tok};
 
-/// 入口：对已完成去注释与全角标点归一化的源码执行繁体中文 + 文件级英文模式归一化。
-pub fn normalize_source(src: &str) -> String {
-    let english = is_english_mode(src);
-    if !english && !has_possible_traditional_token(src) {
-        return src.to_string();
+/// Normalize a token stream for Traditional Chinese (always active) and file-level
+/// English mode (activated only when the first token is `package` followed by a package name).
+pub fn normalize_tokens(tokens: Vec<SpannedTok>) -> Vec<SpannedTok> {
+    if tokens.is_empty() {
+        return tokens;
     }
-    let chars: Vec<char> = src.chars().collect();
-    let mut out = String::with_capacity(src.len() + 32);
-    normalize_slice(&chars, english, &mut out);
+    let english = is_english_tokens(&tokens);
+    let mut out = Vec::with_capacity(tokens.len() + 8);
+    normalize_slice(&tokens, english, &mut out);
     out
 }
 
-/// 粗过滤：源码不含任何繁体关键字/类型常用字时直接跳过扫描，中文代码零开销。
-fn has_possible_traditional_token(s: &str) -> bool {
-    // 任一繁体关键字/内置类型/标准库/SVO 里的特征繁体字出现即可进入精确词边界扫描
-    const TRAD_CHARS: &[char] = &[
-        '數', '變', '體', '舉', '類', '閉', '導', '為', '開', '當', '對', '繼', '續', '啟', '選',
-        '擇', '況', '異', '時', '嘗', '試', '捕', '獲', '拋', '終', '遲', '實', '現', '無', '敗',
-        '與', '介', '長', '點', '陣', '單', '選', '項', '結', '標', '準', '庫', '印', '編', '碼',
-        '解', '詢', '問', '轉', '誌', '測', '網', '絡', '徑', '隨', '環', '進', '統', '計', '資',
-        '壓', '縮', '圖', '統', '雜', '湊', '號', '張', '郵', '換', '寫', '頭', '尾', '彈', '檔',
-    ];
-    s.chars().any(|c| TRAD_CHARS.contains(&c))
-}
-
-/// 检测文件是否处于纯英文模式：首个非空白标识符是 `package` 且后面紧跟包名标识符。
+/// Detect whether raw source text uses file-level English mode (`package <name>`).
+/// Kept as a public helper for tooling (e.g. `qi-tools`).
 pub fn is_english_mode(src: &str) -> bool {
     let chars: Vec<char> = src.chars().collect();
     let n = chars.len();
@@ -58,615 +29,509 @@ pub fn is_english_mode(src: &str) -> bool {
     while i < n && chars[i].is_whitespace() {
         i += 1;
     }
-    if i >= n || !is_ident_start(chars[i]) {
+    if i >= n || !crate::lexer::tokenizer::is_ident_start(chars[i]) {
         return false;
     }
     let start = i;
-    while i < n && is_ident_continue(chars[i]) {
+    while i < n && crate::lexer::tokenizer::is_ident_continue(chars[i]) {
         i += 1;
     }
     let first: String = chars[start..i].iter().collect();
     if first != "package" {
         return false;
     }
-    // 后面至少有一个空白再接标识符（排除 `package = 1` 等非包声明写法）
     let ws_start = i;
     while i < n && chars[i].is_whitespace() {
         i += 1;
     }
-    i > ws_start && i < n && is_ident_start(chars[i])
+    i > ws_start && i < n && crate::lexer::tokenizer::is_ident_start(chars[i])
+}
+
+fn is_english_tokens(tokens: &[SpannedTok]) -> bool {
+    matches!(
+        (tokens.first(), tokens.get(1)),
+        (Some((_, Tok::Ident(first), _)), Some((_, second, _)))
+            if first == "package" && is_name_like(second)
+    )
 }
 
 #[inline]
-fn is_ident_start(c: char) -> bool {
-    c.is_alphabetic() || c == '_'
+fn is_name_like(tok: &Tok) -> bool {
+    matches!(tok, Tok::Ident(_)) || tok.is_contextual_keyword()
 }
 
-#[inline]
-fn is_ident_continue(c: char) -> bool {
-    c.is_alphanumeric() || c == '_'
-}
-
-fn skip_ws(chars: &[char], mut i: usize) -> usize {
-    while i < chars.len() && chars[i].is_whitespace() {
-        i += 1;
-    }
-    i
-}
-
-fn read_ident(chars: &[char], start: usize) -> (String, usize) {
+/// Read a type head token slice (`Ident` + optional `.Ident` segments + optional `<...>`).
+/// Returns `(start..end, end)` in `tokens`.
+fn read_type_head_tokens(tokens: &[SpannedTok], start: usize) -> Option<(usize, usize)> {
     let mut i = start;
-    while i < chars.len() && is_ident_continue(chars[i]) {
-        i += 1;
-    }
-    (chars[start..i].iter().collect(), i)
-}
-
-/// 读取一个类型名（标识符 + 可选泛型参数 `<...>`），供 `impl Trait for Type` 使用。
-fn read_type_head(chars: &[char], start: usize) -> Option<(String, usize)> {
-    let mut i = skip_ws(chars, start);
-    if i >= chars.len() || !is_ident_start(chars[i]) {
+    if i >= tokens.len() || !is_name_like(&tokens[i].1) {
         return None;
     }
-    let seg_start = i;
-    while i < chars.len() && is_ident_continue(chars[i]) {
-        i += 1;
+    i += 1;
+    while i + 1 < tokens.len() && matches!(tokens[i].1, Tok::Dot) && is_name_like(&tokens[i + 1].1)
+    {
+        i += 2;
     }
-    // 允许 `Pkg.Type` / `Pkg::Type`
-    while i + 1 < chars.len() && chars[i] == '.' && is_ident_start(chars[i + 1]) {
-        i += 1;
-        while i < chars.len() && is_ident_continue(chars[i]) {
-            i += 1;
-        }
-    }
-    // 允许泛型参数 `<...>`
-    if i < chars.len() && chars[i] == '<' {
+    if i < tokens.len() && matches!(tokens[i].1, Tok::Lt) {
         let mut depth = 1usize;
         i += 1;
-        while i < chars.len() && depth > 0 {
-            if chars[i] == '<' {
-                depth += 1;
-            } else if chars[i] == '>' {
-                depth -= 1;
+        while i < tokens.len() && depth > 0 {
+            match tokens[i].1 {
+                Tok::Lt => depth += 1,
+                Tok::Gt => depth = depth.saturating_sub(1),
+                Tok::Shr => depth = depth.saturating_sub(2),
+                _ => {}
             }
             i += 1;
         }
     }
-    let raw: String = chars[seg_start..i].iter().collect();
-    Some((raw, i))
+    Some((start, i))
 }
 
-fn normalize_slice(chars: &[char], english: bool, out: &mut String) {
-    let n = chars.len();
-    let mut i = 0;
-    // 上一个非空白有效字符，用于区分成员访问 `obj.prop` 与独立关键字
-    let mut prev_sig: Option<char> = None;
-    let mut prev_ident = String::new();
+fn normalize_slice(tokens: &[SpannedTok], english: bool, out: &mut Vec<SpannedTok>) {
+    let n = tokens.len();
+    let mut i = 0usize;
 
     while i < n {
-        let ch = chars[i];
+        let (lo, ref tok, hi) = tokens[i];
+        let after_dot = i > 0 && matches!(tokens[i - 1].1, Tok::Dot);
 
-        // 1. 格式字符串 `f"..."`：仅递归归一化 `{...}` 洞内代码
-        if ch == 'f'
-            && i + 1 < n
-            && chars[i + 1] == '"'
-            && (i == 0 || !is_ident_continue(chars[i - 1]))
-        {
-            let close = quoted_string_close(chars, i + 1);
-            let content_end = close.unwrap_or(n);
-            out.push_str("f\"");
-            normalize_format_string_body(&chars[i + 2..content_end], english, out);
-            if close.is_some() {
-                out.push('"');
-                i = content_end + 1;
-            } else {
-                i = n;
-            }
-            prev_sig = Some('"');
-            prev_ident.clear();
-            continue;
-        }
-
-        // 2. 普通双引号字符串 `"..."`：仅递归归一化 `${...}` 洞内代码
-        if ch == '"' {
-            let close = quoted_string_close(chars, i);
-            let content_end = close.unwrap_or(n);
-            let content = &chars[i + 1..content_end];
-            if !content.contains(&'$') {
-                let end = close.map_or(n, |k| k + 1);
-                out.extend(&chars[i..end]);
-                i = end;
-            } else {
-                out.push('"');
-                normalize_plain_string_body(content, english, out);
-                if close.is_some() {
-                    out.push('"');
-                    i = content_end + 1;
-                } else {
-                    i = n;
-                }
-            }
-            prev_sig = Some('"');
-            prev_ident.clear();
-            continue;
-        }
-
-        // 3. 反引号原始串与字符字面量：整段原样复制
-        if ch == '`' {
-            let end = raw_string_end(chars, i);
-            out.extend(&chars[i..end]);
-            i = end;
-            prev_sig = Some('`');
-            prev_ident.clear();
-            continue;
-        }
-        if ch == '\'' {
-            let end = char_literal_end(chars, i);
-            out.extend(&chars[i..end]);
-            i = end;
-            prev_sig = Some('\'');
-            prev_ident.clear();
-            continue;
-        }
-
-        // 4. `HTML { ... }` 结构化模板块在英文模式下原样跳过，避免误改 `<input type="text">` 等属性
-        if english && ch == '{' && prev_ident == "HTML" {
-            let mut depth = 1usize;
-            let start = i;
-            i += 1;
-            while i < n && depth > 0 {
-                match chars[i] {
-                    '"' => i = quoted_string_close(chars, i).map_or(n, |k| k + 1),
-                    '`' => i = raw_string_end(chars, i),
-                    '\'' => i = char_literal_end(chars, i),
-                    '{' => {
-                        depth += 1;
-                        i += 1;
-                    }
-                    '}' => {
-                        depth -= 1;
-                        i += 1;
-                    }
-                    _ => i += 1,
-                }
-            }
-            out.extend(&chars[start..i]);
-            prev_sig = Some('}');
-            prev_ident.clear();
-            continue;
-        }
-
-        // 5. 标识符（关键字 / 类型 / 内建 / 导入 / impl / SVO 成员）
-        if is_ident_start(ch) {
-            let (ident, next_i) = read_ident(chars, i);
-            let after_dot = prev_sig == Some('.');
-
-            // 5a. `导入` / `導入` / `import` 语句中的标准库路径归一化
-            if !after_dot && (ident == "导入" || ident == "導入" || (english && ident == "import"))
-            {
-                if let Some((rewritten, end_i)) = try_rewrite_stdlib_import(chars, next_i, english)
-                {
-                    out.push_str(&rewritten);
-                    i = end_i;
-                    prev_sig = rewritten.chars().last();
-                    prev_ident.clear();
+        // 1. Member access (`.prop` / `.method(...)`): only apply SVO member mapping
+        if after_dot {
+            if let Tok::Ident(ident) = tok {
+                let is_call = matches!(tokens.get(i + 1), Some((_, Tok::LParen, _)));
+                if let Some(mapped) = map_member_ident(ident, english, is_call) {
+                    out.push((lo, Tok::Ident(mapped.to_string()), hi));
+                    i += 1;
                     continue;
                 }
-                out.push_str("导入");
-                i = next_i;
-                prev_sig = Some('入');
-                prev_ident = "导入".to_string();
+            }
+            out.push(tokens[i].clone());
+            i += 1;
+            continue;
+        }
+
+        // 2. Stdlib import rewrite: `导入`/`導入`/`import` `標準庫`/`标准库`/`std` `.` `<mod>`
+        let is_import_kw = matches!(tok, Tok::Import)
+            || matches!(tok, Tok::Ident(s) if s == "導入" || (english && s == "import"));
+        if is_import_kw {
+            if let Some(end_i) = try_rewrite_stdlib_import(tokens, i, english, out) {
+                i = end_i;
                 continue;
             }
+            out.push((lo, Tok::Import, hi));
+            i += 1;
+            continue;
+        }
 
-            // 5b. 英文 `impl Trait for Type` / `impl Type`
-            if english && !after_dot && ident == "impl" {
-                if let Some((rewritten, end_i)) = try_rewrite_english_impl(chars, next_i) {
-                    out.push_str(&rewritten);
-                    i = end_i;
-                    prev_sig = rewritten.chars().last();
-                    prev_ident.clear();
-                    continue;
-                }
-            }
-
-            // 5c. 英文 `fn main(` → `函数 入口(`
-            if english && !after_dot && ident == "fn" {
-                let p = skip_ws(chars, next_i);
-                if p < n && is_ident_start(chars[p]) {
-                    let (fn_name, fn_end) = read_ident(chars, p);
-                    let after_name = skip_ws(chars, fn_end);
-                    if fn_name == "main" && after_name < n && chars[after_name] == '(' {
-                        out.push_str("函数");
-                        out.extend(&chars[next_i..p]);
-                        out.push_str("入口");
-                        i = fn_end;
-                        prev_sig = Some('口');
-                        prev_ident = "入口".to_string();
+        // 3. English-mode structural rewrites
+        if english {
+            if let Tok::Ident(ident) = tok {
+                // 3a. `impl Trait for Type` → `为 Type 实现 Trait`; `impl Type` → `实现 Type`
+                if ident == "impl" {
+                    if let Some(end_i) = try_rewrite_english_impl(tokens, i, out) {
+                        i = end_i;
                         continue;
                     }
                 }
-            }
 
-            // 5d. 成员访问 `.prop` / `.method(...)`
-            if after_dot {
-                let after_id = skip_ws(chars, next_i);
-                let is_call = after_id < n && chars[after_id] == '(';
-                let mapped = map_member_ident(&ident, english, is_call);
-                out.push_str(mapped.unwrap_or(&ident));
-                i = next_i;
-                prev_sig = mapped.unwrap_or(&ident).chars().last();
-                prev_ident = mapped.unwrap_or(&ident).to_string();
+                // 3b. `for x in iterable {` / `for (k, v) in iterable {` → `遍历 iterable 取 binding {`
+                if ident == "for" {
+                    if let Some(end_i) = try_rewrite_english_for(tokens, i, out) {
+                        i = end_i;
+                        continue;
+                    }
+                }
+
+                // 3c. `fn main(` → `函数 入口(`
+                if ident == "fn" {
+                    if let (Some((m_lo, Tok::Ident(fn_name), m_hi)), Some((_, Tok::LParen, _))) =
+                        (tokens.get(i + 1), tokens.get(i + 2))
+                    {
+                        if fn_name == "main" {
+                            out.push((lo, Tok::Fn, hi));
+                            out.push((*m_lo, Tok::Ident("入口".to_string()), *m_hi));
+                            i += 2;
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4. Single-token identifier normalization (Traditional Chinese + English mode)
+        if let Tok::Ident(ident) = tok {
+            if ident == "否則如果" {
+                let mid = lo + "否則".len();
+                out.push((lo, Tok::Else, mid));
+                out.push((mid, Tok::If, hi));
+                i += 1;
                 continue;
             }
-
-            // 5e. 独立标识符：繁体关键字/类型/内建 + 英文模式关键字/类型/内建
-            if let Some(m) = map_traditional_ident(&ident) {
-                out.push_str(m);
-                i = next_i;
-                prev_sig = m.chars().last();
-                prev_ident = m.to_string();
+            if let Some(mapped) = map_traditional_tok(ident) {
+                out.push((lo, mapped, hi));
+                i += 1;
                 continue;
             }
             if english {
-                if let Some(m) = map_english_ident(&ident) {
-                    out.push_str(m);
-                    i = next_i;
-                    prev_sig = m.chars().last();
-                    prev_ident = m.to_string();
+                if let Some(mapped) = map_english_tok(ident) {
+                    out.push((lo, mapped, hi));
+                    i += 1;
                     continue;
                 }
             }
-
-            // 繁体属格原生属性：`詞表的長度` → `詞表的长度`，`句的字數` → `句的字数`，`句的為空` → `句的为空`
+            // Traditional possessive suffixes for native string/array properties
             if let Some(prefix) = ident.strip_suffix("的長度") {
-                let s = format!("{}的长度", prefix);
-                out.push_str(&s);
-                i = next_i;
-                prev_sig = Some('度');
-                prev_ident = s;
+                out.push((lo, Tok::Ident(format!("{prefix}的长度")), hi));
+                i += 1;
                 continue;
             }
             if let Some(prefix) = ident.strip_suffix("的字數") {
-                let s = format!("{}的字数", prefix);
-                out.push_str(&s);
-                i = next_i;
-                prev_sig = Some('数');
-                prev_ident = s;
+                out.push((lo, Tok::Ident(format!("{prefix}的字数")), hi));
+                i += 1;
                 continue;
             }
             if let Some(prefix) = ident.strip_suffix("的為空") {
-                let s = format!("{}的为空", prefix);
-                out.push_str(&s);
-                i = next_i;
-                prev_sig = Some('空');
-                prev_ident = s;
+                out.push((lo, Tok::Ident(format!("{prefix}的为空")), hi));
+                i += 1;
                 continue;
             }
-
-            out.push_str(&ident);
-            i = next_i;
-            prev_sig = ident.chars().last();
-            prev_ident = ident;
-            continue;
         }
 
-        out.push(ch);
-        if !ch.is_whitespace() {
-            prev_sig = Some(ch);
-            prev_ident.clear();
-        }
+        out.push(tokens[i].clone());
         i += 1;
     }
 }
 
-fn normalize_plain_string_body(content: &[char], english: bool, out: &mut String) {
-    let m = content.len();
-    let mut k = 0;
-    while k < m {
-        let c = content[k];
-        if c == '\\' {
-            out.push(c);
-            if k + 1 < m {
-                out.push(content[k + 1]);
-                k += 2;
-            } else {
-                k += 1;
-            }
-            continue;
-        }
-        if c == '$' && k + 1 < m && content[k + 1] == '{' {
-            if let Some(close) = interpolation_hole_close(content, k + 2) {
-                out.push_str("${");
-                normalize_slice(&content[k + 2..close], english, out);
-                out.push('}');
-                k = close + 1;
-                continue;
-            }
-        }
-        out.push(c);
-        k += 1;
-    }
-}
+/// Rewrite `impl Trait for Type` → `为 Type 实现 Trait` (and `impl Type` → `实现 Type`).
+fn try_rewrite_english_impl(
+    tokens: &[SpannedTok],
+    impl_idx: usize,
+    out: &mut Vec<SpannedTok>,
+) -> Option<usize> {
+    let (impl_lo, _, impl_hi) = tokens[impl_idx];
+    let (f_start, f_end) = read_type_head_tokens(tokens, impl_idx + 1)?;
 
-fn normalize_format_string_body(content: &[char], english: bool, out: &mut String) {
-    let m = content.len();
-    let mut k = 0;
-    while k < m {
-        let c = content[k];
-        if c == '\\' {
-            out.push(c);
-            if k + 1 < m {
-                out.push(content[k + 1]);
-                k += 2;
-            } else {
-                k += 1;
-            }
-            continue;
-        }
-        if c == '{' {
-            if let Some(close) = interpolation_hole_close(content, k + 1) {
-                out.push('{');
-                normalize_slice(&content[k + 1..close], english, out);
-                out.push('}');
-                k = close + 1;
-                continue;
-            }
-        }
-        out.push(c);
-        k += 1;
-    }
-}
-
-/// 改写 `impl Trait for Type` → `为 Type 实现 Trait`（以及 `impl Type` → `实现 Type`）。
-fn try_rewrite_english_impl(chars: &[char], after_impl: usize) -> Option<(String, usize)> {
-    let (first_raw, p1) = read_type_head(chars, after_impl)?;
-    let p2 = skip_ws(chars, p1);
-    let mut first_norm = String::new();
-    let first_chars: Vec<char> = first_raw.chars().collect();
-    normalize_slice(&first_chars, true, &mut first_norm);
-
-    if p2 < chars.len() && is_ident_start(chars[p2]) {
-        let (kw, p3) = read_ident(chars, p2);
+    if let Some((for_lo, Tok::Ident(kw), for_hi)) = tokens.get(f_end) {
         if kw == "for" {
-            if let Some((second_raw, p4)) = read_type_head(chars, p3) {
-                let mut second_norm = String::new();
-                let second_chars: Vec<char> = second_raw.chars().collect();
-                normalize_slice(&second_chars, true, &mut second_norm);
-                return Some((format!("为 {} 实现 {}", second_norm, first_norm), p4));
+            if let Some((s_start, s_end)) = read_type_head_tokens(tokens, f_end + 1) {
+                out.push((impl_lo, Tok::Wei, impl_hi));
+                normalize_slice(&tokens[s_start..s_end], true, out);
+                out.push((*for_lo, Tok::Impl, *for_hi));
+                normalize_slice(&tokens[f_start..f_end], true, out);
+                return Some(s_end);
             }
         }
     }
-    Some((format!("实现 {}", first_norm), p1))
+
+    out.push((impl_lo, Tok::Impl, impl_hi));
+    normalize_slice(&tokens[f_start..f_end], true, out);
+    Some(f_end)
 }
 
-/// 改写 `import std.<mod>` / `導入 標準庫.<繁體模組>` 为 `导入 标准库.<简体模块> [作为 <原名>]`。
-fn try_rewrite_stdlib_import(
-    chars: &[char],
-    after_kw: usize,
-    english: bool,
-) -> Option<(String, usize)> {
-    let p0 = skip_ws(chars, after_kw);
-    if p0 >= chars.len() || !is_ident_start(chars[p0]) {
+/// Rewrite English `for x in target {` / `for (k, v) in target {` → `遍历 target 取 binding {`.
+fn try_rewrite_english_for(
+    tokens: &[SpannedTok],
+    for_idx: usize,
+    out: &mut Vec<SpannedTok>,
+) -> Option<usize> {
+    let (for_lo, _, for_hi) = tokens[for_idx];
+    let bind_start = for_idx + 1;
+    let bind_end = match tokens.get(bind_start) {
+        // Destructuring pair: `(k, v)`
+        Some((_, Tok::LParen, _)) => {
+            let mut p = bind_start + 1;
+            let mut depth = 1usize;
+            while p < tokens.len() && depth > 0 {
+                match tokens[p].1 {
+                    Tok::LParen => depth += 1,
+                    Tok::RParen => depth -= 1,
+                    _ => {}
+                }
+                p += 1;
+            }
+            if depth != 0 {
+                return None;
+            }
+            p
+        }
+        // Single binding: `x` or `_`
+        Some((_, Tok::Ident(_) | Tok::Underscore, _)) => bind_start + 1,
+        Some((_, t, _)) if t.is_contextual_keyword() => bind_start + 1,
+        _ => return None,
+    };
+
+    let (in_lo, in_tok, in_hi) = tokens.get(bind_end)?;
+    if !matches!(in_tok, Tok::Ident(s) if s == "in") {
         return None;
     }
-    let (root_seg, p1) = read_ident(chars, p0);
+
+    let iter_start = bind_end + 1;
+    let mut p = iter_start;
+    let mut paren = 0usize;
+    let mut bracket = 0usize;
+    let mut brace = 0usize;
+    while p < tokens.len() {
+        match tokens[p].1 {
+            Tok::LParen => paren += 1,
+            Tok::RParen => paren = paren.saturating_sub(1),
+            Tok::LBracket => bracket += 1,
+            Tok::RBracket => bracket = bracket.saturating_sub(1),
+            Tok::LBrace if paren == 0 && bracket == 0 && brace == 0 => break,
+            Tok::LBrace => brace += 1,
+            Tok::RBrace => brace = brace.saturating_sub(1),
+            _ => {}
+        }
+        p += 1;
+    }
+    if p <= iter_start || p >= tokens.len() {
+        return None;
+    }
+
+    out.push((for_lo, Tok::For, for_hi));
+    normalize_slice(&tokens[iter_start..p], true, out);
+    out.push((*in_lo, Tok::Take, *in_hi));
+    // Preserve binding tokens verbatim (so loop variable names aren't unexpectedly remapped)
+    for tok in &tokens[bind_start..bind_end] {
+        out.push(tok.clone());
+    }
+    Some(p)
+}
+
+/// Rewrite `import std.<mod>` / `導入 標準庫.<mod>` → `导入 标准库.<简体> [作为 <orig>]`.
+fn try_rewrite_stdlib_import(
+    tokens: &[SpannedTok],
+    imp_idx: usize,
+    english: bool,
+    out: &mut Vec<SpannedTok>,
+) -> Option<usize> {
+    let (imp_lo, _, imp_hi) = tokens[imp_idx];
+    let (root_lo, root_tok, root_hi) = tokens.get(imp_idx + 1)?;
+    let root_seg = match root_tok {
+        Tok::Ident(s) => s.as_str(),
+        _ => return None,
+    };
     let is_std_root =
         root_seg == "標準庫" || root_seg == "标准库" || (english && root_seg == "std");
     if !is_std_root {
         return None;
     }
-    let p_dot = skip_ws(chars, p1);
-    if p_dot >= chars.len() || chars[p_dot] != '.' {
+    let (dot_lo, dot_tok, dot_hi) = tokens.get(imp_idx + 2)?;
+    if !matches!(dot_tok, Tok::Dot) {
         return None;
     }
-    let p_mod = skip_ws(chars, p_dot + 1);
-    if p_mod >= chars.len() || !is_ident_start(chars[p_mod]) {
-        return None;
-    }
-    let (mod_seg, p2) = read_ident(chars, p_mod);
+    let (mod_lo, mod_tok, mod_hi) = tokens.get(imp_idx + 3)?;
+    let mod_seg = match mod_tok {
+        Tok::Ident(s) => s.as_str(),
+        _ => return None,
+    };
 
     let canonical_mod = if root_seg == "std" {
-        map_english_stdlib_module(&mod_seg)?
-    } else if let Some(cn) = map_traditional_stdlib_module(&mod_seg) {
+        map_english_stdlib_module(mod_seg)?
+    } else if let Some(cn) = map_traditional_stdlib_module(mod_seg) {
         cn
+    } else if root_seg == "標準庫" {
+        out.push((imp_lo, Tok::Import, imp_hi));
+        out.push((*root_lo, Tok::Ident("标准库".to_string()), *root_hi));
+        out.push((*dot_lo, Tok::Dot, *dot_hi));
+        out.push((*mod_lo, Tok::Ident(mod_seg.to_string()), *mod_hi));
+        return Some(imp_idx + 4);
     } else {
-        // 已是简体标准库模块名
-        if root_seg == "標準庫" {
-            return Some((format!("导入 标准库.{}", mod_seg), p2));
-        }
         return None;
     };
 
-    // 检查后面是否已有 `as` / `作为` / `作為` 或 `::`（有则不自动追加 `作为 <mod_seg>`）
-    let p_next = skip_ws(chars, p2);
-    let has_explicit_alias_or_destructure =
-        if p_next + 1 < chars.len() && chars[p_next] == ':' && chars[p_next + 1] == ':' {
-            true
-        } else if p_next < chars.len() && is_ident_start(chars[p_next]) {
-            let (next_kw, _) = read_ident(chars, p_next);
-            next_kw == "作为" || next_kw == "作為" || (english && next_kw == "as")
-        } else {
-            false
-        };
+    let has_explicit_alias_or_destructure = match tokens.get(imp_idx + 4) {
+        Some((_, Tok::ColonColon | Tok::As, _)) => true,
+        Some((_, Tok::Ident(s), _)) => s == "作為" || (english && s == "as"),
+        _ => false,
+    };
 
-    if has_explicit_alias_or_destructure || canonical_mod == mod_seg {
-        Some((format!("导入 标准库.{}", canonical_mod), p2))
-    } else {
-        Some((
-            format!("导入 标准库.{} 作为 {}", canonical_mod, mod_seg),
-            p2,
-        ))
+    out.push((imp_lo, Tok::Import, imp_hi));
+    out.push((*root_lo, Tok::Ident("标准库".to_string()), *root_hi));
+    out.push((*dot_lo, Tok::Dot, *dot_hi));
+    out.push((*mod_lo, Tok::Ident(canonical_mod.to_string()), *mod_hi));
+    if !has_explicit_alias_or_destructure && canonical_mod != mod_seg {
+        out.push((*mod_hi, Tok::As, *mod_hi));
+        out.push((*mod_lo, Tok::Ident(mod_seg.to_string()), *mod_hi));
     }
+    Some(imp_idx + 4)
 }
 
-/// 繁体中文关键字、内置类型与内置函数映射（精准全词匹配）。
-fn map_traditional_ident(ident: &str) -> Option<&'static str> {
+/// Traditional Chinese global keyword / constructor / builtin type & function mappings.
+/// Note: old `對於` / `當` / `情況` mappings are intentionally removed in v3.
+fn map_traditional_tok(ident: &str) -> Option<Tok> {
     Some(match ident {
-        // 关键字
-        "函數" => "函数",
-        "變數" => "变量",
-        "結構體" => "结构体",
-        "枚舉" => "枚举",
-        "類型" => "类型",
-        "閉包" => "闭包",
-        "導入" => "导入",
-        "導出" => "导出",
-        "作為" => "作为",
-        "公開" => "公开",
-        "當" => "当",
-        "對於" => "对于",
-        "繼續" => "继续",
-        "啟動" => "启动",
-        "選擇" => "选择",
-        "情況" => "情况",
-        "異步" => "异步",
-        "超時" => "超时",
-        "嘗試" => "尝试",
-        "捕獲" => "捕获",
-        "拋出" => "抛出",
-        "最終" => "最终",
-        "延遲" => "延迟",
-        "為" => "为",
-        "實現" => "实现",
-        "介面" => "特性",
-        "無" => "无",
-        "敗" => "败",
-        "與" => "与",
-        // 内置类型
-        "整數" => "整数",
-        "長整數" => "长整数",
-        "短整數" => "短整数",
-        "浮點數" => "浮点数",
-        "字元" => "字符",
-        "字串" => "字符串",
-        "布爾" | "布林" => "布尔",
-        "位元組" | "字節" => "字节",
-        "數組" | "陣列" => "数组",
-        "清單" => "列表",
-        "選項" => "选项",
-        "結果" => "结果",
-        "指標" => "指针",
-        "未來" => "未来",
-        // 内置函数与宏
-        "列印行" => "打印行",
-        "列印" => "打印",
-        "輸入" => "输入",
-        "長度" => "长度",
-        "JSON編碼" => "JSON编码",
-        "JSON解碼" => "JSON解码",
-        "嘗試JSON解碼" => "尝试JSON解码",
-        "詢問" => "询问",
-        "嘗試詢問" => "尝试询问",
-        "異步詢問" => "异步询问",
-        "整數轉字串" | "整數轉字符串" => "整数转字符串",
-        "字串轉整數" | "字符串轉整數" => "字符串转整数",
-        "浮點轉字串" | "浮點轉字符串" => "浮点转字符串",
-        "字串轉浮點" | "字符串轉浮點" => "字符串转浮点数",
-        "標準庫" => "标准库",
+        // Keywords
+        "函數" => Tok::Fn,
+        "變數" => Tok::Var,
+        "結構體" => Tok::Struct,
+        "枚舉" => Tok::Enum,
+        "類型" => Tok::Type,
+        "閉包" => Tok::Closure,
+        "導入" => Tok::Import,
+        "導出" => Tok::Export,
+        "作為" => Tok::As,
+        "公開" => Tok::Pub,
+        "否則" => Tok::Else,
+        "遍歷" => Tok::For,
+        "循環" => Tok::Loop,
+        "繼續" => Tok::Continue,
+        "啟動" => Tok::Spawn,
+        "選擇" => Tok::Select,
+        "預設" => Tok::Default,
+        "異步" => Tok::Async,
+        "超時" => Tok::Timeout,
+        "嘗試" => Tok::Try,
+        "捕獲" => Tok::Catch,
+        "拋出" => Tok::Throw,
+        "最終" => Tok::Finally,
+        "延遲" => Tok::Defer,
+        "為" => Tok::Wei,
+        "實現" => Tok::Impl,
+        "介面" => Tok::Trait,
+        "數組" | "陣列" => Tok::Array,
+
+        // Constructors & builtins (v3 standard: 成功/失败/没有)
+        "沒有" | "無" => Tok::Ident("没有".to_string()),
+        "失敗" | "敗" => Tok::Ident("失败".to_string()),
+
+        // Builtin types
+        "整數" => Tok::Ident("整数".to_string()),
+        "長整數" => Tok::Ident("长整数".to_string()),
+        "短整數" => Tok::Ident("短整数".to_string()),
+        "浮點數" => Tok::Ident("浮点数".to_string()),
+        "字元" => Tok::Ident("字符".to_string()),
+        "字串" => Tok::Ident("字符串".to_string()),
+        "布爾" | "布林" => Tok::Ident("布尔".to_string()),
+        "位元組" | "字節" => Tok::Ident("字节".to_string()),
+        "清單" => Tok::Ident("列表".to_string()),
+        "選項" => Tok::Ident("选项".to_string()),
+        "結果" => Tok::Ident("结果".to_string()),
+        "指標" => Tok::Ident("指针".to_string()),
+        "未來" => Tok::Ident("未来".to_string()),
+
+        // Builtin functions & compiler primitives
+        "列印行" => Tok::Ident("打印行".to_string()),
+        "列印" => Tok::Ident("打印".to_string()),
+        "輸入" => Tok::Ident("输入".to_string()),
+        "長度" => Tok::Ident("长度".to_string()),
+        "JSON編碼" => Tok::Ident("JSON编码".to_string()),
+        "JSON解碼" => Tok::Ident("JSON解码".to_string()),
+        "嘗試JSON解碼" => Tok::Ident("尝试JSON解码".to_string()),
+        "詢問" => Tok::Ident("询问".to_string()),
+        "嘗試詢問" => Tok::Ident("尝试询问".to_string()),
+        "異步詢問" => Tok::Ident("异步询问".to_string()),
+        "整數轉字串" | "整數轉字符串" => Tok::Ident("整数转字符串".to_string()),
+        "字串轉整數" | "字符串轉整數" => Tok::Ident("字符串转整数".to_string()),
+        "浮點轉字串" | "浮點轉字符串" => Tok::Ident("浮点转字符串".to_string()),
+        "字串轉浮點" | "字符串轉浮點" => Tok::Ident("字符串转浮点数".to_string()),
+        "標準庫" => Tok::Ident("标准库".to_string()),
         _ => return None,
     })
 }
 
-/// 英文模式关键字、内置类型与内置函数映射（仅 `package ...` 文件启用）。
-fn map_english_ident(ident: &str) -> Option<&'static str> {
+/// File-level English mode keyword / type / builtin mappings (only active for `package <name>`).
+fn map_english_tok(ident: &str) -> Option<Tok> {
     Some(match ident {
-        // 声明与模块
-        "package" => "包",
-        "import" => "导入",
-        "export" => "导出",
-        "as" => "作为",
-        "pub" => "公开",
-        "fn" => "函数",
-        "let" | "var" => "变量",
-        "const" => "常量",
-        "type" => "类型",
-        "struct" => "结构体",
-        "enum" => "枚举",
-        "trait" => "特性",
-        "new" => "新建",
-        "weak" => "弱",
-        "closure" => "闭包",
-        "extern" => "外部",
-        // 控制流
-        "if" => "如果",
-        "else" => "否则",
-        "while" => "当",
-        "for" => "对于",
-        "in" => "在",
-        "return" => "返回",
-        "break" => "跳出",
-        "continue" => "继续",
-        "match" => "匹配",
-        "defer" => "延迟",
-        // 并发与异常
-        "spawn" | "go" => "启动",
-        "chan" => "通道",
-        "select" => "选择",
-        "case" => "情况",
-        "async" => "异步",
-        "await" => "等待",
-        "timeout" => "超时",
-        "try" => "尝试",
-        "catch" => "捕获",
-        "throw" => "抛出",
-        "finally" => "最终",
-        // 字面量与逻辑
-        "true" => "真",
-        "false" => "假",
-        "and" => "且",
-        "or" => "或",
-        "not" => "非",
-        "self" => "自身",
-        "None" => "无",
-        "Some" => "有",
-        "Ok" => "成",
-        "Err" => "败",
-        // 基础与泛型类型
-        "int" | "i64" => "整数",
-        "long" => "长整数",
-        "short" => "短整数",
-        "byte" | "u8" => "字节",
-        "float" | "f64" => "浮点数",
-        "bool" => "布尔",
-        "char" => "字符",
-        "string" => "字符串",
-        "void" => "空",
-        "Array" | "Vec" => "数组",
-        "List" => "列表",
-        "Dict" | "Map" => "字典",
-        "Set" => "集合",
-        "Option" => "选项",
-        "Result" => "结果",
-        "Chan" => "通道",
-        "Future" => "未来",
-        "Ptr" => "指针",
-        // 内建函数与编译期原语
-        "println" => "打印行",
-        "print" => "打印",
-        "input" => "输入",
-        "len" => "长度",
-        "json_encode" => "JSON编码",
-        "json_decode" => "JSON解码",
-        "try_json_decode" => "尝试JSON解码",
-        "ask" => "询问",
-        "try_ask" => "尝试询问",
-        "async_ask" => "异步询问",
-        "embed" => "嵌入",
-        "similarity" => "相似度",
-        "int_to_str" => "整数转字符串",
-        "str_to_int" => "字符串转整数",
-        "float_to_str" => "浮点转字符串",
-        "str_to_float" => "字符串转浮点数",
+        // Declarations & modules
+        "package" => Tok::Package,
+        "import" => Tok::Import,
+        "export" => Tok::Export,
+        "as" => Tok::As,
+        "pub" => Tok::Pub,
+        "fn" => Tok::Fn,
+        "let" | "var" => Tok::Var,
+        "const" => Tok::Const,
+        "type" => Tok::Type,
+        "struct" => Tok::Struct,
+        "enum" => Tok::Enum,
+        "trait" => Tok::Trait,
+        "new" => Tok::New,
+        "weak" => Tok::Weak,
+        "closure" => Tok::Closure,
+        "extern" => Tok::Extern,
+
+        // Control flow (v3: while→只要, loop→循环, for→handled structurally above)
+        "if" => Tok::If,
+        "else" => Tok::Else,
+        "while" => Tok::While,
+        "loop" => Tok::Loop,
+        "return" => Tok::Return,
+        "break" => Tok::Break,
+        "continue" => Tok::Continue,
+        "match" => Tok::Match,
+        "defer" => Tok::Defer,
+
+        // Concurrency & exceptions
+        "spawn" | "go" => Tok::Spawn,
+        "chan" | "Chan" => Tok::Chan,
+        "select" => Tok::Select,
+        "default" => Tok::Default,
+        "async" => Tok::Async,
+        "await" => Tok::Await,
+        "timeout" => Tok::Timeout,
+        "try" => Tok::Try,
+        "catch" => Tok::Catch,
+        "throw" => Tok::Throw,
+        "finally" => Tok::Finally,
+
+        // Literals, logic & v3 constructors
+        "true" => Tok::True,
+        "false" => Tok::False,
+        "and" => Tok::AndKw,
+        "or" => Tok::OrKw,
+        "not" => Tok::NotKw,
+        "self" => Tok::Ident("自身".to_string()),
+        "Some" => Tok::Ident("有".to_string()),
+        "None" => Tok::Ident("没有".to_string()),
+        "Ok" => Tok::Ident("成功".to_string()),
+        "Err" => Tok::Ident("失败".to_string()),
+
+        // Types
+        "Array" | "Vec" => Tok::Array,
+        "int" | "i64" => Tok::Ident("整数".to_string()),
+        "long" => Tok::Ident("长整数".to_string()),
+        "short" => Tok::Ident("短整数".to_string()),
+        "byte" | "u8" => Tok::Ident("字节".to_string()),
+        "float" | "f64" => Tok::Ident("浮点数".to_string()),
+        "bool" => Tok::Ident("布尔".to_string()),
+        "char" => Tok::Ident("字符".to_string()),
+        "string" => Tok::Ident("字符串".to_string()),
+        "void" => Tok::Ident("空".to_string()),
+        "List" => Tok::Ident("列表".to_string()),
+        "Dict" | "Map" => Tok::Ident("字典".to_string()),
+        "Set" => Tok::Ident("集合".to_string()),
+        "Option" => Tok::Ident("选项".to_string()),
+        "Result" => Tok::Ident("结果".to_string()),
+        "Future" => Tok::Ident("未来".to_string()),
+        "Ptr" => Tok::Ident("指针".to_string()),
+
+        // Builtin functions & primitives
+        "println" => Tok::Ident("打印行".to_string()),
+        "print" => Tok::Ident("打印".to_string()),
+        "input" => Tok::Ident("输入".to_string()),
+        "len" => Tok::Ident("长度".to_string()),
+        "json_encode" => Tok::Ident("JSON编码".to_string()),
+        "json_decode" => Tok::Ident("JSON解码".to_string()),
+        "try_json_decode" => Tok::Ident("尝试JSON解码".to_string()),
+        "ask" => Tok::Ident("询问".to_string()),
+        "try_ask" => Tok::Ident("尝试询问".to_string()),
+        "async_ask" => Tok::Ident("异步询问".to_string()),
+        "embed" => Tok::Ident("嵌入".to_string()),
+        "similarity" => Tok::Ident("相似度".to_string()),
+        "int_to_str" => Tok::Ident("整数转字符串".to_string()),
+        "str_to_int" => Tok::Ident("字符串转整数".to_string()),
+        "float_to_str" => Tok::Ident("浮点转字符串".to_string()),
+        "str_to_float" => Tok::Ident("字符串转浮点数".to_string()),
         _ => return None,
     })
 }
 
-/// 成员访问（`.` 之后）的繁体/英文 SVO 原生属性与方法映射。
+/// Member access (`.prop` / `.method(...)`) Traditional Chinese & English SVO mappings.
 fn map_member_ident(ident: &str, english: bool, is_call: bool) -> Option<&'static str> {
-    // 繁体 SVO 属性与方法（全局生效）
     match ident {
         "長度" => return Some("长度"),
+        "字數" => return Some("字数"),
         "為空" => return Some("为空"),
         "替換" if is_call => return Some("替换"),
         "轉大寫" if is_call => return Some("转大写"),
@@ -674,7 +539,6 @@ fn map_member_ident(ident: &str, english: bool, is_call: bool) -> Option<&'stati
         "開頭是" if is_call => return Some("开头是"),
         "結尾是" if is_call => return Some("结尾是"),
         "彈出" if is_call => return Some("弹出"),
-        "獲取" if is_call => return Some("获取"),
         _ => {}
     }
     if english {
@@ -692,6 +556,9 @@ fn map_member_ident(ident: &str, english: bool, is_call: bool) -> Option<&'stati
             "ends_with" if is_call => "结尾是",
             "push" if is_call => "添加",
             "pop" if is_call => "弹出",
+            "map" if is_call => "映射",
+            "filter" if is_call => "过滤",
+            "reduce" if is_call => "归约",
             _ => return None,
         });
     }
@@ -776,59 +643,75 @@ fn map_english_stdlib_module(name: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lexer::Tokenizer;
+
+    fn norm_kinds(src: &str) -> Vec<Tok> {
+        let toks = Tokenizer::tokenize(src).unwrap();
+        normalize_tokens(toks)
+            .into_iter()
+            .map(|(_, t, _)| t)
+            .collect()
+    }
 
     #[test]
     fn chinese_file_stays_in_chinese_mode() {
-        let src = "包 主程序\n函数 入口() { 变量 fn = 1; 变量 in = 2; 打印行(fn + in) }";
+        let src = "包 主程序\n函数 入口() { 变量 fn = 1; 变量 for = 2; 打印行(fn + for) }";
         assert!(!is_english_mode(src));
-        assert_eq!(normalize_source(src), src);
+        let toks = Tokenizer::tokenize(src).unwrap();
+        let norm = normalize_tokens(toks.clone());
+        assert_eq!(norm, toks);
     }
 
     #[test]
-    fn traditional_chinese_normalizes_keywords_and_keeps_user_idents() {
-        let src = "包 主程式\n結構體 顧客 { 電話: 字串 }\n函數 入口() {\n  變數 顧客甲 = 新建 顧客 { 電話: \"123\" }\n  列印行(\"顧客: ${顧客甲.電話}\")\n}";
-        let out = normalize_source(src);
-        assert!(out.contains("结构体 顧客 { 電話: 字符串 }"));
-        assert!(out.contains("函数 入口()"));
-        assert!(out.contains("变量 顧客甲 = 新建 顧客"));
-        assert!(out.contains("打印行(\"顧客: ${顧客甲.電話}\")"));
+    fn traditional_chinese_normalizes_v3_keywords_and_keeps_user_idents() {
+        let src = "包 主程式\n結構體 顧客 { 電話: 字串 }\n函數 入口() {\n  變數 顧客甲 = 新建 顧客 { 電話: \"123\" }\n  遍歷 列表 取 項 { 列印行(\"顧客: ${顧客甲.電話}\") }\n  循環 { 跳出 }\n}";
+        let ks = norm_kinds(src);
+        assert!(ks.contains(&Tok::Struct));
+        assert!(ks.contains(&Tok::Ident("顧客".into())));
+        assert!(ks.contains(&Tok::Ident("字符串".into())));
+        assert!(ks.contains(&Tok::Fn));
+        assert!(ks.contains(&Tok::Var));
+        assert!(ks.contains(&Tok::For));
+        assert!(ks.contains(&Tok::Take));
+        assert!(ks.contains(&Tok::Loop));
+        assert!(ks.contains(&Tok::Ident("打印行".into())));
     }
 
     #[test]
-    fn english_mode_rewrites_keywords_impl_main_and_std_imports() {
+    fn english_mode_rewrites_v3_for_while_loop_impl_and_constructors() {
         let src = r#"package main
-
 import std.math
-import std.log
-
-trait Describable {
-    fn describe(): string
-}
-
-struct User {
-    name: string,
-    age: int,
-}
-
-impl Describable for User {
-    fn describe(): string => "${self.name} (${self.age})"
-}
-
+trait Describable { fn describe(): string }
+impl Describable for User { fn describe(): string => "${self.name.len}" }
 fn main() {
-    let u = new User { name: "Alice", age: 20 }
-    println("${u.describe()} ${math.sqrt(16.0)} ${u.name.len}")
+    for (k, v) in items { println("${k}:${v}") }
+    while x < 10 { x = x + 1 }
+    loop { break }
+    let a = Ok(1)
+    let b = Err("e")
+    let c = None
+    let d = Some(2)
 }
 "#;
-        assert!(is_english_mode(src));
-        let out = normalize_source(src);
-        assert!(out.contains("包 main"));
-        assert!(out.contains("导入 标准库.数学 作为 math"));
-        assert!(out.contains("导入 标准库.日志 作为 log"));
-        assert!(out.contains("特性 Describable"));
-        assert!(out.contains("结构体 User"));
-        assert!(out.contains("为 User 实现 Describable"));
-        assert!(out.contains("函数 入口()"));
-        assert!(out.contains("变量 u = 新建 User"));
-        assert!(out.contains("打印行(\"${u.describe()} ${math.sqrt(16.0)} ${u.name.长度}\")"));
+        let ks = norm_kinds(src);
+        assert!(ks.contains(&Tok::Package));
+        assert!(ks.contains(&Tok::Wei));
+        assert!(ks.contains(&Tok::Impl));
+        assert!(ks.contains(&Tok::For));
+        assert!(ks.contains(&Tok::Take));
+        assert!(ks.contains(&Tok::While));
+        assert!(ks.contains(&Tok::Loop));
+        assert!(ks.contains(&Tok::Ident("入口".into())));
+        assert!(ks.contains(&Tok::Ident("成功".into())));
+        assert!(ks.contains(&Tok::Ident("失败".into())));
+        assert!(ks.contains(&Tok::Ident("没有".into())));
+        assert!(ks.contains(&Tok::Ident("有".into())));
+        assert!(ks.contains(&Tok::Ident("自身".into())));
+        assert!(ks.contains(&Tok::Ident("长度".into())));
+        // Check `for (k, v) in items` reordered to `遍历 items 取 (k, v)`
+        let for_pos = ks.iter().position(|t| *t == Tok::For).unwrap();
+        assert_eq!(ks[for_pos + 1], Tok::Ident("items".into()));
+        assert_eq!(ks[for_pos + 2], Tok::Take);
+        assert_eq!(ks[for_pos + 3], Tok::LParen);
     }
 }

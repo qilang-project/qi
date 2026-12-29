@@ -46,39 +46,16 @@ fn string_literal(s: &str) -> AstNode {
 }
 
 impl<'ctx> CodegenBackend<'ctx> {
-    /// `f"文本{表达式}更多{另一个}"` / `"文本${表达式}"` 格式字符串。
+    /// `"文本${表达式}更多${另一个}"` 插值字符串。
     pub(super) fn gen_format_string(
         &mut self,
         fs: &FormatStringExpression,
     ) -> Result<(BasicValueEnum<'ctx>, QiType), String> {
-        // parse_format_string 解析失败的洞会退回「名字是洞原文」的裸标识符 ——
-        // 名字含非标识符字符（调用/运算/索引…）时用 LALRPOP 的 pub Expr 入口重解析，
-        // 解析不了就在这里报「不是合法表达式」。
-        // 数字打头的也不是名字（`${0x1_0000_0000_0000_0000}` 这种超界字面量），
-        // 不重解析就会报一句离谱的「未声明的变量」。
-        let needs_reparse = |name: &str| {
-            name.chars().any(|c| !c.is_alphanumeric() && c != '_')
-                || name.chars().next().is_some_and(|c| c.is_ascii_digit())
-        };
         let mut parts: Vec<InterpPart> = Vec::with_capacity(fs.parts.len());
         for p in fs.parts.iter() {
             parts.push(match p {
                 FormatStringPart::Text(t) => InterpPart::Text(t),
-                FormatStringPart::Expr { expr, .. } => match &**expr {
-                    AstNode::IdentExpr(id) if needs_reparse(&id.name) => {
-                        InterpPart::Expr(Box::new(
-                            crate::parser::cached_expr_parser()
-                                .parse(&id.name)
-                                .map_err(|e| {
-                                    format!(
-                                        "格式字符串插值 `{{{}}}` 不是合法表达式: {:?}",
-                                        id.name, e
-                                    )
-                                })?,
-                        ))
-                    }
-                    other => InterpPart::Expr(Box::new(other.clone())),
-                },
+                FormatStringPart::Expr { expr, .. } => InterpPart::Expr(expr.clone()),
             });
         }
         self.gen_interpolation(&parts)

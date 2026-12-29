@@ -175,7 +175,7 @@ pub const LLM_ABI: &[StdlibAbiFunction] = &[
         "i64"
     ),
     llm_abi!(
-        "落账缓存",
+        "__内部_落账缓存",
         "qi_llm_record_cache",
         ["整数", "整数", "整数"],
         "整数",

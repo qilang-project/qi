@@ -16,6 +16,9 @@
       "include": "#strings"
     },
     {
+      "include": "#declarations"
+    },
+    {
       "include": "#keywords"
     },
     {
@@ -93,94 +96,6 @@
           }
         },
         {
-          "name": "string.interpolated.qi",
-          "begin": "(f|模板|模版)\"",
-          "end": "\"",
-          "beginCaptures": {
-            "1": {
-              "name": "storage.type.string.qi"
-            },
-            "0": {
-              "name": "punctuation.definition.string.begin.qi"
-            }
-          },
-          "endCaptures": {
-            "0": {
-              "name": "punctuation.definition.string.end.qi"
-            }
-          },
-          "patterns": [
-            {
-              "name": "constant.character.escape.qi",
-              "match": "\\\\."
-            },
-            {
-              "name": "meta.embedded.expression.qi",
-              "begin": "[\\{｛]",
-              "end": "[\\}｝]",
-              "beginCaptures": {
-                "0": {
-                  "name": "punctuation.section.embedded.begin.qi"
-                }
-              },
-              "endCaptures": {
-                "0": {
-                  "name": "punctuation.section.embedded.end.qi"
-                }
-              },
-              "patterns": [
-                {
-                  "include": "$self"
-                }
-              ]
-            }
-          ]
-        },
-        {
-          "name": "string.interpolated.chinese.qi",
-          "begin": "(f|模板|模版)“",
-          "end": "”",
-          "beginCaptures": {
-            "1": {
-              "name": "storage.type.string.qi"
-            },
-            "0": {
-              "name": "punctuation.definition.string.begin.qi"
-            }
-          },
-          "endCaptures": {
-            "0": {
-              "name": "punctuation.definition.string.end.qi"
-            }
-          },
-          "patterns": [
-            {
-              "name": "constant.character.escape.qi",
-              "match": "\\\\."
-            },
-            {
-              "name": "meta.embedded.expression.qi",
-              "begin": "[\\{｛]",
-              "end": "[\\}｝]",
-              "beginCaptures": {
-                "0": {
-                  "name": "punctuation.section.embedded.begin.qi"
-                }
-              },
-              "endCaptures": {
-                "0": {
-                  "name": "punctuation.section.embedded.end.qi"
-                }
-              },
-              "patterns": [
-                {
-                  "include": "$self"
-                }
-              ]
-            }
-          ]
-        },
-        {
           "name": "string.quoted.double.chinese.qi",
           "begin": "“",
           "end": "”",
@@ -200,24 +115,7 @@
               "match": "\\\\."
             },
             {
-              "name": "meta.embedded.expression.qi",
-              "begin": "\\$[\\{｛]",
-              "end": "[\\}｝]",
-              "beginCaptures": {
-                "0": {
-                  "name": "punctuation.section.embedded.begin.qi"
-                }
-              },
-              "endCaptures": {
-                "0": {
-                  "name": "punctuation.section.embedded.end.qi"
-                }
-              },
-              "patterns": [
-                {
-                  "include": "$self"
-                }
-              ]
+              "include": "#string-interpolation"
             }
           ]
         },
@@ -241,24 +139,7 @@
               "match": "\\\\."
             },
             {
-              "name": "meta.embedded.expression.qi",
-              "begin": "\\$\\{",
-              "end": "\\}",
-              "beginCaptures": {
-                "0": {
-                  "name": "punctuation.section.embedded.begin.qi"
-                }
-              },
-              "endCaptures": {
-                "0": {
-                  "name": "punctuation.section.embedded.end.qi"
-                }
-              },
-              "patterns": [
-                {
-                  "include": "$self"
-                }
-              ]
+              "include": "#string-interpolation"
             }
           ]
         },
@@ -306,6 +187,51 @@
         }
       ]
     },
+    "string-interpolation": {
+      "name": "meta.embedded.expression.qi",
+      "begin": "[$￥¥][\\{｛【]",
+      "end": "[\\}｝】]",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.section.embedded.begin.qi"
+        }
+      },
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.section.embedded.end.qi"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#interpolation-braces"
+        },
+        {
+          "include": "$self"
+        }
+      ]
+    },
+    "interpolation-braces": {
+      "begin": "[\\{｛【]",
+      "end": "[\\}｝】]",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.bracket.curly.qi"
+        }
+      },
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.bracket.curly.qi"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#interpolation-braces"
+        },
+        {
+          "include": "$self"
+        }
+      ]
+    },
     "annotations": {
       "patterns": [
         {
@@ -318,17 +244,36 @@
       "patterns": [
         {
           "name": "meta.embedded.block.html.qi",
-          "begin": "(?<![\\u4e00-\\u9fff\\w])(HTML)\\s*\\{",
-          "end": "\\}",
+          "begin": "(?<![\\u4e00-\\u9fff\\w])(HTML)\\s*[\\{｛【]",
+          "end": "[\\}｝】]",
           "beginCaptures": {
-            "1": { "name": "keyword.other.html.qi" }
+            "1": {
+              "name": "keyword.other.html.qi"
+            }
           },
           "patterns": [
             {
               "name": "meta.embedded.expression.qi",
-              "begin": "\\{",
-              "end": "\\}",
-              "patterns": [{ "include": "$self" }]
+              "begin": "[\\{｛【]",
+              "end": "[\\}｝】]",
+              "beginCaptures": {
+                "0": {
+                  "name": "punctuation.section.embedded.begin.qi"
+                }
+              },
+              "endCaptures": {
+                "0": {
+                  "name": "punctuation.section.embedded.end.qi"
+                }
+              },
+              "patterns": [
+                {
+                  "include": "#interpolation-braces"
+                },
+                {
+                  "include": "$self"
+                }
+              ]
             },
             {
               "name": "entity.name.tag.html.qi",
@@ -336,7 +281,7 @@
             },
             {
               "name": "entity.other.attribute-name.qi",
-              "match": "(?<![\\u4e00-\\u9fff\\w])(如果|对于|键|data-[a-z-]+|class|id|href|src|type|name|value|placeholder|disabled)(?==)"
+              "match": "(?<![\\u4e00-\\u9fff\\w])(如果|遍历|键|data-[a-z-]+|class|id|href|src|type|name|value|placeholder|disabled)(?==)"
             },
             {
               "name": "string.quoted.double.html.qi",
@@ -347,11 +292,108 @@
         }
       ]
     },
+    "declarations": {
+      "patterns": [
+        {
+          "name": "meta.type-alias.qi",
+          "match": "(?<![\\u4e00-\\u9fff\\w])(类型)\\s+([\\u4e00-\\u9fffA-Za-z_][\\u4e00-\\u9fff\\w]*)\\s*(=)",
+          "captures": {
+            "1": {
+              "name": "storage.type.qi"
+            },
+            "2": {
+              "name": "entity.name.type.alias.qi"
+            },
+            "3": {
+              "name": "keyword.operator.assignment.qi"
+            }
+          }
+        },
+        {
+          "name": "meta.struct.declaration.qi",
+          "match": "(?<![\\u4e00-\\u9fff\\w])(结构体)\\s+([\\u4e00-\\u9fffA-Za-z_][\\u4e00-\\u9fff\\w]*)(?=\\s*[<《\\{｛【])",
+          "captures": {
+            "1": {
+              "name": "storage.type.qi"
+            },
+            "2": {
+              "name": "entity.name.type.struct.qi"
+            }
+          }
+        },
+        {
+          "name": "meta.enum.declaration.qi",
+          "match": "(?<![\\u4e00-\\u9fff\\w])(枚举)\\s+([\\u4e00-\\u9fffA-Za-z_][\\u4e00-\\u9fff\\w]*)(?=\\s*[<《\\{｛【])",
+          "captures": {
+            "1": {
+              "name": "storage.type.qi"
+            },
+            "2": {
+              "name": "entity.name.type.enum.qi"
+            }
+          }
+        },
+        {
+          "name": "meta.trait.declaration.qi",
+          "match": "(?<![\\u4e00-\\u9fff\\w])(特性)\\s+([\\u4e00-\\u9fffA-Za-z_][\\u4e00-\\u9fff\\w]*)(?=\\s*[\\{｛【])",
+          "captures": {
+            "1": {
+              "name": "keyword.declaration.qi"
+            },
+            "2": {
+              "name": "entity.name.type.trait.qi"
+            }
+          }
+        },
+        {
+          "name": "meta.impl.trait.qi",
+          "match": "(?<![\\u4e00-\\u9fff\\w])(为)\\s+([\\u4e00-\\u9fffA-Za-z_][\\u4e00-\\u9fff\\w.\\u3002]*)\\s+(实现)\\s+([\\u4e00-\\u9fffA-Za-z_][\\u4e00-\\u9fff\\w]*)(?=\\s*[\\{｛【])",
+          "captures": {
+            "1": {
+              "name": "keyword.declaration.qi"
+            },
+            "2": {
+              "name": "entity.name.type.qi"
+            },
+            "3": {
+              "name": "keyword.declaration.qi"
+            },
+            "4": {
+              "name": "entity.name.type.trait.qi"
+            }
+          }
+        },
+        {
+          "name": "meta.impl.type.qi",
+          "match": "(?<![\\u4e00-\\u9fff\\w])(实现)\\s+([\\u4e00-\\u9fffA-Za-z_][\\u4e00-\\u9fff\\w.\\u3002]*)(?=\\s*[\\{｛【])",
+          "captures": {
+            "1": {
+              "name": "keyword.declaration.qi"
+            },
+            "2": {
+              "name": "entity.name.type.qi"
+            }
+          }
+        },
+        {
+          "name": "meta.function.declaration.qi",
+          "match": "(?<![\\u4e00-\\u9fff\\w])(函数)\\s+([\\u4e00-\\u9fffA-Za-z_][\\u4e00-\\u9fff\\w]*)",
+          "captures": {
+            "1": {
+              "name": "storage.type.qi"
+            },
+            "2": {
+              "name": "entity.name.function.qi"
+            }
+          }
+        }
+      ]
+    },
     "keywords": {
       "patterns": [
         {
           "name": "keyword.control.qi",
-          "match": "(?<![\\u4e00-\\u9fff\\w])(如果|否则如果|否则|当|对于|在|直到|到|跳出|继续|返回|匹配|尝试|捕获|抛出|最终|延迟|选择|情况|默认|等待)(?![\\u4e00-\\u9fff\\w])"
+          "match": "(?<![\\u4e00-\\u9fff\\w])(如果|否则如果|否则|只要|遍历|取|循环|直到|到|跳出|继续|返回|匹配|尝试|捕获|抛出|最终|延迟|选择|默认|等待)(?![\\u4e00-\\u9fff\\w])"
         },
         {
           "name": "keyword.declaration.qi",
@@ -367,11 +409,31 @@
         },
         {
           "name": "constant.language.boolean.qi",
-          "match": "(?<![\\u4e00-\\u9fff\\w])(真|假|无)(?![\\u4e00-\\u9fff\\w])"
+          "match": "(?<![\\u4e00-\\u9fff\\w])(真|假)(?![\\u4e00-\\u9fff\\w])"
+        },
+        {
+          "name": "meta.self.possessive.qi",
+          "match": "(?<![\\u4e00-\\u9fff\\w])(自身)(的)(?=[\\u4e00-\\u9fffA-Za-z_])",
+          "captures": {
+            "1": {
+              "name": "variable.language.self.qi"
+            },
+            "2": {
+              "name": "punctuation.accessor.qi"
+            }
+          }
+        },
+        {
+          "name": "variable.language.self.qi",
+          "match": "(?<![\\u4e00-\\u9fff\\w])自身(?![\\u4e00-\\u9fff\\w])"
+        },
+        {
+          "name": "support.function.constructor.qi",
+          "match": "(?<![\\u4e00-\\u9fff\\w])(成功|失败|有|没有)(?![\\u4e00-\\u9fff\\w])"
         },
         {
           "name": "support.function.builtin.qi",
-          "match": "(?<![\\u4e00-\\u9fff\\w])(打印行|打印|长度|整数转字符串|字符串转整数|浮点数转字符串|字符串转浮点数|整数转浮点数|浮点数转整数|JSON编码|JSON解码|解码为|询问|尝试询问|异步询问|流式|嵌入|相似度|有|成|败)(?![\\u4e00-\\u9fff\\w])"
+          "match": "(?<![\\u4e00-\\u9fff\\w])(打印行|打印|长度|整数转字符串|字符串转整数|浮点数转字符串|字符串转浮点数|整数转浮点数|浮点数转整数|JSON编码|JSON解码|尝试JSON解码|解码为|询问|尝试询问|异步询问|工具模式|工具适配|工具描述|工具风险|填充模板|流式|嵌入|相似度)(?![\\u4e00-\\u9fff\\w])"
         }
       ]
     },
@@ -390,11 +452,26 @@
     "functions": {
       "patterns": [
         {
-          "name": "meta.function.declaration.qi",
-          "match": "(?<![\\u4e00-\\u9fff\\w])函数\\s+([\\u4e00-\\u9fffA-Za-z_][\\u4e00-\\u9fff\\w]*)",
+          "name": "meta.method-call.svo.qi",
+          "match": "([\\.。])(添加|弹出|映射|过滤|归约|包含|存在|获取|删除|清空|键|值|开头是|结尾是|查找|字节查找|替换|去空白|转大写|转小写|取字|切分|字符数组|长度|字节数|字数|为空)(?=\\s*[\\(（])",
           "captures": {
             "1": {
-              "name": "entity.name.function.qi"
+              "name": "punctuation.accessor.qi"
+            },
+            "2": {
+              "name": "support.function.method.qi"
+            }
+          }
+        },
+        {
+          "name": "meta.property.svo.qi",
+          "match": "([\\.。])(长度|字节数|字数|为空)(?![\\u4e00-\\u9fff\\w])",
+          "captures": {
+            "1": {
+              "name": "punctuation.accessor.qi"
+            },
+            "2": {
+              "name": "support.variable.property.qi"
             }
           }
         },
@@ -416,20 +493,20 @@
           "match": "(?<![\\u4e00-\\u9fff\\w])(且|或|非)(?![\\u4e00-\\u9fff\\w])"
         },
         {
-          "name": "keyword.operator.logical.qi",
-          "match": "(&&|\\|\\||[!！])"
-        },
-        {
           "name": "keyword.operator.comparison.qi",
           "match": "(==|[!！]=|[<《]=|[>》]=)"
         },
         {
+          "name": "keyword.operator.logical.qi",
+          "match": "(&&|\\|\\||｜｜|[!！])"
+        },
+        {
           "name": "keyword.operator.pipeline.qi",
-          "match": "(\\|>|｜》|=>|=[>》]|\\?\\?|\\?)"
+          "match": "(\\|>|｜》|=>|=[>》]|\\?\\?|？？|[?？])"
         },
         {
           "name": "keyword.operator.assignment.qi",
-          "match": "([:：]=|\\+=|\\-=|\\*=|/=|%=|[<《]-|=)"
+          "match": "(\\+=|\\-=|\\*=|/=|%=|[<《]-|=)"
         },
         {
           "name": "keyword.operator.range.qi",
@@ -437,7 +514,7 @@
         },
         {
           "name": "keyword.operator.bitwise.qi",
-          "match": "([<《]{2}|[>》]{2}|&|\\||\\^)"
+          "match": "([<《]{2}|[>》]{2}|&|\\||｜|\\^)"
         },
         {
           "name": "keyword.operator.comparison.angle.qi",
@@ -449,7 +526,7 @@
         },
         {
           "name": "keyword.operator.other.qi",
-          "match": "([:：]{2}|-[>》]|[\\.。])"
+          "match": "([:：]{2}(?=\\s*[<《\\{｛【])|[\\.。])"
         }
       ]
     },
@@ -521,7 +598,7 @@
       "patterns": [
         {
           "name": "variable.parameter.qi",
-          "match": "([\\u4e00-\\u9fffA-Za-z_][\\u4e00-\\u9fff\\w]*)\\s*(?=[:：])",
+          "match": "([\\u4e00-\\u9fffA-Za-z_][\\u4e00-\\u9fff\\w]*)\\s*(?=[:：](?![:：]))",
           "captures": {
             "1": {
               "name": "variable.parameter.qi"

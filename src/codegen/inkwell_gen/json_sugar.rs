@@ -1706,11 +1706,11 @@ impl<'ctx> CodegenBackend<'ctx> {
             ),
             AstNode::IfStmt(IfStatement {
                 condition: Box::new(binop(id("__错"), BinaryOperator::Ne, str_lit(""))),
-                then_branch: vec![return_value(fcall("败", vec![id("__错")]))],
+                then_branch: vec![return_value(fcall("失败", vec![id("__错")]))],
                 else_branch: None,
                 span: Default::default(),
             }),
-            return_value(fcall("成", vec![AstNode::CallExpr(decode)])),
+            return_value(fcall("成功", vec![AstNode::CallExpr(decode)])),
         ];
         let f = FunctionDeclaration {
             name: fn_name.clone(),

@@ -47,8 +47,10 @@ path = "src/lib.rs"
 crate-type = ["rlib"]
 
 [dependencies]
-# LALRPOP parser generator
-lalrpop-util = { version = "0.23.2", features = ["lexer"] }
+# LALRPOP parser generator (Custom Lexer mode)
+lalrpop-util = "0.23.2"
+# Unicode XID identifier classification (covers CJK Extensions A-I)
+unicode-ident = "1"
 
 # LLVM bindings for code generation —— inkwell 是唯一后端，强制依赖（需 LLVM 23 / LLVM_SYS_231_PREFIX）
 inkwell = { version = "0.11", features = ["llvm23-1"] }

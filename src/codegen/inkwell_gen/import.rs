@@ -284,10 +284,15 @@ impl<'ctx> CodegenBackend<'ctx> {
         // 会被解析到本包那个签名不同的同名函数上，LLVM 模块校验当场报
         // 「Incorrect number of arguments」。
         if crate::qi_stdlib::source(&module_name).is_some()
-            && self
+            && (self
                 .symbol
                 .fns_by_pkg
                 .contains_key(&(module_name.clone(), method.to_string()))
+                || self
+                    .symbol
+                    .generic_fn_templates
+                    .get(method)
+                    .is_some_and(|t| t.pkg.as_deref() == Some(module_name.as_str())))
         {
             return Ok(None);
         }

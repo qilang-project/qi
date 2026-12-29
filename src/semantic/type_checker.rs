@@ -180,6 +180,9 @@ impl TypeChecker {
             AstNode::AddrOfExpr(addr_of_expr) => self.check_address_of(addr_of_expr),
             AstNode::DerefExpr(deref_expr) => self.check_dereference(deref_expr),
             AstNode::TraitDecl(_) => Ok(TypeNode::BasicType(crate::parser::ast::BasicType::Void)),
+            AstNode::TypeAliasDecl(_) => {
+                Ok(TypeNode::BasicType(crate::parser::ast::BasicType::Void))
+            }
             AstNode::ImplBlock(_) => Ok(TypeNode::BasicType(crate::parser::ast::BasicType::Void)),
             // New language features - type checking placeholder
             AstNode::UnionDecl(_) => Ok(TypeNode::BasicType(crate::parser::ast::BasicType::Void)),

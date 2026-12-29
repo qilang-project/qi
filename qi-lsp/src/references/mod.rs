@@ -58,13 +58,12 @@ fn find_all_references(
 
     // Find definition if requested
     if include_declaration {
-        if let Some(definition) = crate::definition::find_definition_in_ast(
-            &word,
-            uri,
-            document_manager.get_document_ast(uri).unwrap().as_ref(),
-            document_manager,
-        ) {
-            references.push(definition);
+        if let Some(ast) = document_manager.get_document_ast(uri) {
+            if let Some(definition) =
+                crate::definition::find_definition_in_ast(&word, uri, &ast, document_manager)
+            {
+                references.push(definition);
+            }
         }
     }
 
@@ -83,51 +82,13 @@ fn find_all_references(
     references
 }
 
-/// Get the word at the current cursor position
+/// Get the word at the current cursor position (CJK-safe)
 fn get_word_at_position(
     uri: &str,
     position: lsp_types::Position,
     document_manager: &DocumentManager,
 ) -> Option<String> {
-    let line_content = document_manager.get_line_content(uri, position.line as usize)?;
-    let char_pos = position.character as usize;
-
-    if char_pos >= line_content.len() {
-        return None;
-    }
-
-    // Find the start and end of the word
-    let mut start = char_pos;
-    let mut end = char_pos;
-
-    // Find word start (move left until non-word character)
-    while start > 0 {
-        let ch = line_content.chars().nth(start - 1)?;
-        if !is_word_char(ch) {
-            break;
-        }
-        start -= 1;
-    }
-
-    // Find word end (move right until non-word character)
-    while end < line_content.len() {
-        let ch = line_content.chars().nth(end)?;
-        if !is_word_char(ch) {
-            break;
-        }
-        end += 1;
-    }
-
-    if start < end {
-        Some(line_content[start..end].to_string())
-    } else {
-        None
-    }
-}
-
-/// Check if a character is part of a word (identifier or Chinese character)
-fn is_word_char(ch: char) -> bool {
-    ch.is_alphanumeric() || ch == '_' || ch as u32 >= 0x4E00 && ch as u32 <= 0x9FFF
+    crate::text::word_at_position(uri, position, document_manager).map(|(w, _)| w)
 }
 
 /// Find all references to a symbol in a specific document

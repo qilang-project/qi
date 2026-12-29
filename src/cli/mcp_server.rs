@@ -626,7 +626,12 @@ fn tool_stdlib_list() -> Result<Value, String> {
     for (full, short) in canonical {
         let count = registry
             .get_module(&full)
-            .map(|m| m.function_names().len())
+            .map(|m| {
+                m.function_names()
+                    .into_iter()
+                    .filter(|n| !n.starts_with("__内部_"))
+                    .count()
+            })
             .unwrap_or(0);
         let pure_qi = crate::qi_stdlib::source(&short).is_some();
         seen_short.insert(short.clone());
@@ -698,6 +703,9 @@ fn tool_stdlib_search(args: &Value) -> Result<Value, String> {
         let mut names: Vec<&String> = m.function_names();
         names.sort();
         for fn_name in names {
+            if fn_name.starts_with("__内部_") {
+                continue;
+            }
             let Some(func) = m.get_function(fn_name) else {
                 continue;
             };
@@ -747,16 +755,16 @@ fn tool_keywords() -> Result<Value, String> {
             "punctuation": "Default canonical style uses ASCII punctuation (`{ } ( ) ; , : =`). Semicolons at line ends are optional (ASI); full-width Chinese punctuation (`【】（）；，。：＋－＊／！＜＞＆｜＠？｜》`) is supported as an optional IME convenience.",
             "chinese_cli": "Both `qi` and `奇` commands are provided (`奇 -> qi`), supporting full Chinese CLI aliases: `奇 运行`, `奇 编译`, `奇 检查`, `奇 测试`, `奇 格式化`, `奇 包 安装`, `奇 诊断`, `奇 监控`.",
             "pure_qi_stdlib": "16 built-in stdlib modules are self-hosted in pure Qi (`stdlib/*.qi`): 大模型, 时间, 事件流, 路径, CSV, JWT, 日志, 定时, 多段表单, 配置, 测试, 文件, 货币, 数据库 (typed layer), MCP服务器, MCP客户端. Use `QI_STDLIB_QI=<dir>` to live-override or `QI_STDLIB_FFI=<mod>` to compare against FFI.",
-            "chinese_elegance": "Natural Chinese syntax: `为 类型 实现 特性` (contextual `为`), possessive `的` member access (`自身的姓名`, `客人的年龄 = 20`, `列表的长度`, `颜色的红`; exact vars like `目的` win), struct shorthand `新建 客人 { 姓名, 年龄 }`, pipeline `x |> f |> g(a)` (`｜》`), single-expression `=>` for functions/methods/closures (with closure return-type inference), `如果 条件 { 甲 } 否则 { 乙 }` value expressions, expected-type inference omitting `::<T>` for `询问`/`尝试询问`/`异步询问`/`JSON解码`/`解码为`, native string SVO methods/properties (`.长度`/`.字数`/`.为空`/`.包含`/`.前缀`/`.后缀`/`.查找`/`.替换`/`.去空白`/`.转大写`/`.转小写`/`.取字`/`.第几字`/`.从字`/`.切分` -> `数组<字符串>`), and `对于 字 在 文本` Unicode character iteration.",
-            "struct_literal": "Always use `新建 类型名 { 字段: 值 }`. Weak reference fields use `弱 字段: 类型` to break ARC cycles.",
-            "collections": "`数组<T>()` / `[a, b]` (with slicing `a[1..4]`, `a[..2]`, `a[3..]`, `a[1 到 3]` and higher-order `.映射(fn)` / `.过滤(pred)` / `.折叠(init, fn)`), `新建 字典<K, V>()`, and typed function containers (`数组<函数(A): B>`, `字典<K, 函数(A): B>`) with direct calls `列表[0](x)` / `路由[\"k\"](x)` / `工厂()(x)`.",
-            "package_namespaces": "Third-party packages support direct namespace calls & qualified types: `导入 Web;` / `导入 CLI 作为 命令行;` → `Web.创建应用()`, `命令行.应用`, `新建 命令行.参数 { ... }` (cross-package disambiguation). Zero-arg `qi run`/`qi build`/`qi check` automatically read `qi.toml`.",
+            "chinese_elegance": "Natural Chinese v3 syntax: `实现 类型 { ... }` and `为 类型 实现 特性 { ... }` (contextual `为`), type aliases `类型 别名 = 原类型`, possessive `的` member access (`自身的姓名`, `客人的年龄 = 20`, `列表的长度`, `颜色的红`; exact vars like `目的` win), struct shorthand `新建 客人 { 姓名, 年龄 }`, pipeline `x |> f |> g(a)` (`｜》`), single-expression `=>` for functions/methods/closures (with closure return-type inference), `如果 条件 { 甲 } 否则 { 乙 }` value expressions, expected-type inference omitting `::<T>` for `询问`/`尝试询问`/`异步询问`/`JSON解码`/`解码为`, native string SVO methods/properties (`.长度`/`.字节数`/`.字数`/`.为空`/`.包含`/`.开头是`/`.结尾是`/`.查找`/`.字节查找`/`.替换`/`.去空白`/`.转大写`/`.转小写`/`.取字`/`.切分` -> `数组<字符串>`/`.字符数组`), and `遍历 文本 取 字` Unicode character iteration.",
+            "struct_literal": "Always use `新建 类型名 { 字段: 值 }`. Weak reference fields use `弱 字段: 类型` to break ARC cycles. Type aliases use `类型 别名 = 原类型`.",
+            "collections": "`数组<T>()` / `[a, b]` (with slicing `a[1..4]`, `a[..2]`, `a[3..]`, `a[1 到 3]` and higher-order `.映射(fn)` / `.过滤(pred)` / `.归约(init, fn)`), `新建 字典<K, V>()`, and typed function containers (`数组<函数(A): B>`, `字典<K, 函数(A): B>`) with direct calls `列表[0](x)` / `路由[\"k\"](x)` / `工厂()(x)`.",
+            "package_namespaces": "Third-party packages and stdlib modules use `.` member access: `导入 Web` / `导入 CLI 作为 命令行` → `Web.创建应用()`, `命令行.应用`, `新建 命令行.参数 { ... }`, `HTTP.GET(...)`, `多段表单.解析(...)`. (`::` is only for `导入 模块::{项}` and turbofish `::<T>`.) Zero-arg `qi run`/`qi build`/`qi check` automatically read `qi.toml`.",
             "modern_file_io": "`导入 标准库.文件;` provides `结果<T, 字符串>` / `选项<整数>` / `布尔` facade (`存在`, `大小`, `读取`, `读行`, `写入`, `追加`, `删除`, `创建目录`).",
             "defer": "`延迟 语句;` / `延迟 { ... }` runs LIFO on every function exit (normal return, `?` early return, `抛出` unwind). `延迟` is a contextual keyword.",
-            "error_ops": "`expr?` propagates `结果<T, E>` (`成`/`败`) and `选项<T>` (`有`/`无`); `opt ?? fallback` lazily evaluates `fallback` when `opt` is `无`.",
-            "tuples_and_loops": "Lightweight tuples `(A, B)`, multi-return functions, `变量 (x, y) = f();`, `.0`/`.1` field access; destructuring `对于 (k, v) 在 字典` and `对于 (i, x) 在 数组`.",
+            "error_ops": "`expr?` propagates `结果<T, E>` (`成功`/`失败`) and `选项<T>` (`有`/`没有`); `opt ?? fallback` lazily evaluates `fallback` when `opt` is `没有`.",
+            "tuples_and_loops": "Lightweight tuples `(A, B)`, multi-return functions, `变量 (x, y) = f()`, `.0`/`.1` field access; loops `遍历 目标 取 项`, `遍历 字典 取 (k, v)`, `遍历 数组 取 (i, x)`, `只要 条件 { ... }`, `循环 { ... }`; channel `选择 { 变量 值 = <-道 => { ... } 超时(1000) => { ... } 默认 => { ... } }`.",
             "match_patterns": "Value or statement `匹配`, supporting integer ranges (`1..5`, `5 到 10`, `-10..-1`), OR-patterns (`1 | 2`, `1..3 | 10 到 12`, enum `红 | 黄`), guards, and exhaustive enum destructuring.",
-            "json_sugar": "`JSON编码(值) -> 字符串` and `JSON解码::<T>(文本) -> T` (structs, nested structs, arrays, enums, `选项<T>`, scalars). `JSON解码` turns a missing or mistyped field into 0/\"\"; for untrusted input use `尝试JSON解码::<T>(文本) -> 结果<T, 字符串>`, which reports it as `败(\"字段：原因\")`. For 布尔 fields `JSON解码` and `JSON.获取布尔` treat a non-zero number as 真 (SQLite rows give 0/1); `尝试JSON解码` only accepts true/false.",
+            "json_sugar": "`JSON编码(值) -> 字符串` and `JSON解码::<T>(文本) -> T` (structs, nested structs, arrays, enums, `选项<T>`, scalars). `JSON解码` turns a missing or mistyped field into 0/\"\"; for untrusted input use `尝试JSON解码::<T>(文本) -> 结果<T, 字符串>`, which reports it as `失败(\"字段：原因\")`. For 布尔 fields `JSON解码` and `JSON.获取布尔` treat a non-zero number as 真 (SQLite rows give 0/1); `尝试JSON解码` only accepts true/false.",
             "tool_annotations": "`@工具(\"描述\")`, `@描述(\"说明\")`, `@可选`, `@只读`, `@需审批`, `@禁止` (also full-width `＠工具（\"...\"）`); inspect at compile time with `工具模式(fn)`, `工具描述(fn)`, `工具风险(fn)`.",
             "cancellation": "`导入 标准库.取消 作为 取消;` — `创建`, `带超时`, `子令牌`, `带超时子令牌`, `触发`, `已取消`, `原因`, `剩余毫秒`, `释放`.",
             "task_storage": "`导入 标准库.任务存储 作为 任务存储;` — per-task key/value: `设置(键, 值)`, `获取(键)` (empty string if unset), `包含`, `删除`, `清空`. A child task (`启动` or coroutine) starts with a copy of its parent's values and never writes back. Use it instead of a module-level variable for request/run IDs.",
@@ -811,7 +819,7 @@ fn tool_examples(args: &Value) -> Result<Value, String> {
 }
 
 函数 翻倍(值: 整数): 整数 => 值 * 2
-函数 加偏(值: 整数, 偏置: 整数): 整数 => 值 + 偏置
+函数 加偏移(值: 整数, 偏置: 整数): 整数 => 值 + 偏置
 
 函数 入口() {
     变量 姓名 = "张三"
@@ -824,7 +832,7 @@ fn tool_examples(args: &Value) -> Result<Value, String> {
     打印行("${称呼} -> ${客人的年龄}")
 
     变量 翻三倍 = 闭包(值: 整数) => 值 * 3
-    变量 结果 = 3 |> 翻倍 |> 加偏(1) |> 翻三倍
+    变量 结果 = 3 |> 翻倍 |> 加偏移(1) |> 翻三倍
     打印行("管道=${结果}")
 
     变量 文本 = JSON编码(客人)
@@ -833,11 +841,11 @@ fn tool_examples(args: &Value) -> Result<Value, String> {
 
     变量 词表 = "  苹果,香蕉,橙子  ".去空白().切分(",")
     打印行("词数=${词表的长度} 首=${词表[0]}")
-    对于 (位, 字) 在 "奇语" {
+    遍历 "奇语" 取 (位, 字) {
         打印行("${位}:${字}")
     }
 
-    // 上下文关键字（类型/超时/公开/选择/尝试/为/延迟/新建等）可自由命名
+    // 上下文关键字（类型/超时/公开/选择/尝试/为/延迟/新建/取/循环/默认等）可自由命名
     变量 类型 = "常规"
     变量 超时 = 30
     打印行("${类型}:${超时}")
@@ -846,12 +854,14 @@ fn tool_examples(args: &Value) -> Result<Value, String> {
         ),
         (
             "struct",
-            "Struct shorthand, Chinese-ordered trait impl (`为 ... 实现 ...`), possessive `的` access, and pattern matching",
+            "Type aliases, struct shorthand, impl blocks (`实现 ...` / `为 ... 实现 ...`), possessive `的` access, and pattern matching",
             r#"包 主程序
+
+类型 计数值 = 整数
 
 枚举 状态 {
     运行中,
-    已完成(整数),
+    已完成(计数值),
 }
 
 特性 可介绍 {
@@ -860,16 +870,18 @@ fn tool_examples(args: &Value) -> Result<Value, String> {
 
 结构体 计数器 {
     名称: 字符串,
-    值: 整数,
+    值: 计数值,
 }
 
 为 计数器 实现 可介绍 {
     函数 介绍(): 字符串 => "${自身的名称}=${自身的值}"
 }
 
-函数 (自身 计数器) 增加(步长: 整数): 整数 {
-    自身的值 += 步长
-    返回 自身的值
+实现 计数器 {
+    函数 增加(步长: 计数值): 计数值 {
+        自身的值 += 步长
+        返回 自身的值
+    }
 }
 
 函数 入口() {
@@ -887,7 +899,7 @@ fn tool_examples(args: &Value) -> Result<Value, String> {
         ),
         (
             "collections",
-            "Generic arrays with slicing, native string SVO methods & char iteration, dictionaries, and direct calls on function containers",
+            "Generic arrays with slicing & `.归约`, native string SVO methods & `遍历 ... 取 ...`, dictionaries, and direct calls on function containers",
             r#"包 主程序
 
 函数 翻倍(值: 整数): 整数 => 值 * 2
@@ -907,14 +919,14 @@ fn tool_examples(args: &Value) -> Result<Value, String> {
     变量 总和 = 数列
         .过滤(闭包(数: 整数) => 数 >= 20)
         .映射(翻倍)
-        .折叠(0, 闭包(累计: 整数, 数: 整数) => 累计 + 数)
+        .归约(0, 闭包(累计: 整数, 数: 整数) => 累计 + 数)
     打印行("链式总和=${总和}")
-    对于 (位, 值) 在 切片 {
+    遍历 切片 取 (位, 值) {
         打印行("${位}:${值}")
     }
     变量 词表 = "苹果,香蕉,橙子".切分(",")
     打印行("切分=${词表的长度} 首项=${词表[0]}")
-    对于 字 在 "奇语" {
+    遍历 "奇语" 取 字 {
         打印("[${字}]")
     }
     打印行("")
@@ -923,15 +935,15 @@ fn tool_examples(args: &Value) -> Result<Value, String> {
         ),
         (
             "ergonomics",
-            "Defer cleanup (延迟), ? propagation, ?? coalescing, if-value expr, pipeline, tuples, weak fields, and match ranges",
+            "Defer cleanup (延迟), ? propagation with 成功/失败/有/没有, ?? coalescing, if-value expr, pipeline, tuples, weak fields, and match ranges",
             r#"包 主程序
 
 结构体 部门 { 名称: 字符串, 成员: 数组<员工> }
 结构体 员工 { 姓名: 字符串, 弱 所属部门: 部门 }
 
 函数 除余(甲: 整数, 乙: 整数): 结果<(整数, 整数), 字符串> {
-    如果 乙 == 0 { 返回 败("除数为零") }
-    返回 成((甲 / 乙, 甲 % 乙))
+    如果 乙 == 0 { 返回 失败("除数为零") }
+    返回 成功((甲 / 乙, 甲 % 乙))
 }
 
 函数 演示(甲: 整数, 乙: 整数): 结果<整数, 字符串> {
@@ -945,15 +957,15 @@ fn tool_examples(args: &Value) -> Result<Value, String> {
     }
     变量 提示 = 如果 余 == 0 { "整除" } 否则 { "有余数" }
     打印行("商=${商} 余=${余} 档=${档位} (${提示})")
-    变量 备注: 选项<字符串> = 无
+    变量 备注: 选项<字符串> = 没有
     打印行(备注 ?? "默认备注")
-    返回 成(商 + 余)
+    返回 成功(商 + 余)
 }
 
 函数 入口() {
     匹配 演示(17, 5) {
-        成(值) => 打印行("总=${值}"),
-        败(错) => 打印行("错=${错}"),
+        成功(值) => 打印行("总=${值}"),
+        失败(错) => 打印行("错=${错}"),
     }
 }
 "#,
@@ -985,8 +997,8 @@ fn tool_examples(args: &Value) -> Result<Value, String> {
     // 外来数据用 尝试JSON解码：缺字段或类型不对会说明是哪个字段
     变量 结果值: 结果<任务, 字符串> = 尝试JSON解码(`{"标题": 7}`)
     匹配 结果值 {
-        成(值) => 打印行(值.标题),
-        败(原因) => 打印行("数据不对：${原因}"),
+        成功(值) => 打印行(值.标题),
+        失败(原因) => 打印行("数据不对：${原因}"),
     }
 }
 "#,
@@ -1026,7 +1038,7 @@ fn tool_examples(args: &Value) -> Result<Value, String> {
         ),
         (
             "async",
-            "True M:N LLVM coroutines (未来<T> + 等待) and channels",
+            "True M:N LLVM coroutines (未来<T> + 等待), channels, and v3 `选择 { ... => ... }`",
             r#"包 主程序
 
 异步 函数 算平方(值: 整数): 未来<整数> => 值 * 值
@@ -1036,6 +1048,14 @@ fn tool_examples(args: &Value) -> Result<Value, String> {
     变量 f2 = 算平方(7)
     变量 总和 = 等待 f1 + 等待 f2
     打印行("和=${总和}")
+
+    变量 通道值 = 通道<整数>(1)
+    通道值 <- 总和
+    选择 {
+        变量 收到 = <-通道值 => 打印行("收到=${收到}"),
+        超时(100) => 打印行("超时"),
+        默认 => 打印行("无数据"),
+    }
 }
 "#,
         ),
@@ -1191,7 +1211,7 @@ fn tool_examples(args: &Value) -> Result<Value, String> {
 导入 标准库.JSON 作为 J
 导入 Web::{
     应用, 上下文, HTML块, 创建应用,
-    实时块路由带请求, 实时定时, 实时指令, 指令_标题
+    带请求实时块路由, 实时定时, 实时指令, 指令_标题
 }
 
 函数 订阅载荷(上下文值: 上下文): 字符串 => "{}"
@@ -1243,7 +1263,7 @@ fn tool_examples(args: &Value) -> Result<Value, String> {
     创建应用()
         .配置(主机, 端口)
         .静态目录("/static", "static")
-        .实时块路由带请求("/", 订阅载荷, 准入, 初始状态,
+        .带请求实时块路由("/", 订阅载荷, 准入, 初始状态,
             渲染, 处理事件, 处理参数, 处理消息, 页面头部)
         .运行()
 }
@@ -1251,7 +1271,7 @@ fn tool_examples(args: &Value) -> Result<Value, String> {
         ),
         (
             "harness",
-            "qi-harness v0.6 agent with split dynamic system prompt, cancellation token, and panic-isolated tools",
+            "qi-harness v0.7+ agent with split dynamic system prompt, cancellation token, and panic-isolated tools",
             r#"包 主程序
 
 导入 Harness::{
@@ -1352,15 +1372,15 @@ fn tool_examples(args: &Value) -> Result<Value, String> {
 导入 标准库.字节切片
 
 函数 入口() {
-    变量 边界 = 多段表单::提取边界("multipart/form-data; boundary=QI_BND")
-    变量 主体切片 = 字节切片::创建()
-    字节切片::追加字符串(主体切片, "--${边界}\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\n奇语上传\r\n--${边界}--\r\n")
-    变量 表单句柄 = 多段表单::解析(主体切片, 边界)
-    字节切片::释放切片(主体切片)
-    变量 正文句柄 = 多段表单::主体(表单句柄, 0)
-    打印行("字段=${多段表单::字段名(表单句柄, 0)}，内容=${字节切片::转字符串(正文句柄)}")
-    字节切片::释放切片(正文句柄)
-    多段表单::释放(表单句柄)
+    变量 边界 = 多段表单.提取边界("multipart/form-data; boundary=QI_BND")
+    变量 主体切片 = 字节切片.创建()
+    字节切片.追加字符串(主体切片, "--${边界}\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\n奇语上传\r\n--${边界}--\r\n")
+    变量 表单句柄 = 多段表单.解析(主体切片, 边界)
+    字节切片.释放切片(主体切片)
+    变量 正文句柄 = 多段表单.主体(表单句柄, 0)
+    打印行("字段=${多段表单.字段名(表单句柄, 0)}，内容=${字节切片.转字符串(正文句柄)}")
+    字节切片.释放切片(正文句柄)
+    多段表单.释放(表单句柄)
 }
 "#,
         ),
@@ -1571,5 +1591,97 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(err["error"]["code"], -32601);
+    }
+
+    #[test]
+    fn stdlib_search_filters_internal_and_exposes_v3_names() {
+        let internal = tool_stdlib_search(&json!({ "query": "__内部_" })).unwrap();
+        assert_eq!(internal["total_matches"], 0);
+
+        let http = tool_stdlib_search(&json!({ "module": "标准库.HTTP" })).unwrap();
+        let http_names: Vec<&str> = http["functions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|f| f["name"].as_str())
+            .collect();
+        for verb in ["GET", "POST", "PUT", "DELETE", "HEAD", "PATCH", "OPTIONS"] {
+            assert!(http_names.contains(&verb), "HTTP missing {verb}");
+        }
+        assert!(!http_names.iter().any(|n| n.starts_with("__内部_")));
+
+        let str_mod = tool_stdlib_search(&json!({ "module": "标准库.字符串" })).unwrap();
+        let str_names: Vec<&str> = str_mod["functions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|f| f["name"].as_str())
+            .collect();
+        assert!(str_names.contains(&"从位置查找"));
+        assert!(str_names.contains(&"开头是"));
+        assert!(str_names.contains(&"结尾是"));
+        assert!(!str_names.iter().any(|n| n.starts_with("__内部_")));
+    }
+
+    #[test]
+    fn all_examples_parse_under_v3_and_have_no_legacy_syntax() {
+        let listed = tool_examples(&json!({ "topic": "list" })).unwrap();
+        let parser = crate::parser::Parser::new();
+        let forbidden = [
+            "对于 ",
+            "当 ",
+            "情况 ",
+            ":=",
+            "模板\"",
+            ".折叠(",
+            ".前缀(",
+            ".后缀(",
+            "HTTP.获取",
+            "自己.",
+            "多段表单::",
+            "字节切片::",
+            "实时块路由带请求",
+            "加偏(",
+        ];
+        let has_bare_legacy_ctor = |src: &str, ctor: &str| -> bool {
+            let needle = format!("{ctor}(");
+            for (idx, _) in src.match_indices(&needle) {
+                let prev = src[..idx].chars().next_back();
+                let is_ident_prev = prev.is_some_and(|c| c.is_alphanumeric() || c == '_');
+                if !is_ident_prev {
+                    return true;
+                }
+            }
+            false
+        };
+        for item in listed["topics"].as_array().unwrap() {
+            let topic = item["topic"].as_str().unwrap();
+            let ex = tool_examples(&json!({ "topic": topic })).unwrap();
+            let code = ex["code"].as_str().unwrap();
+            parser
+                .parse_source(code)
+                .unwrap_or_else(|e| panic!("MCP example `{topic}` failed to parse under v3: {e}"));
+            for bad in forbidden {
+                assert!(
+                    !code.contains(bad),
+                    "MCP example `{topic}` contains legacy syntax `{bad}`"
+                );
+            }
+            for old_ctor in ["成", "败"] {
+                assert!(
+                    !has_bare_legacy_ctor(code, old_ctor),
+                    "MCP example `{topic}` contains legacy ctor `{old_ctor}(`"
+                );
+            }
+        }
+
+        let kw = tool_keywords().unwrap();
+        let highlights = kw["syntax_highlights"].to_string();
+        for bad in ["对于 ", ".折叠", ".前缀", ".后缀", "成`/`败", "模板\""] {
+            assert!(
+                !highlights.contains(bad),
+                "tool_keywords syntax_highlights still contains legacy `{bad}`"
+            );
+        }
     }
 }

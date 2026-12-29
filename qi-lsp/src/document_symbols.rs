@@ -107,6 +107,19 @@ fn find_symbols_in_ast(
             };
             symbols.push(symbol);
         }
+        AstNode::TypeAliasDecl(type_alias) => {
+            let target = crate::text::format_type_node(&type_alias.target);
+            symbols.push(DocumentSymbol {
+                name: type_alias.name.clone(),
+                kind: SymbolKind::TYPE_PARAMETER,
+                tags: None,
+                detail: Some(format!("类型 {} = {}", type_alias.name, target)),
+                selection_range: span_to_range(&type_alias.span, uri, document_manager),
+                range: span_to_range(&type_alias.span, uri, document_manager),
+                children: None,
+                deprecated: None,
+            });
+        }
         AstNode::EnumDecl(enum_decl) => {
             let symbol = DocumentSymbol {
                 name: enum_decl.name.clone(),
@@ -168,7 +181,7 @@ fn find_symbols_in_ast(
         }
         AstNode::ImplBlock(impl_block) => {
             let name = match &impl_block.trait_name {
-                Some(t) => format!("实现 {} 对于 {}", t, impl_block.target_type),
+                Some(t) => format!("为 {} 实现 {}", impl_block.target_type, t),
                 None => format!("实现 {}", impl_block.target_type),
             };
             let mut children = Vec::new();
@@ -435,18 +448,33 @@ fn find_local_symbols_in_statement(
             }
         }
         AstNode::ForStmt(for_stmt) => {
-            // Add loop variable as symbol
-            let symbol = DocumentSymbol {
-                name: for_stmt.variable.clone(),
-                kind: SymbolKind::VARIABLE,
-                tags: None,
-                detail: None,
-                selection_range: span_to_range(&for_stmt.span, uri, document_manager),
-                range: span_to_range(&for_stmt.span, uri, document_manager),
-                children: None,
-                deprecated: None,
-            };
-            symbols.push(symbol);
+            // Add loop variable(s) as symbols (`遍历 目标 取 项` or `遍历 目标 取 (键, 值)`)
+            if for_stmt.variable != "_" {
+                symbols.push(DocumentSymbol {
+                    name: for_stmt.variable.clone(),
+                    kind: SymbolKind::VARIABLE,
+                    tags: None,
+                    detail: None,
+                    selection_range: span_to_range(&for_stmt.span, uri, document_manager),
+                    range: span_to_range(&for_stmt.span, uri, document_manager),
+                    children: None,
+                    deprecated: None,
+                });
+            }
+            if let Some(val_var) = &for_stmt.value_variable {
+                if val_var != "_" {
+                    symbols.push(DocumentSymbol {
+                        name: val_var.clone(),
+                        kind: SymbolKind::VARIABLE,
+                        tags: None,
+                        detail: None,
+                        selection_range: span_to_range(&for_stmt.span, uri, document_manager),
+                        range: span_to_range(&for_stmt.span, uri, document_manager),
+                        children: None,
+                        deprecated: None,
+                    });
+                }
+            }
 
             // Find symbols in for body
             for stmt in &for_stmt.body {
@@ -562,4 +590,58 @@ fn format_enum_signature(enum_decl: &qi_compiler::parser::ast::EnumDeclaration) 
     let variants: Vec<String> = enum_decl.variants.iter().map(|v| v.name.clone()).collect();
 
     format!("枚举 {} {{ {} }}", enum_decl.name, variants.join(" | "))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn document_symbols_include_type_alias_v3_impl_and_destructuring_for() {
+        let src = r#"包 主程序
+类型 用户号 = 整数
+特性 可问候 {
+    函数 问候(): 字符串
+}
+结构体 客人 {
+    姓名: 字符串,
+}
+为 客人 实现 可问候 {
+    函数 问候(): 字符串 => 自身的姓名
+}
+函数 入口() {
+    变量 表 = [1, 2]
+    遍历 表 取 (位, 值) {
+        打印行(位 + 值)
+    }
+}
+"#;
+        let dm = DocumentManager::new();
+        let uri = "file:///doc_sym.qi";
+        dm.open_document(uri, src.to_string());
+        let syms = find_document_symbols(uri, &dm);
+
+        let ta = syms
+            .iter()
+            .find(|s| s.name == "用户号")
+            .expect("TypeAliasDecl symbol missing");
+        assert_eq!(ta.kind, SymbolKind::TYPE_PARAMETER);
+        assert_eq!(ta.detail.as_deref(), Some("类型 用户号 = 整数"));
+
+        let imp = syms
+            .iter()
+            .find(|s| s.name == "为 客人 实现 可问候")
+            .expect("v3 trait impl symbol missing");
+        assert!(imp
+            .children
+            .as_ref()
+            .unwrap()
+            .iter()
+            .any(|c| c.name == "问候"));
+
+        let entry = syms.iter().find(|s| s.name == "入口").unwrap();
+        let entry_children = entry.children.as_ref().unwrap();
+        assert!(entry_children.iter().any(|c| c.name == "位"));
+        assert!(entry_children.iter().any(|c| c.name == "值"));
+    }
 }

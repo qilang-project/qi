@@ -230,27 +230,7 @@ impl UnitChecker {
                 Some(TypeNode::RefType(r)) => self.resolve_type_node(&r.target_type),
                 _ => None,
             },
-            AstNode::ClosureExpr(c) => {
-                let old_ret = self.curr_ret.take();
-                self.curr_ret = c
-                    .return_type
-                    .as_ref()
-                    .and_then(|t| self.resolve_type_node(t));
-                self.push_scope();
-                for p in &c.parameters {
-                    let t = p
-                        .type_annotation
-                        .as_ref()
-                        .and_then(|a| self.resolve_type_node(a));
-                    self.bind_var(&p.name, t);
-                }
-                for st in &c.body {
-                    self.walk_stmt(st);
-                }
-                self.pop_scope();
-                self.curr_ret = old_ret;
-                None // 闭包值类型（函数值）→ 未知（间接调用一律沉默）
-            }
+            AstNode::ClosureExpr(c) => self.check_closure_with_expected(c, &[], None),
             AstNode::MatchExpr(m) => {
                 if let Some(scrutinee) = self.infer_expr(&m.value) {
                     self.check_enum_match(m, &scrutinee);
@@ -465,11 +445,124 @@ impl UnitChecker {
     // 调用 / 成员访问
     // ---------------------------------------------------------------------
 
+    /// 带上下文期望参数/返回类型的闭包体检查。
+    /// 省略参数类型注解时优先使用 `expected_params[i]`；返回 `None`（闭包值本身类型保持沉默，
+    /// 供需要知道闭包返回类型的高阶数组方法单独调用 `check_closure_return_type`）。
+    pub(super) fn check_closure_with_expected(
+        &mut self,
+        c: &ClosureExpression,
+        expected_params: &[Inferred],
+        expected_ret: Inferred,
+    ) -> Inferred {
+        let _ = self.check_closure_and_infer_ret(c, expected_params, expected_ret);
+        None
+    }
+
+    fn check_closure_and_infer_ret(
+        &mut self,
+        c: &ClosureExpression,
+        expected_params: &[Inferred],
+        expected_ret: Inferred,
+    ) -> Inferred {
+        let old_ret = self.curr_ret.take();
+        let declared_ret = c
+            .return_type
+            .as_ref()
+            .and_then(|t| self.resolve_type_node(t));
+        self.curr_ret = declared_ret.clone().or(expected_ret);
+        self.push_scope();
+        for (i, p) in c.parameters.iter().enumerate() {
+            let t = p
+                .type_annotation
+                .as_ref()
+                .and_then(|a| self.resolve_type_node(a))
+                .or_else(|| expected_params.get(i).cloned().flatten());
+            self.bind_var(&p.name, t);
+        }
+        let mut inferred_ret: Inferred = declared_ret;
+        for st in &c.body {
+            if inferred_ret.is_none() {
+                if let AstNode::ReturnStmt(ret) = st {
+                    if let Some(val) = ret.value.as_deref() {
+                        let vty = self.infer_expr(val);
+                        if let Some(dt) = self.curr_ret.clone() {
+                            if let Some(ref actual) = vty {
+                                let target = match &dt {
+                                    TypeNode::FutureType(inner) => inner.as_ref(),
+                                    t => t,
+                                };
+                                self.report_scalar_fed_to_struct(
+                                    target,
+                                    actual,
+                                    || "函数返回类型声明为".to_string(),
+                                    "返回值",
+                                    ret.span,
+                                );
+                            }
+                        }
+                        inferred_ret = vty;
+                        continue;
+                    }
+                }
+            }
+            self.walk_stmt(st);
+        }
+        self.pop_scope();
+        self.curr_ret = old_ret;
+        inferred_ret
+    }
+
+    /// 推断实参列表，若已知形参签名为 `FnType` 则对闭包实参注入期望参数/返回类型。
+    fn infer_call_args_with_sig(&mut self, args: &[AstNode], sig: Option<&FnSig>) -> Vec<Inferred> {
+        args.iter()
+            .enumerate()
+            .map(|(i, a)| {
+                if let (AstNode::ClosureExpr(cl), Some(s)) = (a, sig) {
+                    if let Some(p) = s.params.get(i) {
+                        if let Some(TypeNode::FnType(ft)) = p
+                            .type_annotation
+                            .as_ref()
+                            .and_then(|t| self.resolve_type_node(t))
+                        {
+                            let exp_params: Vec<Inferred> = ft
+                                .parameters
+                                .iter()
+                                .map(|pt| self.resolve_type_node(pt))
+                                .collect();
+                            let exp_ret = self.resolve_type_node(&ft.return_type);
+                            return self.check_closure_with_expected(cl, &exp_params, exp_ret);
+                        }
+                    }
+                }
+                self.infer_expr(a)
+            })
+            .collect()
+    }
+
     pub(super) fn check_fn_call(&mut self, call: &FunctionCallExpression) -> Inferred {
-        // 实参先各自推断一遍（收集类型 + 报实参内部的错）
-        let arg_tys: Vec<Inferred> = call.arguments.iter().map(|a| self.infer_expr(a)).collect();
         let n = call.arguments.len();
         let callee = call.callee.trim_start_matches(':');
+
+        // 若是唯一匹配的非内置用户函数调用，或有已知 FnType 签名，先取期望签名以支持闭包上下文参数类型推导
+        let expected_sig: Option<FnSig> = if call.module_qualifier.is_none()
+            && self.lookup_local(callee).is_none()
+            && !self.global_var.contains_key(callee)
+            && is_builtin_fn(callee).is_none()
+        {
+            self.fn_table.get(callee).and_then(|overloads| {
+                let mut matched = overloads.iter().filter(|s| s.accepts_arity(n));
+                match (matched.next(), matched.next()) {
+                    (Some(sig), None) => Some(sig.clone()),
+                    _ => None,
+                }
+            })
+        } else {
+            None
+        };
+
+        // 实参先各自推断一遍（收集类型 + 报实参内部的错）
+        let arg_tys: Vec<Inferred> =
+            self.infer_call_args_with_sig(&call.arguments, expected_sig.as_ref());
 
         // 模块限定调用（语法动作合成，如 数学.最大值）：查注册表，miss 沉默
         if let Some(q) = &call.module_qualifier {
@@ -563,6 +656,33 @@ impl UnitChecker {
         if let Some((formal_params, ret)) = registry_sig(None, callee) {
             self.check_registry_args(callee, &formal_params, &arg_tys, &call.arguments, call.span);
             return registry_ret_conservative(&ret);
+        }
+
+        // 6.5) 中文属格单层方法调用兜底：`客人的简介()` / `自身的介绍()` / `文本的去空白()`
+        if callee.contains('的') {
+            let de_len = '的'.len_utf8();
+            for (pos, ch) in callee.char_indices() {
+                if ch != '的' || pos == 0 {
+                    continue;
+                }
+                let head = &callee[..pos];
+                let method = &callee[pos + de_len..];
+                if method.is_empty() {
+                    continue;
+                }
+                if self.lookup_local(head).is_some() || self.global_var.contains_key(head) {
+                    let mc = MethodCallExpression {
+                        object: Box::new(AstNode::IdentExpr(IdentifierExpression {
+                            name: head.to_string(),
+                            span: call.span,
+                        })),
+                        method_name: method.to_string(),
+                        arguments: call.arguments.clone(),
+                        span: call.span,
+                    };
+                    return self.check_method_call_with_args(&mc, Some(arg_tys));
+                }
+            }
         }
 
         // 7) 哪个来源都不认识 → 有把握报未定义
@@ -765,6 +885,14 @@ impl UnitChecker {
     }
 
     pub(super) fn check_method_call(&mut self, mc: &MethodCallExpression) -> Inferred {
+        self.check_method_call_with_args(mc, None)
+    }
+
+    fn check_method_call_with_args(
+        &mut self,
+        mc: &MethodCallExpression,
+        pre_inferred_args: Option<Vec<Inferred>>,
+    ) -> Inferred {
         let method = mc.method_name.trim_start_matches(':');
 
         // 接收者是「裸标识符且不是变量」→ 模块/包/类型的限定调用
@@ -772,8 +900,8 @@ impl UnitChecker {
             let is_var =
                 self.lookup_local(&id.name).is_some() || self.global_var.contains_key(&id.name);
             if !is_var {
-                let arg_tys: Vec<Inferred> =
-                    mc.arguments.iter().map(|a| self.infer_expr(a)).collect();
+                let arg_tys: Vec<Inferred> = pre_inferred_args
+                    .unwrap_or_else(|| mc.arguments.iter().map(|a| self.infer_expr(a)).collect());
                 return self.check_qualified_call(
                     &id.name,
                     method,
@@ -786,10 +914,105 @@ impl UnitChecker {
 
         // 值接收者：obj.方法(...)
         let obj_ty = self.infer_expr(&mc.object);
-        let arg_tys: Vec<Inferred> = mc.arguments.iter().map(|a| self.infer_expr(a)).collect();
         if let Some(receiver) = &obj_ty {
             self.check_method_exists(mc, receiver, method);
         }
+
+        // 数组高阶方法（.映射 / .过滤 / .归约）：在推断闭包实参时注入元素与累计期望类型
+        if let Some(TypeNode::ArrayType(at)) = &obj_ty {
+            let elem_ty = self.resolve_type_node(&at.element_type);
+            match method {
+                "映射" if mc.arguments.len() == 1 => {
+                    if let Some(AstNode::ClosureExpr(cl)) = mc.arguments.first() {
+                        if pre_inferred_args.is_none() {
+                            let ret = self.check_closure_and_infer_ret(cl, &[elem_ty], None);
+                            return ret.map(|r| {
+                                TypeNode::ArrayType(ArrayType {
+                                    element_type: Box::new(r),
+                                    size: None,
+                                })
+                            });
+                        }
+                    } else if pre_inferred_args.is_none() {
+                        self.infer_expr(&mc.arguments[0]);
+                    }
+                    return None;
+                }
+                "过滤" if mc.arguments.len() == 1 => {
+                    if let Some(AstNode::ClosureExpr(cl)) = mc.arguments.first() {
+                        if pre_inferred_args.is_none() {
+                            let _ = self.check_closure_with_expected(
+                                cl,
+                                &[elem_ty.clone()],
+                                Some(TypeNode::BasicType(BasicType::Bool)),
+                            );
+                        }
+                    } else if pre_inferred_args.is_none() {
+                        self.infer_expr(&mc.arguments[0]);
+                    }
+                    return elem_ty.map(|e| {
+                        TypeNode::ArrayType(ArrayType {
+                            element_type: Box::new(e),
+                            size: None,
+                        })
+                    });
+                }
+                "归约" if mc.arguments.len() == 2 => {
+                    let init_ty = match pre_inferred_args {
+                        Some(ref pre) => pre.first().cloned().flatten(),
+                        None => self.infer_expr(&mc.arguments[0]),
+                    };
+                    if let Some(AstNode::ClosureExpr(cl)) = mc.arguments.get(1) {
+                        if pre_inferred_args.is_none() {
+                            let _ = self.check_closure_with_expected(
+                                cl,
+                                &[init_ty.clone(), elem_ty],
+                                init_ty.clone(),
+                            );
+                        }
+                    } else if pre_inferred_args.is_none() {
+                        self.infer_expr(&mc.arguments[1]);
+                    }
+                    return init_ty;
+                }
+                _ => {}
+            }
+        }
+
+        // 查找结构体方法签名（含通过类型别名附加的方法），用于向闭包实参注入期望类型
+        let struct_method_overloads: Option<Vec<FnSig>> = match &obj_ty {
+            Some(TypeNode::CustomType(nm)) => {
+                if let Some(v) = self.type_methods.get(&(nm.clone(), method.to_string())) {
+                    Some(v.clone())
+                } else {
+                    self.type_methods.iter().find_map(|((ty, m), v)| {
+                        if m == method
+                            && matches!(
+                                self.resolve_type_node(&TypeNode::CustomType(ty.clone())),
+                                Some(TypeNode::CustomType(resolved)) if resolved == *nm
+                            )
+                        {
+                            Some(v.clone())
+                        } else {
+                            None
+                        }
+                    })
+                }
+            }
+            _ => None,
+        };
+        let expected_method_sig: Option<FnSig> = struct_method_overloads.as_ref().and_then(|ov| {
+            let n = mc.arguments.len();
+            let mut matched = ov.iter().filter(|s| s.accepts_arity(n));
+            match (matched.next(), matched.next()) {
+                (Some(sig), None) => Some(sig.clone()),
+                _ => None,
+            }
+        });
+        let arg_tys: Vec<Inferred> = pre_inferred_args.unwrap_or_else(|| {
+            self.infer_call_args_with_sig(&mc.arguments, expected_method_sig.as_ref())
+        });
+
         match obj_ty {
             Some(TypeNode::DictType(d)) => match method {
                 "包含" | "存在" | "删除" => Some(TypeNode::BasicType(BasicType::Bool)),
@@ -809,10 +1032,9 @@ impl UnitChecker {
                 "获取" => self.resolve_type_node(&d.value_type),
                 _ => None,
             },
-            Some(TypeNode::CustomType(nm)) => {
-                match self.type_methods.get(&(nm, method.to_string())) {
+            Some(TypeNode::CustomType(_)) => {
+                match struct_method_overloads {
                     Some(overloads) => {
-                        let overloads = overloads.clone();
                         let n = mc.arguments.len();
                         // 本单元声明的方法：元数有把握可查（默认值/变参已计入）
                         if !overloads.iter().any(|s| s.accepts_arity(n)) {
@@ -872,17 +1094,17 @@ impl UnitChecker {
             }
             // 可增长数组：`甲.弹出()` → 元素类型（`添加` 无返回值，沉默即可）
             Some(TypeNode::ArrayType(at)) if method == "弹出" && mc.arguments.is_empty() => {
-                Some(*at.element_type)
+                self.resolve_type_node(&at.element_type)
             }
-            // 原生字符串 SVO 方法
+            // 原生字符串 SVO 规范方法
             Some(TypeNode::BasicType(BasicType::String)) => match method {
-                "包含" | "前缀" | "开头是" | "后缀" | "结尾是" | "为空" => {
+                "包含" | "开头是" | "结尾是" | "为空" => {
                     Some(TypeNode::BasicType(BasicType::Bool))
                 }
                 "查找" | "字节查找" | "长度" | "字节数" | "字数" => {
                     Some(TypeNode::BasicType(BasicType::Int))
                 }
-                "替换" | "去空白" | "转大写" | "转小写" | "取字" | "第几字" | "取单字" | "从字" => {
+                "替换" | "去空白" | "转大写" | "转小写" | "取字" => {
                     Some(TypeNode::BasicType(BasicType::String))
                 }
                 "切分" | "字符数组" => Some(TypeNode::ArrayType(ArrayType {
@@ -1172,7 +1394,8 @@ impl UnitChecker {
             }
         }
 
-        Some(TypeNode::CustomType(sl.struct_name.clone()))
+        self.resolve_type_node(&TypeNode::CustomType(sl.struct_name.clone()))
+            .or_else(|| Some(TypeNode::CustomType(sl.struct_name.clone())))
     }
 
     /// Check that a `匹配` expression used in a value-consuming position actually

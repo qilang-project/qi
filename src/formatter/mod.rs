@@ -4,10 +4,9 @@
 //!
 //! 格式化器只调整空白（缩进、行尾空白、连续空行），**绝不改动任何非空白内容**：
 //!
-//! - 不基于 AST 重打印。编译器 AST 不携带注释（lexer 直接丢弃）、不区分
-//!   `类型`/`结构体` 声明风格、不保留 `导入 模块::{项1, 项2}` 的选择性导入
-//!   原文，且部分节点（如 Go 风格接收者方法 `函数 (自身 类型) 名()`）无法
-//!   无损还原。基于 AST 重打印必然吞注释、改写声明风格，甚至丢代码。
+//! - 不基于 AST 重打印。编译器 AST 不携带注释（lexer 直接丢弃）、不保留
+//!   `导入 模块::{项1, 项2}` 的选择性导入原文与行内排版。基于 AST 重打印
+//!   必然吞注释、改写排版，甚至丢代码。
 //! - 逐行处理：不合并行、不拆分行，`;` 永远跟随其语句。
 //! - 通过轻量词法扫描（识别字符串、字符字面量、行注释、可嵌套块注释）
 //!   统计花括号/圆括号深度，仅据此重排行首缩进。
@@ -50,6 +49,19 @@ impl Formatter {
         let mut wrote_any = false;
 
         for raw_line in source.lines() {
+            // 起始于多行反引号原始字符串内部：原样保留，绝不改缩进或吞空行。
+            if depth.in_raw_string {
+                if pending_blank {
+                    out.push('\n');
+                    pending_blank = false;
+                }
+                out.push_str(raw_line);
+                out.push('\n');
+                wrote_any = true;
+                scan_line(raw_line, &mut depth);
+                continue;
+            }
+
             // 起始于块注释内部的行：原样保留（仅去行尾空白），不重排缩进，
             // 以免破坏注释内的对齐/示意图。仍需扫描以更新注释/括号状态
             // （`*/` 之后同一行可能还有代码）。
@@ -181,12 +193,11 @@ fn scan_line(line: &str, depth: &mut DepthState) {
                 i += 2;
                 continue;
             }
-            // 字符串字面量（f"..." 的 f 前缀无需特判，引号处理一致）。
-            // 用编译器同一个扫描器：插值洞里可以写字符串字面量，`"${括("}{")}"`
-            // 是**一个**串。自己按「读到下一个 "」切的话，洞里 "}{" 的括号会被当成
-            // 代码计进缩进深度，后面整片代码缩进全乱（内容不丢，但格式化结果是错的）。
+            // 字符串字面量。用编译器同一个扫描器：插值洞里可以嵌套字符串字面量，
+            // `"外 ${"内 ${x}"}"` / `"${括("}{")}"` / `"￥{...}"` 都是**一个**串。
+            // 自己按「读到下一个 "」切的话，洞里 "}{" 的括号会被当成代码计进缩进深度。
             '"' => {
-                i = crate::parser::quoted_string_end(&chars, i);
+                i = crate::parser::ascii_quoted_string_end_cn(&chars, i);
                 continue;
             }
             '“' => {
@@ -293,22 +304,21 @@ mod tests {
     }
 
     #[test]
-    fn test_type_declaration_style_untouched() {
-        let source = "类型 矩形 {\n浮点数 宽;\n浮点数 高;\n}\n";
+    fn test_struct_declaration_style_untouched() {
+        let source = "结构体 矩形 {\n宽: 浮点数,\n高: 浮点数,\n}\n";
         let result = fmt(source);
-        assert!(result.contains("类型 矩形 {"));
-        assert!(result.contains("    浮点数 宽;"));
-        assert!(!result.contains("结构体"));
+        assert!(result.contains("结构体 矩形 {"));
+        assert!(result.contains("    宽: 浮点数,"));
         assert_whitespace_only_change(source);
     }
 
     #[test]
-    fn test_receiver_method_untouched() {
-        // Go 风格接收者方法：绝不允许被占位符替换
-        let source = "函数 (自身 矩形) 面积(): 浮点数 {\n返回 自身.宽 * 自身.高;\n}\n";
+    fn test_impl_method_untouched() {
+        // 实现块方法：行内写法与缩进原样保留
+        let source = "实现 矩形 {\n函数 面积(): 浮点数 {\n返回 自身.宽 * 自身.高;\n}\n}\n";
         let result = fmt(source);
-        assert!(result.contains("函数 (自身 矩形) 面积(): 浮点数 {"));
-        assert!(result.contains("    返回 自身.宽 * 自身.高;"));
+        assert!(result.contains("    函数 面积(): 浮点数 {"));
+        assert!(result.contains("        返回 自身.宽 * 自身.高;"));
         assert!(!result.contains("/*"));
         assert_whitespace_only_change(source);
         assert_idempotent(source);
@@ -368,5 +378,85 @@ mod tests {
         let result = Formatter::new().format_file(source);
         assert!(result.is_ok());
         assert_whitespace_only_change(source);
+    }
+
+    #[test]
+    fn test_v3_loops_format() {
+        let source = "函数 入口() {\n遍历 列表 取 项 {\n打印行(项)\n}\n遍历 表 取 (键, 值) {\n打印行(\"${键}=${值}\")\n}\n只要 计 < 10 {\n计 += 1\n}\n循环 {\n跳出\n}\n}\n";
+        let out = fmt(source);
+        assert!(
+            out.contains("    遍历 列表 取 项 {\n        打印行(项)\n    }"),
+            "{out}"
+        );
+        assert!(
+            out.contains("    遍历 表 取 (键, 值) {\n        打印行(\"${键}=${值}\")\n    }"),
+            "{out}"
+        );
+        assert!(
+            out.contains("    只要 计 < 10 {\n        计 += 1\n    }"),
+            "{out}"
+        );
+        assert!(out.contains("    循环 {\n        跳出\n    }"), "{out}");
+        assert_whitespace_only_change(source);
+        assert_idempotent(source);
+    }
+
+    #[test]
+    fn test_v3_select_format() {
+        let source = "函数 入口() {\n选择 {\n变量 值 = <-甲道 => {\n打印行(值)\n}\n超时(100) => {\n打印行(\"超时\")\n}\n默认 => 打印行(\"默认\"),\n}\n}\n";
+        let out = fmt(source);
+        assert!(
+            out.contains(
+                "    选择 {\n        变量 值 = <-甲道 => {\n            打印行(值)\n        }\n"
+            ),
+            "{out}"
+        );
+        assert!(
+            out.contains("        超时(100) => {\n            打印行(\"超时\")\n        }\n"),
+            "{out}"
+        );
+        assert!(
+            out.contains("        默认 => 打印行(\"默认\"),\n    }\n"),
+            "{out}"
+        );
+        assert_whitespace_only_change(source);
+        assert_idempotent(source);
+    }
+
+    #[test]
+    fn test_v3_type_alias_and_impl_blocks_format() {
+        let source = "类型 用户号 = 整数\n结构体 客人 {\n姓名: 字符串,\n}\n实现 客人 {\n函数 改名(新名: 字符串) {\n自身的姓名 = 新名\n}\n}\n为 客人 实现 可问候 {\n函数 问候(): 字符串 => \"你好，${自身的姓名}\"\n}\n";
+        let out = fmt(source);
+        assert!(out.contains("类型 用户号 = 整数\n"), "{out}");
+        assert!(
+            out.contains(
+                "实现 客人 {\n    函数 改名(新名: 字符串) {\n        自身的姓名 = 新名\n    }\n}\n"
+            ),
+            "{out}"
+        );
+        assert!(
+            out.contains(
+                "为 客人 实现 可问候 {\n    函数 问候(): 字符串 => \"你好，${自身的姓名}\"\n}\n"
+            ),
+            "{out}"
+        );
+        assert_whitespace_only_change(source);
+        assert_idempotent(source);
+    }
+
+    #[test]
+    fn test_v3_nested_interpolation_and_multiline_raw_string() {
+        let source = "函数 入口() {\n变量 甲 = \"外 ${\"内 ${如果 真 { \"{\" } 否则 { \"}\" }}\"}\"\n变量 乙 = `第一行\n  保持缩进\n\n    四格`\n打印行(甲, 乙)\n}\n";
+        let out = fmt(source);
+        assert!(
+            out.contains("    打印行(甲, 乙)\n}"),
+            "嵌套插值与多行原始串不应破坏缩进：\n{out}"
+        );
+        assert!(
+            out.contains("  保持缩进\n\n    四格`"),
+            "多行原始串内部缩进与空行应保留：\n{out}"
+        );
+        assert_whitespace_only_change(source);
+        assert_idempotent(source);
     }
 }

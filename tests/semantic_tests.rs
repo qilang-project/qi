@@ -84,7 +84,7 @@ fn test_if_statement_analysis() {
 
 #[test]
 fn test_while_statement_analysis() {
-    let source = "当 i < 10 { i = i + 1; }";
+    let source = "只要 i < 10 { i = i + 1; }";
     let parser = Parser::new();
     let program = parser.parse_source(source).unwrap();
 

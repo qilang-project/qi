@@ -244,10 +244,15 @@ impl QiCompiler {
     }
 }
 
-/// qilang/target/<profile>/qi → qilang
+/// qilang/target/<profile>/qi → qilang（测试二进制在 target/<profile>/deps/<bin> 多一层）
 fn workspace_root(exe: &Path) -> Option<PathBuf> {
-    exe.parent()
-        .and_then(|p| p.parent())
+    let profile_dir = match exe.parent() {
+        Some(p) if p.file_name().and_then(|n| n.to_str()) == Some("deps") => p.parent()?,
+        Some(p) => p,
+        None => return None,
+    };
+    profile_dir
+        .parent()
         .and_then(|p| p.parent())
         .map(Path::to_path_buf)
 }

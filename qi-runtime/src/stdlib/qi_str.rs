@@ -269,21 +269,33 @@ pub(crate) unsafe fn rc_cstr_as_str<'a>(p: *const c_char) -> &'a str {
     rc_cstr_as_str_opt(p).unwrap_or("")
 }
 
+#[inline(always)]
+fn can_probe_rc_header(p: *const c_char) -> bool {
+    let addr = p as usize;
+    // RC string data pointers always follow an 8-byte aligned 24-byte BufHeader.
+    // Guard against unaligned non-RC C pointers and pointers within HEADER_SIZE
+    // bytes of a 4 KiB page start (where `p - HEADER_SIZE` could cross into an
+    // unmapped guard page on non-RC heap/static C strings).
+    (addr & 7) == 0 && (addr & 0xfff) >= HEADER_SIZE
+}
+
 /// 同 [`rc_cstr_as_str`]，但区分 null / 非法 UTF-8（返回 `None`）。
 /// RC 字符串（`QI_STR_MAGIC`）走 O(1) header 长度且免 UTF-8 复检；非 RC 裸 C 串安全回退 `CStr::from_ptr`。
 ///
 /// # Safety
-/// `p` 必须为 null 或以 NUL 结尾的有效 C 串，且 `p - 24` 可读（RC 串天然满足）。
+/// `p` 必须为 null 或以 NUL 结尾的有效 C 串。
 #[inline(always)]
 pub(crate) unsafe fn rc_cstr_as_str_opt<'a>(p: *const c_char) -> Option<&'a str> {
     if p.is_null() {
         return None;
     }
-    let h = header_of(p as *const u8);
-    if (*h).magic == QI_STR_MAGIC {
-        let len = (*h).capacity.max(0) as usize;
-        let bytes = std::slice::from_raw_parts(p as *const u8, len);
-        return Some(std::str::from_utf8_unchecked(bytes));
+    if can_probe_rc_header(p) {
+        let h = header_of(p as *const u8);
+        if (*h).magic == QI_STR_MAGIC {
+            let len = (*h).capacity.max(0) as usize;
+            let bytes = std::slice::from_raw_parts(p as *const u8, len);
+            return Some(std::str::from_utf8_unchecked(bytes));
+        }
     }
     CStr::from_ptr(p).to_str().ok()
 }
@@ -297,10 +309,12 @@ pub(crate) unsafe fn rc_cstr_as_bytes_opt<'a>(p: *const c_char) -> Option<&'a [u
     if p.is_null() {
         return None;
     }
-    let h = header_of(p as *const u8);
-    if (*h).magic == QI_STR_MAGIC {
-        let len = (*h).capacity.max(0) as usize;
-        return Some(std::slice::from_raw_parts(p as *const u8, len));
+    if can_probe_rc_header(p) {
+        let h = header_of(p as *const u8);
+        if (*h).magic == QI_STR_MAGIC {
+            let len = (*h).capacity.max(0) as usize;
+            return Some(std::slice::from_raw_parts(p as *const u8, len));
+        }
     }
     Some(CStr::from_ptr(p).to_bytes())
 }
@@ -829,5 +843,29 @@ mod tests {
         assert!(st.ends_with('a'));
         assert!(st.chars().any(|c| c == '\u{FFFD}'));
         drop_str(s);
+    }
+
+    #[test]
+    fn rc_cstr_as_str_opt_handles_unaligned_and_page_start_cstr() {
+        // Unaligned C string falls back to CStr without reading BufHeader.
+        let buf = [b'x', b'h', b'i', 0u8];
+        let unaligned = unsafe { buf.as_ptr().add(1) as *const c_char };
+        assert_eq!(unsafe { rc_cstr_as_str_opt(unaligned) }, Some("hi"));
+        assert_eq!(unsafe { rc_cstr_as_bytes_opt(unaligned) }, Some(&b"hi"[..]));
+
+        // Page-aligned allocation (offset 0 mod 4096): `p - 24` must not be probed.
+        let page_layout = Layout::from_size_align(4096, 4096).unwrap();
+        let page_ptr = unsafe { alloc(page_layout) };
+        assert!(!page_ptr.is_null());
+        unsafe {
+            std::ptr::copy_nonoverlapping(b"page\0".as_ptr(), page_ptr, 5);
+            assert!(!can_probe_rc_header(page_ptr as *const c_char));
+            assert_eq!(rc_cstr_as_str_opt(page_ptr as *const c_char), Some("page"));
+            assert_eq!(
+                rc_cstr_as_bytes_opt(page_ptr as *const c_char),
+                Some(&b"page"[..])
+            );
+            dealloc(page_ptr, page_layout);
+        }
     }
 }

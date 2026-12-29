@@ -45,6 +45,11 @@ pub fn static_analyze(programs: &[Program]) -> Result<StaticDiag, String> {
     }
     for p in programs {
         backend_val.set_current_pkg(p.package_name.clone());
+        backend_val.register_type_aliases(p)?;
+    }
+    backend_val.symbol.validate_type_aliases()?;
+    for p in programs {
+        backend_val.set_current_pkg(p.package_name.clone());
         backend_val.register_struct_names(p)?;
     }
     for p in programs {

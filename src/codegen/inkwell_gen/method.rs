@@ -57,11 +57,11 @@ impl<'ctx> CodegenBackend<'ctx> {
         Ok(())
     }
 
-    /// 解析方法接收者结构体：索引 + 声明包（符号名用）。解析不到 → 编译报错。
+    /// 解析方法接收者结构体：索引 + 声明包 + 规范结构体名（支持类型别名实现，符号名始终按真实结构体名生成）。
     pub(super) fn resolve_method_receiver(
         &self,
         m: &MethodDeclaration,
-    ) -> Result<(u32, Option<String>), String> {
+    ) -> Result<(u32, Option<String>, String), String> {
         let idx = self.symbol.struct_index(&m.receiver_type).ok_or_else(|| {
             format!(
                 "方法 {} 的接收者类型解析失败：{}",
@@ -69,8 +69,12 @@ impl<'ctx> CodegenBackend<'ctx> {
                 self.symbol.struct_resolve_error(&m.receiver_type)
             )
         })?;
-        let pkg = self.symbol.struct_info(idx).and_then(|s| s.pkg.clone());
-        Ok((idx, pkg))
+        let (pkg, name) = self
+            .symbol
+            .struct_info(idx)
+            .map(|s| (s.pkg.clone(), s.name.clone()))
+            .unwrap_or_else(|| (None, m.receiver_type.clone()));
+        Ok((idx, pkg, name))
     }
 
     /// 声明单个方法的 LLVM 原型，并把签名（不含接收者）存入符号表。
@@ -78,7 +82,7 @@ impl<'ctx> CodegenBackend<'ctx> {
         &mut self,
         m: &MethodDeclaration,
     ) -> Result<FunctionValue<'ctx>, String> {
-        let (recv_idx, recv_pkg) = self.resolve_method_receiver(m)?;
+        let (recv_idx, recv_pkg, recv_name) = self.resolve_method_receiver(m)?;
         let param_types: Vec<QiType> = m
             .parameters
             .iter()
@@ -113,7 +117,7 @@ impl<'ctx> CodegenBackend<'ctx> {
 
         let sym = method_symbol(
             recv_pkg.as_deref(),
-            &m.receiver_type,
+            &recv_name,
             &m.method_name,
             m.parameters.len(),
         );
@@ -131,10 +135,10 @@ impl<'ctx> CodegenBackend<'ctx> {
 
     /// 生成方法体：接收者 `自身` 作为结构体指针局部变量。
     fn emit_method_body(&mut self, m: &MethodDeclaration) -> Result<(), String> {
-        let (recv_idx, recv_pkg) = self.resolve_method_receiver(m)?;
+        let (recv_idx, recv_pkg, recv_name) = self.resolve_method_receiver(m)?;
         let sym = method_symbol(
             recv_pkg.as_deref(),
-            &m.receiver_type,
+            &recv_name,
             &m.method_name,
             m.parameters.len(),
         );
@@ -197,15 +201,8 @@ impl<'ctx> CodegenBackend<'ctx> {
             .build_store(recv_ptr, recv_arg)
             .map_err(|e| e.to_string())?;
         // ARC：若方法体可证明只借用接收者（无覆写、无别名释放风险），跳过 retain/release
-        // `自己` / `自身` 互为别名，检查借用安全性时两名字一起算。
-        let recv_alias: Option<&str> = match m.receiver_name.as_str() {
-            "自己" if !m.parameters.iter().any(|p| p.name == "自身") => Some("自身"),
-            "自身" if !m.parameters.iter().any(|p| p.name == "自己") => Some("自己"),
-            _ => None,
-        };
         if self.arc_enabled()
             && super::ownership::body_can_borrow_rc_param(&m.body, &m.receiver_name)
-            && recv_alias.is_none_or(|a| super::ownership::body_can_borrow_rc_param(&m.body, a))
         {
             self.weak_locals.insert(m.receiver_name.clone());
         } else {
@@ -215,13 +212,6 @@ impl<'ctx> CodegenBackend<'ctx> {
         self.var_table
             .insert(m.receiver_name.clone(), (recv_ptr, recv_type));
         self.symbol.declare_var(&m.receiver_name, recv_type);
-        if let Some(alias) = recv_alias {
-            // 别名共享同一槽指针，标为 weak 避免出口二次释放
-            self.weak_locals.insert(alias.to_string());
-            self.var_table
-                .insert(alias.to_string(), (recv_ptr, recv_type));
-            self.symbol.declare_var(alias, recv_type);
-        }
 
         // 其余形参
         for (i, p) in m.parameters.iter().enumerate() {
@@ -383,7 +373,7 @@ impl<'ctx> CodegenBackend<'ctx> {
         }
         for (i, a) in arguments.iter().enumerate() {
             let (mut v, vt) = self
-                .emit_expr(a)?
+                .emit_with_expected(a, sig.params.get(i).copied())?
                 .ok_or_else(|| "方法实参无值".to_string())?;
             // ARC：实参借用传递，OWNED RC 临时调用后释放。结构体/数组要求
             // 形参声明类型也是 RC（否则被调方不套 retain 纪律 —— 保守不释放）。
@@ -482,7 +472,7 @@ pub(super) fn collect_methods(
                                 continue; // 已覆盖
                             }
                             out.push(MethodDeclaration {
-                                receiver_name: "自己".to_string(),
+                                receiver_name: "自身".to_string(),
                                 receiver_type: imp.target_type.clone(),
                                 is_receiver_mutable: false,
                                 method_name: tm.name.clone(),

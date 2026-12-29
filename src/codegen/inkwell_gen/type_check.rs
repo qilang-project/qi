@@ -179,6 +179,10 @@ pub struct SymbolTable {
     enum_key_idx: HashMap<(Option<String>, String), u32>,
     /// 枚举名 → 所有同名索引（无限定名解析 / 歧义诊断用）。
     enum_same_name: HashMap<String, Vec<u32>>,
+    /// 类型别名注册表：(声明包, 别名) → 目标类型 AST。跨包同名各占一条。
+    type_aliases_by_pkg: HashMap<(Option<String>, String), crate::parser::ast::TypeNode>,
+    /// 类型别名同名表：别名 → 所有 (声明包, 目标类型) 定义。
+    type_aliases_same_name: HashMap<String, Vec<(Option<String>, crate::parser::ast::TypeNode)>>,
     /// destructure 导入映射：(使用方包, 符号名) → 来源包名。
     /// `导入 Web::{应用}` 让 使用方 里裸名 `应用` 优先解析到 Web 包
     /// （结构体与函数共用 —— 跨包同名符号靠它消歧）。
@@ -271,6 +275,8 @@ impl SymbolTable {
             enum_def: Vec::new(),
             enum_key_idx: HashMap::new(),
             enum_same_name: HashMap::new(),
+            type_aliases_by_pkg: HashMap::new(),
+            type_aliases_same_name: HashMap::new(),
             sym_imports: HashMap::new(),
             sym_import_ambiguous: HashSet::new(),
             method: HashMap::new(),
@@ -398,8 +404,8 @@ impl SymbolTable {
         {
             return true;
         }
-        // 特性名也可被导入
-        if self.trait_def.contains_key(name) {
+        // 特性名与类型别名也可被导入
+        if self.trait_def.contains_key(name) || self.type_aliases_same_name.contains_key(name) {
             return true;
         }
         false
@@ -749,15 +755,194 @@ impl SymbolTable {
         None
     }
 
-    /// 按名字解析结构体索引（带包上下文；支持 `包名.结构体` / `别名.结构体` 限定名）：
+    // ───────────────────────── 类型别名注册与解析 ─────────────────────────
+
+    /// 登记一个类型别名（按 (包, 名字) 幂等；同包重复定义且目标不同 → 编译报错）。
+    pub fn register_type_alias(
+        &mut self,
+        pkg: Option<String>,
+        name: String,
+        target: crate::parser::ast::TypeNode,
+    ) -> Result<(), String> {
+        let key = (pkg.clone(), name.clone());
+        if let Some(prev) = self.type_aliases_by_pkg.get(&key) {
+            if prev != &target {
+                return Err(format!(
+                    "类型别名 {} 在包 {} 中重复定义且目标类型不一致",
+                    name,
+                    pkg.as_deref().unwrap_or("(无包)")
+                ));
+            }
+            return Ok(());
+        }
+        self.type_aliases_by_pkg.insert(key, target.clone());
+        self.type_aliases_same_name
+            .entry(name)
+            .or_default()
+            .push((pkg, target));
+        Ok(())
+    }
+
+    /// 按名字（支持 `包.别名` / `别名`）查找类型别名，返回 `(声明包, 目标 TypeNode)`。
+    pub fn lookup_type_alias(
+        &self,
+        name: &str,
+    ) -> Option<(Option<String>, crate::parser::ast::TypeNode)> {
+        self.lookup_type_alias_in_pkg(name, self.current_pkg.as_deref())
+    }
+
+    fn lookup_type_alias_in_pkg(
+        &self,
+        name: &str,
+        pkg_ctx: Option<&str>,
+    ) -> Option<(Option<String>, crate::parser::ast::TypeNode)> {
+        if let Some((qual, bare)) = name.rsplit_once('.') {
+            let cands = self.pkg_qualifier_candidates(qual);
+            for c in &cands {
+                if let Some(t) = self
+                    .type_aliases_by_pkg
+                    .get(&(Some(c.clone()), bare.to_string()))
+                {
+                    return Some((Some(c.clone()), t.clone()));
+                }
+            }
+            for c in &cands {
+                let prefix = format!("{}.", c);
+                let mut matched: Option<(Option<String>, crate::parser::ast::TypeNode)> = None;
+                let mut ambiguous = false;
+                for ((pkg_opt, aname), target) in &self.type_aliases_by_pkg {
+                    if aname == bare {
+                        if let Some(pkg) = pkg_opt {
+                            if pkg.starts_with(&prefix) {
+                                if matched.is_some() {
+                                    ambiguous = true;
+                                    break;
+                                }
+                                matched = Some((pkg_opt.clone(), target.clone()));
+                            }
+                        }
+                    }
+                }
+                if !ambiguous {
+                    if let Some(found) = matched {
+                        return Some(found);
+                    }
+                }
+            }
+            return match self.type_aliases_same_name.get(bare).map(|v| v.as_slice()) {
+                Some([unique]) => Some(unique.clone()),
+                _ => None,
+            };
+        }
+        let key = (pkg_ctx.map(|s| s.to_string()), name.to_string());
+        if let Some(t) = self.type_aliases_by_pkg.get(&key) {
+            return Some((key.0, t.clone()));
+        }
+        if pkg_ctx == self.current_pkg.as_deref() {
+            for src in self.import_source_candidates(name) {
+                if let Some(t) = self
+                    .type_aliases_by_pkg
+                    .get(&(Some(src.clone()), name.to_string()))
+                {
+                    return Some((Some(src), t.clone()));
+                }
+            }
+        }
+        match self.type_aliases_same_name.get(name).map(|v| v.as_slice()) {
+            Some([unique]) => Some(unique.clone()),
+            _ => None,
+        }
+    }
+
+    /// 校验全部已登记的类型别名无循环定义（例如 `类型 A = B; 类型 B = A;` 或 `类型 A = 数组<A>;`）。
+    pub fn validate_type_aliases(&self) -> Result<(), String> {
+        let mut keys: Vec<(Option<String>, String)> =
+            self.type_aliases_by_pkg.keys().cloned().collect();
+        keys.sort();
+        for (pkg, name) in keys {
+            let mut path: Vec<(Option<String>, String)> = vec![(pkg.clone(), name.clone())];
+            if let Some(target) = self.type_aliases_by_pkg.get(&(pkg.clone(), name.clone())) {
+                self.check_alias_cycle(target, pkg.as_deref(), &mut path)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn check_alias_cycle(
+        &self,
+        t: &crate::parser::ast::TypeNode,
+        pkg_ctx: Option<&str>,
+        path: &mut Vec<(Option<String>, String)>,
+    ) -> Result<(), String> {
+        use crate::parser::ast::TypeNode;
+        match t {
+            TypeNode::CustomType(name) => {
+                if let Some((alias_pkg, target)) = self.lookup_type_alias_in_pkg(name, pkg_ctx) {
+                    let bare = name.rsplit('.').next().unwrap_or(name).to_string();
+                    let key = (alias_pkg.clone(), bare);
+                    if let Some(pos) = path.iter().position(|k| k == &key) {
+                        let mut chain: Vec<String> =
+                            path[pos..].iter().map(|(_, n)| n.clone()).collect();
+                        chain.push(key.1);
+                        return Err(format!("类型别名存在循环定义：{}", chain.join(" -> ")));
+                    }
+                    path.push(key);
+                    self.check_alias_cycle(&target, alias_pkg.as_deref(), path)?;
+                    path.pop();
+                }
+            }
+            TypeNode::ArrayType(a) => self.check_alias_cycle(&a.element_type, pkg_ctx, path)?,
+            TypeNode::ListType(l) => self.check_alias_cycle(&l.element_type, pkg_ctx, path)?,
+            TypeNode::SetType(s) => self.check_alias_cycle(&s.element_type, pkg_ctx, path)?,
+            TypeNode::DictType(d) => {
+                self.check_alias_cycle(&d.key_type, pkg_ctx, path)?;
+                self.check_alias_cycle(&d.value_type, pkg_ctx, path)?;
+            }
+            TypeNode::ChannelType(c) => self.check_alias_cycle(&c.element_type, pkg_ctx, path)?,
+            TypeNode::PointerType(p) => self.check_alias_cycle(&p.target_type, pkg_ctx, path)?,
+            TypeNode::RefType(r) => self.check_alias_cycle(&r.target_type, pkg_ctx, path)?,
+            TypeNode::FutureType(inner) => self.check_alias_cycle(inner, pkg_ctx, path)?,
+            TypeNode::OptionType(o) => self.check_alias_cycle(&o.inner_type, pkg_ctx, path)?,
+            TypeNode::ResultType(r) => {
+                self.check_alias_cycle(&r.ok_type, pkg_ctx, path)?;
+                self.check_alias_cycle(&r.err_type, pkg_ctx, path)?;
+            }
+            TypeNode::GenericType(g) => {
+                for a in &g.type_arguments {
+                    self.check_alias_cycle(a, pkg_ctx, path)?;
+                }
+            }
+            TypeNode::FnType(f) => {
+                for p in &f.parameters {
+                    self.check_alias_cycle(p, pkg_ctx, path)?;
+                }
+                self.check_alias_cycle(&f.return_type, pkg_ctx, path)?;
+            }
+            TypeNode::TupleType(elems) => {
+                for e in elems {
+                    self.check_alias_cycle(e, pkg_ctx, path)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// 按名字解析结构体索引（带包上下文；支持 `包名.结构体` / `别名.结构体` 限定名，以及指向结构体的类型别名）：
     /// 0) 若含 `.` 限定前缀，先按限定包/别名精确消歧；
     /// 1) 当前包自己声明的；
     /// 2) 当前包 destructure 导入的来源包声明的；
-    /// 3) 全局唯一同名的。
+    /// 3) 全局唯一同名的；
+    /// 4) 若未直接命中但同名类型别名指向结构体，则递归解析别名目标结构体。
     ///
     /// 多包同名且无法定位 → None（调用处报编译错误，见 结构体解析错误）——
     /// 宁报错不静默选错。
     pub fn struct_index(&self, name: &str) -> Option<u32> {
+        let mut visited = HashSet::new();
+        self.struct_index_in_pkg(name, self.current_pkg.as_deref(), &mut visited)
+    }
+
+    fn struct_index_direct(&self, name: &str, pkg_ctx: Option<&str>) -> Option<u32> {
         if let Some((qual, bare)) = name.rsplit_once('.') {
             let cands = self.pkg_qualifier_candidates(qual);
             for c in &cands {
@@ -797,20 +982,50 @@ impl SymbolTable {
                 _ => None,
             };
         }
-        let key = (self.current_pkg.clone(), name.to_string());
+        let key = (pkg_ctx.map(|s| s.to_string()), name.to_string());
         if let Some(idx) = self.struct_key_idx.get(&key) {
             return Some(*idx);
         }
         // 模块路径 ≠ 真实包名（见 导入来源候选），全路径/各段逐个试
-        for src in self.import_source_candidates(name) {
-            if let Some(idx) = self.struct_key_idx.get(&(Some(src), name.to_string())) {
-                return Some(*idx);
+        if pkg_ctx == self.current_pkg.as_deref() {
+            for src in self.import_source_candidates(name) {
+                if let Some(idx) = self.struct_key_idx.get(&(Some(src), name.to_string())) {
+                    return Some(*idx);
+                }
             }
         }
         match self.struct_same_name.get(name).map(|v| v.as_slice()) {
             Some([unique]) => Some(*unique),
             _ => None,
         }
+    }
+
+    fn struct_index_in_pkg(
+        &self,
+        name: &str,
+        pkg_ctx: Option<&str>,
+        visited: &mut HashSet<(Option<String>, String)>,
+    ) -> Option<u32> {
+        if let Some(idx) = self.struct_index_direct(name, pkg_ctx) {
+            return Some(idx);
+        }
+        if let Some((alias_pkg, target)) = self.lookup_type_alias_in_pkg(name, pkg_ctx) {
+            let bare = name.rsplit('.').next().unwrap_or(name).to_string();
+            if !visited.insert((alias_pkg.clone(), bare)) {
+                return None;
+            }
+            match target {
+                crate::parser::ast::TypeNode::CustomType(target_name)
+                | crate::parser::ast::TypeNode::StructType(crate::parser::ast::StructType {
+                    name: target_name,
+                    ..
+                }) => {
+                    return self.struct_index_in_pkg(&target_name, alias_pkg.as_deref(), visited);
+                }
+                _ => {}
+            }
+        }
+        None
     }
 
     /// 只查**当前包自己声明**的结构体（字段解析第二趟用：声明必然属于本包）。
@@ -1078,19 +1293,19 @@ impl SymbolTable {
                     payload: vec![elem],
                 },
                 EnumVariantInfo {
-                    name: "无".to_string(),
+                    name: "没有".to_string(),
                     tag: 1,
                     payload: vec![],
                 },
             ],
             "结果" => vec![
                 EnumVariantInfo {
-                    name: "成".to_string(),
+                    name: "成功".to_string(),
                     tag: 0,
                     payload: vec![elem],
                 },
                 EnumVariantInfo {
-                    name: "败".to_string(),
+                    name: "失败".to_string(),
                     tag: 1,
                     payload: vec![QiType::String],
                 },
@@ -1290,39 +1505,66 @@ impl SymbolTable {
         ))
     }
 
-    /// 解析类型注解为 Qi 类型，自定义类型解析成 结构体(idx)，函数类型解析成 函数值(idx)。
-    /// 需 &mut 因为函数类型会登记新签名。
+    /// 解析类型注解为 Qi 类型，自定义类型依次查类型参数 → 类型别名 → 结构体(idx) → 枚举，
+    /// 函数类型解析成 函数值(idx)。需 &mut 因为函数类型与泛型单态化会登记新签名/实例。
     pub fn resolve_type(&mut self, t: &crate::parser::ast::TypeNode) -> QiType {
+        let mut visited = HashSet::new();
+        self.resolve_type_with_visited(t, &mut visited)
+    }
+
+    fn resolve_type_with_visited(
+        &mut self,
+        t: &crate::parser::ast::TypeNode,
+        visited: &mut HashSet<(Option<String>, String)>,
+    ) -> QiType {
         use crate::parser::ast::TypeNode;
         match t {
             // 选项<T> / 结果<T>：按需单态实例化 → 装箱枚举(idx)。注解是规则①②③的定型来源。
             TypeNode::OptionType(ot) => {
-                let elem = self.resolve_type(&ot.inner_type);
+                let elem = self.resolve_type_with_visited(&ot.inner_type, visited);
                 self.instantiate_param_enum("选项", &[elem])
                     .map(QiType::BoxedEnum)
                     .unwrap_or(QiType::Unknown)
             }
             TypeNode::ResultType(rt) => {
                 // 错误类型固定字符串（v1），只取成功类型 T
-                let ok = self.resolve_type(&rt.ok_type);
+                let ok = self.resolve_type_with_visited(&rt.ok_type, visited);
                 self.instantiate_param_enum("结果", &[ok])
                     .map(QiType::BoxedEnum)
                     .unwrap_or(QiType::Unknown)
             }
             TypeNode::CustomType(name)
-            | TypeNode::StructType(crate::parser::ast::StructType { name, .. }) => self
+            | TypeNode::StructType(crate::parser::ast::StructType { name, .. }) => {
                 // 泛型体内的 T：先查类型参数绑定（实例体生成/模板实例化期间压栈）
-                .lookup_type_param(name)
-                .or_else(|| self.struct_index(name).map(QiType::Struct))
-                .or_else(|| self.enum_qi_type(name))
-                .unwrap_or(QiType::Unknown),
+                if let Some(tp) = self.lookup_type_param(name) {
+                    return tp;
+                }
+                // 再查类型别名（防环 + 切到别名声明包上下文递归解析）
+                if let Some((alias_pkg, target)) = self.lookup_type_alias(name) {
+                    let bare = name.rsplit('.').next().unwrap_or(name).to_string();
+                    let key = (alias_pkg.clone(), bare);
+                    if visited.insert(key.clone()) {
+                        let old_pkg = self.current_pkg.clone();
+                        self.current_pkg = alias_pkg;
+                        let resolved = self.resolve_type_with_visited(&target, visited);
+                        self.current_pkg = old_pkg;
+                        visited.remove(&key);
+                        return resolved;
+                    }
+                    return QiType::Unknown;
+                }
+                self.struct_index(name)
+                    .map(QiType::Struct)
+                    .or_else(|| self.enum_qi_type(name))
+                    .unwrap_or(QiType::Unknown)
+            }
             // 用户泛型类型注解：对<整数> / 盒装<字符串> / 嵌套 盒装<对<整数> >
             // 递归解析实参后按模板种类单态实例化。解析失败 → 未知（调用处报错）。
             TypeNode::GenericType(g) => {
                 let args: Vec<QiType> = g
                     .type_arguments
                     .iter()
-                    .map(|t| self.resolve_type(t))
+                    .map(|t| self.resolve_type_with_visited(t, visited))
                     .collect();
                 self.instantiate_param_type(&g.base_type, &args)
                     .unwrap_or(QiType::Unknown)
@@ -1331,15 +1573,20 @@ impl SymbolTable {
                 self.enum_qi_type(name).unwrap_or(QiType::Unknown)
             }
             TypeNode::FnType(ft) => {
-                let params: Vec<QiType> =
-                    ft.parameters.iter().map(|p| self.resolve_type(p)).collect();
-                let ret = self.resolve_type(&ft.return_type);
+                let params: Vec<QiType> = ft
+                    .parameters
+                    .iter()
+                    .map(|p| self.resolve_type_with_visited(p, visited))
+                    .collect();
+                let ret = self.resolve_type_with_visited(&ft.return_type, visited);
                 let idx = self.register_fn_value_sig(FnSignature { params, ret });
                 QiType::FnValue(idx)
             }
             // 数组<T>：元素类型定型 → 数组(元素)
             TypeNode::ArrayType(at) => {
-                let elem = super::types::ElemType::from_scalar(self.resolve_type(&at.element_type));
+                let elem = super::types::ElemType::from_scalar(
+                    self.resolve_type_with_visited(&at.element_type, visited),
+                );
                 QiType::Array(elem)
             }
             TypeNode::BasicType(crate::parser::ast::BasicType::Array) => {
@@ -1347,27 +1594,126 @@ impl SymbolTable {
             }
             // 字典<K, V>：键值元素类型定型 → 字典(id)
             TypeNode::DictType(dt) => {
-                let k = super::types::ElemType::from_scalar(self.resolve_type(&dt.key_type));
-                let v = super::types::ElemType::from_scalar(self.resolve_type(&dt.value_type));
+                let k = super::types::ElemType::from_scalar(
+                    self.resolve_type_with_visited(&dt.key_type, visited),
+                );
+                let v = super::types::ElemType::from_scalar(
+                    self.resolve_type_with_visited(&dt.value_type, visited),
+                );
                 QiType::dict_type(k, v)
             }
             // 通道<T>：句柄指针 + 元素类型（收发两端据元素类型做 i64 位模式装/还原）
             TypeNode::ChannelType(ct) => {
-                let elem = super::types::ElemType::from_scalar(self.resolve_type(&ct.element_type));
+                let elem = super::types::ElemType::from_scalar(
+                    self.resolve_type_with_visited(&ct.element_type, visited),
+                );
                 QiType::Channel(elem)
             }
             // 未来<T>：eager future 句柄，内部类型 T 记进 Qi类型::未来
             TypeNode::FutureType(inner) => QiType::Future(super::types::ElemType::from_scalar(
-                self.resolve_type(inner),
+                self.resolve_type_with_visited(inner, visited),
             )),
             // 轻量元组 `(T1, T2, ...)`：按元素类型列表驻留为匿名结构体（字段名 "0", "1", ...）
             TypeNode::TupleType(elems) => {
-                let resolved: Vec<QiType> = elems.iter().map(|e| self.resolve_type(e)).collect();
+                let resolved: Vec<QiType> = elems
+                    .iter()
+                    .map(|e| self.resolve_type_with_visited(e, visited))
+                    .collect();
                 let idx = self.intern_tuple_struct(&resolved);
                 QiType::Struct(idx)
             }
             _ => QiType::from_annotation(t),
         }
+    }
+
+    /// 中文属格单层方法调用解析：`客人的简介()` / `自身的介绍()` / `文本的去空白()` / `列表的添加(1)`。
+    /// 仅在精确函数名/变量/标准库函数均未命中时作为兜底调用，避免误伤普通含 `的` 的函数名。
+    /// 返回 `(接收者表达式, 方法名, 返回类型)`。
+    pub fn resolve_possessive_method(
+        &self,
+        name: &str,
+        arg_count: usize,
+        span: crate::lexer::tokens::Span,
+    ) -> Option<(AstNode, String, QiType)> {
+        if !name.contains('的') {
+            return None;
+        }
+        let de_len = '的'.len_utf8();
+        for (pos, ch) in name.char_indices() {
+            if ch != '的' || pos == 0 {
+                continue;
+            }
+            let head = &name[..pos];
+            let method = &name[pos + de_len..];
+            if method.is_empty() {
+                continue;
+            }
+            let Some(root_ty) = self.lookup_var(head) else {
+                continue;
+            };
+            let recv_expr = AstNode::IdentExpr(crate::parser::ast::IdentifierExpression {
+                name: head.to_string(),
+                span,
+            });
+            if let Some(idx) = root_ty.struct_index() {
+                if let Some(sig) = self.lookup_method(idx, method, arg_count) {
+                    return Some((recv_expr, method.to_string(), sig.ret));
+                }
+                if let Some((_, QiType::FnValue(fi))) =
+                    self.struct_info(idx).and_then(|s| s.lookup_field(method))
+                {
+                    let ret = self
+                        .fn_value_sig(fi)
+                        .map(|s| s.ret)
+                        .unwrap_or(QiType::Unknown);
+                    return Some((recv_expr, method.to_string(), ret));
+                }
+            }
+            if root_ty == QiType::String {
+                let ret = match method {
+                    "包含" | "开头是" | "结尾是" | "为空" => Some(QiType::Bool),
+                    "查找" | "字节查找" | "长度" | "字节数" | "字数" => {
+                        Some(QiType::Int)
+                    }
+                    "替换" | "去空白" | "转大写" | "转小写" | "取字" => {
+                        Some(QiType::String)
+                    }
+                    "切分" | "字符数组" => {
+                        Some(QiType::Array(super::types::ElemType::Pointer))
+                    }
+                    _ => None,
+                };
+                if let Some(ret) = ret {
+                    return Some((recv_expr, method.to_string(), ret));
+                }
+            }
+            if let Some(elem) = root_ty.array_elem() {
+                let ret = match method {
+                    "添加" => Some(QiType::Void),
+                    "弹出" => Some(elem.scalar()),
+                    "过滤" => Some(QiType::Array(elem)),
+                    "映射" | "归约" => Some(QiType::Unknown),
+                    _ => None,
+                };
+                if let Some(ret) = ret {
+                    return Some((recv_expr, method.to_string(), ret));
+                }
+            }
+            if let Some((ke, ve)) = root_ty.dict_key_val() {
+                let ret = match method {
+                    "包含" | "存在" | "删除" => Some(QiType::Bool),
+                    "清空" => Some(QiType::Void),
+                    "键" => Some(QiType::Array(ke)),
+                    "值" => Some(QiType::Array(ve)),
+                    "获取" => Some(ve.scalar()),
+                    _ => None,
+                };
+                if let Some(ret) = ret {
+                    return Some((recv_expr, method.to_string(), ret));
+                }
+            }
+        }
+        None
     }
 
     /// 尝试把中文属格标识符（如 `自身的姓名`、`客人的年龄`、`订单的客人的姓名`、
@@ -1527,11 +1873,35 @@ fn annotation_elem_type(
     t: &crate::parser::ast::TypeNode,
     table: &SymbolTable,
 ) -> super::types::ElemType {
+    let mut visited = HashSet::new();
+    annotation_elem_type_in_pkg(t, table, table.current_pkg.as_deref(), &mut visited)
+}
+
+fn annotation_elem_type_in_pkg(
+    t: &crate::parser::ast::TypeNode,
+    table: &SymbolTable,
+    pkg_ctx: Option<&str>,
+    visited: &mut HashSet<(Option<String>, String)>,
+) -> super::types::ElemType {
     use super::types::ElemType;
     use crate::parser::ast::TypeNode;
     match t {
         TypeNode::CustomType(name) => {
-            if let Some(i) = table.struct_index(name) {
+            if let Some(tp) = table.lookup_type_param(name) {
+                return ElemType::from_scalar(tp);
+            }
+            if let Some((alias_pkg, target)) = table.lookup_type_alias_in_pkg(name, pkg_ctx) {
+                let bare = name.rsplit('.').next().unwrap_or(name).to_string();
+                let key = (alias_pkg.clone(), bare);
+                if visited.insert(key.clone()) {
+                    let elem =
+                        annotation_elem_type_in_pkg(&target, table, alias_pkg.as_deref(), visited);
+                    visited.remove(&key);
+                    return elem;
+                }
+                return ElemType::Int;
+            }
+            if let Some(i) = table.struct_index_in_pkg(name, pkg_ctx, visited) {
                 return ElemType::Struct(i);
             }
             match table.enum_qi_type(name) {
@@ -1542,11 +1912,16 @@ fn annotation_elem_type(
         }
         TypeNode::GenericType(_) => ElemType::Pointer,
         // 嵌套数组 `数组<数组<T>>`：递归解析内层元素
-        TypeNode::ArrayType(at) => ElemType::nested(annotation_elem_type(&at.element_type, table)),
+        TypeNode::ArrayType(at) => ElemType::nested(annotation_elem_type_in_pkg(
+            &at.element_type,
+            table,
+            pkg_ctx,
+            visited,
+        )),
         // 嵌套字典 `数组<字典<K, V>>` / `字典<K, 字典<K2, V2>>`
         TypeNode::DictType(dt) => {
-            let k = annotation_elem_type(&dt.key_type, table);
-            let v = annotation_elem_type(&dt.value_type, table);
+            let k = annotation_elem_type_in_pkg(&dt.key_type, table, pkg_ctx, visited);
+            let v = annotation_elem_type_in_pkg(&dt.value_type, table, pkg_ctx, visited);
             ElemType::from_scalar(QiType::dict_type(k, v))
         }
         // 函数值元素 `数组<函数(A): B>` / `字典<K, 函数(A): B>`
@@ -1554,7 +1929,7 @@ fn annotation_elem_type(
             let params: Vec<QiType> = ft
                 .parameters
                 .iter()
-                .map(|p| annotation_elem_type(p, table).scalar())
+                .map(|p| annotation_elem_type_in_pkg(p, table, pkg_ctx, visited).scalar())
                 .collect();
             let ret = if matches!(
                 ft.return_type.as_ref(),
@@ -1562,7 +1937,7 @@ fn annotation_elem_type(
             ) {
                 QiType::Void
             } else {
-                annotation_elem_type(&ft.return_type, table).scalar()
+                annotation_elem_type_in_pkg(&ft.return_type, table, pkg_ctx, visited).scalar()
             };
             table
                 .find_fn_value_sig_index(&FnSignature { params, ret })
@@ -1657,19 +2032,29 @@ fn user_module_method_ret(
     table.lookup_fn_ret(method_name)
 }
 
-/// 推断作为实参传入的函数值或闭包字面量的返回类型（供 `.映射` / `.折叠` 等高阶方法链式类型推断使用）。
-fn infer_callable_ret_type(arg: &AstNode, table: &SymbolTable) -> QiType {
+/// 推断作为实参传入的函数值或闭包字面量的返回类型（供 `.映射` / `.归约` 等高阶方法链式类型推断使用）。
+fn infer_callable_ret_type(
+    arg: &AstNode,
+    expected_params: &[QiType],
+    table: &SymbolTable,
+) -> QiType {
     match arg {
         AstNode::ClosureExpr(cl) => {
             if let Some(ref rt) = cl.return_type {
                 return resolve_type_readonly(rt, table);
             }
             let mut locals: HashMap<String, QiType> = HashMap::new();
-            for p in &cl.parameters {
+            for (i, p) in cl.parameters.iter().enumerate() {
                 let pt = p
                     .type_annotation
                     .as_ref()
                     .map(|t| resolve_type_readonly(t, table))
+                    .or_else(|| {
+                        expected_params
+                            .get(i)
+                            .copied()
+                            .filter(|t| *t != QiType::Unknown)
+                    })
                     .unwrap_or(QiType::Int);
                 locals.insert(p.name.clone(), pt);
             }
@@ -1698,23 +2083,59 @@ fn infer_callable_ret_type(arg: &AstNode, table: &SymbolTable) -> QiType {
 }
 
 fn resolve_type_readonly(t: &crate::parser::ast::TypeNode, table: &SymbolTable) -> QiType {
+    let mut visited = HashSet::new();
+    resolve_type_readonly_in_pkg(t, table, table.current_pkg.as_deref(), &mut visited)
+}
+
+fn resolve_type_readonly_in_pkg(
+    t: &crate::parser::ast::TypeNode,
+    table: &SymbolTable,
+    pkg_ctx: Option<&str>,
+    visited: &mut HashSet<(Option<String>, String)>,
+) -> QiType {
     use crate::parser::ast::TypeNode;
     match t {
         TypeNode::CustomType(name)
-        | TypeNode::StructType(crate::parser::ast::StructType { name, .. }) => table
-            .lookup_type_param(name)
-            .or_else(|| table.struct_index(name).map(QiType::Struct))
-            .or_else(|| table.enum_qi_type(name))
-            .unwrap_or(QiType::Unknown),
+        | TypeNode::StructType(crate::parser::ast::StructType { name, .. }) => {
+            if let Some(tp) = table.lookup_type_param(name) {
+                return tp;
+            }
+            if let Some((alias_pkg, target)) = table.lookup_type_alias_in_pkg(name, pkg_ctx) {
+                let bare = name.rsplit('.').next().unwrap_or(name).to_string();
+                let key = (alias_pkg.clone(), bare);
+                if visited.insert(key.clone()) {
+                    let resolved =
+                        resolve_type_readonly_in_pkg(&target, table, alias_pkg.as_deref(), visited);
+                    visited.remove(&key);
+                    return resolved;
+                }
+                return QiType::Unknown;
+            }
+            table
+                .struct_index_in_pkg(name, pkg_ctx, visited)
+                .map(QiType::Struct)
+                .or_else(|| table.enum_qi_type(name))
+                .unwrap_or(QiType::Unknown)
+        }
         TypeNode::EnumType(crate::parser::ast::EnumType { name, .. }) => {
             table.enum_qi_type(name).unwrap_or(QiType::Unknown)
         }
         TypeNode::ArrayType(at) => QiType::Array(super::types::ElemType::from_scalar(
-            resolve_type_readonly(&at.element_type, table),
+            resolve_type_readonly_in_pkg(&at.element_type, table, pkg_ctx, visited),
         )),
         TypeNode::DictType(dt) => QiType::dict_type(
-            super::types::ElemType::from_scalar(resolve_type_readonly(&dt.key_type, table)),
-            super::types::ElemType::from_scalar(resolve_type_readonly(&dt.value_type, table)),
+            super::types::ElemType::from_scalar(resolve_type_readonly_in_pkg(
+                &dt.key_type,
+                table,
+                pkg_ctx,
+                visited,
+            )),
+            super::types::ElemType::from_scalar(resolve_type_readonly_in_pkg(
+                &dt.value_type,
+                table,
+                pkg_ctx,
+                visited,
+            )),
         ),
         _ => QiType::from_annotation(t),
     }
@@ -1793,10 +2214,137 @@ fn infer_expr_with_locals(
     locals: &HashMap<String, QiType>,
 ) -> QiType {
     match node {
-        AstNode::IdentExpr(id) => locals
-            .get(&id.name)
-            .copied()
-            .unwrap_or_else(|| infer_expr_type(node, table)),
+        AstNode::IdentExpr(id) => {
+            if let Some(&t) = locals.get(&id.name) {
+                return t;
+            }
+            if id.name.contains('的') {
+                let de_len = '的'.len_utf8();
+                for (pos, ch) in id.name.char_indices() {
+                    if ch != '的' || pos == 0 {
+                        continue;
+                    }
+                    let head = &id.name[..pos];
+                    let rest = &id.name[pos + de_len..];
+                    if rest.is_empty() {
+                        continue;
+                    }
+                    if let Some(&root_ty) = locals.get(head) {
+                        let root_expr =
+                            AstNode::IdentExpr(crate::parser::ast::IdentifierExpression {
+                                name: head.to_string(),
+                                span: id.span,
+                            });
+                        if let Some((_, ft)) =
+                            table.resolve_possessive_tail(root_expr, root_ty, rest, id.span)
+                        {
+                            return ft;
+                        }
+                    }
+                }
+            }
+            infer_expr_type(node, table)
+        }
+        AstNode::FormatStringExpr(_) | AstNode::StringConcatExpr(_) => QiType::String,
+        AstNode::FieldAccessExpr(fa) => {
+            let obj = infer_expr_with_locals(&fa.object, table, locals);
+            if fa.field == "长度" && (obj.array_elem().is_some() || obj.dict_key_val().is_some())
+            {
+                return QiType::Int;
+            }
+            if obj == QiType::String {
+                match fa.field.as_str() {
+                    "长度" | "字节数" | "字数" => return QiType::Int,
+                    "为空" => return QiType::Bool,
+                    _ => {}
+                }
+            }
+            if let Some(idx) = obj.struct_index() {
+                if let Some(info) = table.struct_info(idx) {
+                    if let Some((_, ft)) = info.lookup_field(&fa.field) {
+                        return ft;
+                    }
+                }
+            }
+            infer_expr_type(node, table)
+        }
+        AstNode::MethodCallExpr(mc) => {
+            let recv = infer_expr_with_locals(&mc.object, table, locals);
+            let m = mc.method_name.trim_start_matches(':');
+            if let Some(elem) = recv.array_elem() {
+                match m {
+                    "弹出" => return elem.scalar(),
+                    "添加" => return QiType::Void,
+                    "过滤" => return QiType::Array(elem),
+                    "映射" => {
+                        if let Some(farg) = mc.arguments.first() {
+                            let r = infer_callable_ret_type(farg, &[elem.scalar()], table);
+                            if r != QiType::Unknown {
+                                return QiType::Array(super::types::ElemType::from_scalar(r));
+                            }
+                        }
+                        return QiType::Array(elem);
+                    }
+                    "归约" => {
+                        let init_ty = mc
+                            .arguments
+                            .first()
+                            .map(|init| infer_expr_with_locals(init, table, locals))
+                            .unwrap_or(QiType::Unknown);
+                        if let Some(farg) = mc.arguments.get(1) {
+                            let r = infer_callable_ret_type(farg, &[init_ty, elem.scalar()], table);
+                            if r != QiType::Unknown {
+                                return r;
+                            }
+                        }
+                        return if init_ty != QiType::Unknown {
+                            init_ty
+                        } else {
+                            elem.scalar()
+                        };
+                    }
+                    _ => {}
+                }
+            }
+            if let Some((ke, ve)) = recv.dict_key_val() {
+                match m {
+                    "包含" | "存在" | "删除" => return QiType::Bool,
+                    "清空" => return QiType::Void,
+                    "键" => return QiType::Array(ke),
+                    "值" => return QiType::Array(ve),
+                    "获取" => return ve.scalar(),
+                    _ => {}
+                }
+            }
+            if recv == QiType::String {
+                match m {
+                    "包含" | "开头是" | "结尾是" | "为空" => return QiType::Bool,
+                    "查找" | "字节查找" | "长度" | "字节数" | "字数" => {
+                        return QiType::Int
+                    }
+                    "替换" | "去空白" | "转大写" | "转小写" | "取字" => {
+                        return QiType::String
+                    }
+                    "切分" | "字符数组" => {
+                        return QiType::Array(super::types::ElemType::Pointer)
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(idx) = recv.struct_index() {
+                if let Some(sig) = table.lookup_method(idx, m, mc.arguments.len()) {
+                    return sig.ret;
+                }
+                if let Some((_, QiType::FnValue(fi))) =
+                    table.struct_info(idx).and_then(|s| s.lookup_field(m))
+                {
+                    if let Some(sig) = table.fn_value_sig(fi) {
+                        return sig.ret;
+                    }
+                }
+            }
+            infer_expr_type(node, table)
+        }
         AstNode::BinaryExpr(b) => {
             use BinaryOperator::*;
             match b.operator {
@@ -1928,9 +2476,26 @@ pub fn infer_expr_type(node: &AstNode, table: &SymbolTable) -> QiType {
             if table.generic_fn_templates.contains_key(&call.callee) {
                 return infer_generic_call_type(call, table);
             }
-            table
-                .call_ret(&call.callee, call.arguments.len())
-                .unwrap_or(QiType::Unknown)
+            if let Some(ret) = table.call_ret(&call.callee, call.arguments.len()) {
+                return ret;
+            }
+            if call.module_qualifier.is_none() {
+                if let Some((obj, method, ret)) =
+                    table.resolve_possessive_method(&call.callee, call.arguments.len(), call.span)
+                {
+                    if ret != QiType::Unknown {
+                        return ret;
+                    }
+                    let mc = AstNode::MethodCallExpr(crate::parser::ast::MethodCallExpression {
+                        object: Box::new(obj),
+                        method_name: method,
+                        arguments: call.arguments.clone(),
+                        span: call.span,
+                    });
+                    return infer_expr_type(&mc, table);
+                }
+            }
+            QiType::Unknown
         }
         AstNode::IndirectCallExpr(ic) => {
             let ct = infer_expr_type(&ic.callee, table);
@@ -1944,7 +2509,7 @@ pub fn infer_expr_type(node: &AstNode, table: &SymbolTable) -> QiType {
             if let QiType::BoxedEnum(eidx) = inner {
                 if let Some(info) = table.enum_info(eidx) {
                     let ok_name = if info.name.starts_with("结果$") {
-                        Some("成")
+                        Some("成功")
                     } else if info.name.starts_with("选项$") {
                         Some("有")
                     } else {
@@ -2035,7 +2600,7 @@ pub fn infer_expr_type(node: &AstNode, table: &SymbolTable) -> QiType {
             // 接收者是任意表达式（链式关键）：先定其类型，再查方法返回。
             let recv = infer_expr_type(&mc.object, table);
             // 可增长数组的内建方法：`甲.弹出()` → 元素类型；`甲.添加(x)` → 空；
-            // 函数式高阶方法：`甲.映射(f)` → `数组<U>`；`甲.过滤(p)` → `数组<T>`；`甲.折叠(初, f)` → `Acc`
+            // 函数式高阶方法：`甲.映射(f)` → `数组<U>`；`甲.过滤(p)` → `数组<T>`；`甲.归约(初, f)` → `Acc`
             if let Some(elem) = recv.array_elem() {
                 match mc.method_name.trim_start_matches(':') {
                     "弹出" => return elem.scalar(),
@@ -2043,22 +2608,27 @@ pub fn infer_expr_type(node: &AstNode, table: &SymbolTable) -> QiType {
                     "过滤" => return QiType::Array(elem),
                     "映射" => {
                         if let Some(farg) = mc.arguments.first() {
-                            let r = infer_callable_ret_type(farg, table);
+                            let r = infer_callable_ret_type(farg, &[elem.scalar()], table);
                             if r != QiType::Unknown {
                                 return QiType::Array(super::types::ElemType::from_scalar(r));
                             }
                         }
                         return QiType::Array(elem);
                     }
-                    "折叠" => {
+                    "归约" => {
+                        let init_ty = mc
+                            .arguments
+                            .first()
+                            .map(|init| infer_expr_type(init, table))
+                            .unwrap_or(QiType::Unknown);
                         if let Some(farg) = mc.arguments.get(1) {
-                            let r = infer_callable_ret_type(farg, table);
+                            let r = infer_callable_ret_type(farg, &[init_ty, elem.scalar()], table);
                             if r != QiType::Unknown {
                                 return r;
                             }
                         }
-                        if let Some(init) = mc.arguments.first() {
-                            return infer_expr_type(init, table);
+                        if init_ty != QiType::Unknown {
+                            return init_ty;
                         }
                         return elem.scalar();
                     }
@@ -2079,14 +2649,13 @@ pub fn infer_expr_type(node: &AstNode, table: &SymbolTable) -> QiType {
             // 原生字符串的内建 SVO 方法
             if recv == QiType::String {
                 match mc.method_name.trim_start_matches(':') {
-                    "包含" | "前缀" | "开头是" | "后缀" | "结尾是" | "为空" => {
-                        return QiType::Bool
-                    }
+                    "包含" | "开头是" | "结尾是" | "为空" => return QiType::Bool,
                     "查找" | "字节查找" | "长度" | "字节数" | "字数" => {
                         return QiType::Int
                     }
-                    "替换" | "去空白" | "转大写" | "转小写" | "取字" | "第几字" | "取单字"
-                    | "从字" => return QiType::String,
+                    "替换" | "去空白" | "转大写" | "转小写" | "取字" => {
+                        return QiType::String
+                    }
                     "切分" | "字符数组" => {
                         return QiType::Array(super::types::ElemType::Pointer)
                     }
@@ -2133,15 +2702,19 @@ pub fn infer_expr_type(node: &AstNode, table: &SymbolTable) -> QiType {
                     }
                     // 接收者是**用户模块**：`导入 助手;` 后的 助手.给个串()，
                     // 或 `导入 Web.查询 作为 查` 后的 查.取一条(q)。
-                    //
-                    // 这一段以前没有，掉到下面的 未知 —— 而 未知 的变量槽会被
-                    // 语句.rs 兜底成整数，于是返回字符串的函数结果被 ptrtoint。
-                    // 症状极难认：同一个函数不带模块名写就好的，带上就崩。
-                    //
-                    // 三种写法都要试，跟 表达式.rs 的调用解析**保持一致**
-                    //（两边不一致的话，推断出的类型和真正调到的函数会对不上）。
                     if let Some(t) = user_module_method_ret(table, &id.name, clean_method) {
                         return t;
+                    }
+                    // 模块限定泛型函数调用（如 `测试.断言相等(1, 1, "ok")`）
+                    if table.generic_fn_templates.contains_key(clean_method) {
+                        let tmp = crate::parser::ast::FunctionCallExpression {
+                            module_qualifier: Some(id.name.clone()),
+                            callee: clean_method.to_string(),
+                            type_arguments: vec![],
+                            arguments: mc.arguments.clone(),
+                            span: mc.span,
+                        };
+                        return infer_generic_call_type(&tmp, table);
                     }
                 }
             }

@@ -126,7 +126,7 @@ fn test_parse_if_else_statement() {
 
 #[test]
 fn test_parse_while_loop() {
-    let source = "当 i < 10 { 变量 x = x + 1; }";
+    let source = "只要 i < 10 { 变量 x = x + 1; }";
     let parser = Parser::new();
     let result = parser.parse_source(source);
 
@@ -137,7 +137,7 @@ fn test_parse_while_loop() {
 
 #[test]
 fn test_parse_for_loop() {
-    let source = "对于 i 在 [1, 2, 3] { 总和 = 总和 + i; }";
+    let source = "遍历 [1, 2, 3] 取 i { 总和 = 总和 + i; }";
     let parser = Parser::new();
     let result = parser.parse_source(source);
 
@@ -150,12 +150,12 @@ fn test_parse_for_loop() {
 fn test_parse_range_inclusive_and_exclusive() {
     use qi_compiler::parser::ast::{AstNode, ForStatement};
 
-    // 抽出 对于 循环里 range 节点的 inclusive 标志。
+    // 抽出 遍历 循环里 range 节点的 inclusive 标志。
     fn range_inclusive(src: &str) -> bool {
         let program = Parser::new()
             .parse_source(src)
             .unwrap_or_else(|e| panic!("应能解析 {src:?}: {e:?}"));
-        // 找到第一个 对于语句（可能嵌在函数体里）。
+        // 找到第一个 遍历语句（可能嵌在函数体里）。
         fn find(node: &AstNode) -> Option<bool> {
             match node {
                 AstNode::ForStmt(ForStatement { range, .. }) => match &**range {
@@ -170,21 +170,21 @@ fn test_parse_range_inclusive_and_exclusive() {
             .statements
             .iter()
             .find_map(find)
-            .expect("应含区间对于循环")
+            .expect("应含区间遍历循环")
     }
 
     // 到 = 闭区间（含端点）；直到 = 半开区间（不含端点）。
     assert!(
-        range_inclusive("函数 入口() { 对于 (i 在 0 到 3) { } }"),
+        range_inclusive("函数 入口() { 遍历 0 到 3 取 i { } }"),
         "`到` 应为闭区间 inclusive=true"
     );
     assert!(
-        !range_inclusive("函数 入口() { 对于 (i 在 0 直到 3) { } }"),
+        !range_inclusive("函数 入口() { 遍历 0 直到 3 取 i { } }"),
         "`直到` 应为半开区间 inclusive=false"
     );
     // 表达式端点也要能解析。
     assert!(
-        !range_inclusive("函数 入口() { 对于 (i 在 0 直到 长度(列)) { } }"),
+        !range_inclusive("函数 入口() { 遍历 0 直到 长度(列) 取 i { } }"),
         "`直到 长度(列)` 应解析为半开区间"
     );
 }
@@ -193,7 +193,7 @@ fn test_parse_range_inclusive_and_exclusive() {
 fn test_parse_nested_control_flow() {
     let source = r#"
     如果 x > 5 {
-        当 i < 10 {
+        只要 i < 10 {
             如果 i == 5 {
                 返回 "找到";
             }
@@ -300,7 +300,7 @@ fn test_parse_array_literal() {
 
 #[test]
 fn test_parse_struct_declaration() {
-    let source = "类型 Person { name: 字符串, age: 整数 }";
+    let source = "结构体 Person { name: 字符串, age: 整数 }";
     let parser = Parser::new();
     let result = parser.parse_source(source);
 
@@ -311,7 +311,7 @@ fn test_parse_struct_declaration() {
 
 #[test]
 fn test_parse_empty_struct() {
-    let source = "类型 Empty { }";
+    let source = "结构体 Empty { }";
     let parser = Parser::new();
     let result = parser.parse_source(source);
 
@@ -322,7 +322,7 @@ fn test_parse_empty_struct() {
 
 #[test]
 fn test_parse_struct_with_single_field() {
-    let source = "类型 Point { x: 整数 }";
+    let source = "结构体 Point { x: 整数 }";
     let parser = Parser::new();
     let result = parser.parse_source(source);
 
@@ -333,7 +333,7 @@ fn test_parse_struct_with_single_field() {
 
 #[test]
 fn test_parse_struct_with_multiple_fields() {
-    let source = "类型 Rectangle { width: 浮点数, height: 浮点数, color: 字符串 }";
+    let source = "结构体 Rectangle { width: 浮点数, height: 浮点数, color: 字符串 }";
     let parser = Parser::new();
     let result = parser.parse_source(source);
 
@@ -344,7 +344,7 @@ fn test_parse_struct_with_multiple_fields() {
 
 #[test]
 fn test_parse_struct_with_chinese_field_names() {
-    let source = "类型 学生 { 姓名: 字符串, 年龄: 整数, 成绩: 浮点数 }";
+    let source = "结构体 学生 { 姓名: 字符串, 年龄: 整数, 成绩: 浮点数 }";
     let parser = Parser::new();
     let result = parser.parse_source(source);
 
@@ -355,7 +355,7 @@ fn test_parse_struct_with_chinese_field_names() {
 
 #[test]
 fn test_parse_multiple_struct_declarations() {
-    let source = "类型 Person { name: 字符串 } 类型 Point { x: 整数, y: 整数 }";
+    let source = "结构体 Person { name: 字符串 } 结构体 Point { x: 整数, y: 整数 }";
     let parser = Parser::new();
     let result = parser.parse_source(source);
 
@@ -365,14 +365,26 @@ fn test_parse_multiple_struct_declarations() {
 }
 
 #[test]
-fn test_parse_legacy_type_first_struct_fields() {
-    let source = "类型 Point { 整数 x; 整数 y; }";
+fn test_parse_type_alias_and_reject_legacy_struct_forms() {
     let parser = Parser::new();
-    let result = parser.parse_source(source);
 
-    assert!(result.is_ok());
-    let program = result.unwrap();
-    assert_eq!(program.statements.len(), 1);
+    // v3 新语法：`类型 别名 = 原类型;`
+    let alias_res = parser.parse_source("类型 端口 = 整数; 公开 类型 文本表 = 数组<字符串>;");
+    assert!(
+        alias_res.is_ok(),
+        "类型别名应解析通过: {:?}",
+        alias_res.err()
+    );
+    assert_eq!(alias_res.unwrap().statements.len(), 2);
+
+    // 已移除的旧结构体写法必须被拒绝
+    assert!(parser.parse_source("类型 Point { x: 整数 }").is_err());
+    assert!(parser
+        .parse_source("结构体 Point { 整数 x; 整数 y; }")
+        .is_err());
+    assert!(parser
+        .parse_source("类型 Point { 整数 x; 整数 y; }")
+        .is_err());
 }
 
 #[test]
@@ -436,10 +448,10 @@ fn test_parse_default_and_variadic_parameters() {
 }
 
 #[test]
-fn test_parse_parenthesized_for_loop() {
+fn test_parse_tuple_destructure_for_loop() {
     let source = r#"
     函数 入口() {
-        对于 (数字 在 数字们) {
+        遍历 数字列表 取 (索引, 数字) {
             变量 当前: 整数 = 数字;
         }
     }
@@ -450,11 +462,16 @@ fn test_parse_parenthesized_for_loop() {
 
     assert!(
         result.is_ok(),
-        "parenthesized for loop should parse: {:?}",
+        "tuple-destructuring for loop should parse: {:?}",
         result.err()
     );
     let program = result.unwrap();
     assert_eq!(program.statements.len(), 1);
+
+    // 已移除的旧 `对于 (x 在 xs)` 语法必须被拒绝
+    assert!(parser
+        .parse_source("函数 入口() { 对于 (数字 在 数字列表) { } }")
+        .is_err());
 }
 
 #[test]
@@ -495,12 +512,14 @@ fn test_chinese_block_braces_supported_everywhere() {
         分数：数组《整数》，
     】
 
-    函数 （自身 学生） 总分（）：整数 【
-        变量 和：整数 = 0；
-        对于 分 在 自身。分数 【
-            和 += 分；
+    实现 学生 【
+        函数 总分（）：整数 【
+            变量 和：整数 = 0；
+            遍历 自身。分数 取 分 【
+                和 += 分；
+            】
+            返回 和；
         】
-        返回 和；
     】
 
     函数 入口（）【
@@ -520,10 +539,10 @@ fn test_chinese_block_braces_supported_everywhere() {
         】；
         变量 提示 = “【保留字面量】，含！《》”；
         变量 原弯 = "英文串里的“中文弯引号”不改动";
-        变量 串 = 模板“｛小明。姓名｝（｛评价｝）：总分=｛小明。总分（）｝”；
+        变量 串 = “$｛小明。姓名｝（$｛评价｝）：总分=$｛小明。总分（）｝”；
         变量 插 = “网址=$｛网址｝”；
         变量 移 = 16 》》 2；
-        对于 序 在 0。。3 【
+        遍历 0。。3 取 序 【
             打印行（串）；
         】
     】
@@ -566,8 +585,11 @@ fn test_self_and_length_as_normal_identifiers() {
         返回 自己;
     }
     结构体 盒 { 值: 整数 }
-    函数 (自己 盒) 读(): 整数 {
-        返回 自己.值;
+    实现 盒 {
+        函数 读(): 整数 {
+            变量 自己: 整数 = 自身.值;
+            返回 自己;
+        }
     }
     "#;
     let parser = Parser::new();
@@ -577,6 +599,10 @@ fn test_self_and_length_as_normal_identifiers() {
         "自己 和 长度 应可作为普通标识符: {:?}",
         result.err()
     );
+    // 已移除的 Go 风格接收者语法必须被拒绝
+    assert!(parser
+        .parse_source("结构体 盒 { 值: 整数 } 函数 (自身 盒) 读(): 整数 { 返回 自身.值; }")
+        .is_err());
 }
 
 #[test]

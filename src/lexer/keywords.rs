@@ -24,9 +24,9 @@ impl KeywordTable {
         // 控制流
         keywords.insert("如果".to_string(), TokenKind::If);
         keywords.insert("否则".to_string(), TokenKind::Else);
-        keywords.insert("当".to_string(), TokenKind::While);
-        keywords.insert("对于".to_string(), TokenKind::For);
-        keywords.insert("在".to_string(), TokenKind::In);
+        keywords.insert("只要".to_string(), TokenKind::While);
+        keywords.insert("遍历".to_string(), TokenKind::For);
+        keywords.insert("循环".to_string(), TokenKind::Loop);
         keywords.insert("返回".to_string(), TokenKind::Return);
         keywords.insert("跳出".to_string(), TokenKind::Break);
         keywords.insert("继续".to_string(), TokenKind::Continue);
@@ -67,7 +67,6 @@ impl KeywordTable {
         keywords.insert("启动".to_string(), TokenKind::Spawn);
         keywords.insert("通道".to_string(), TokenKind::Channel);
         keywords.insert("选择".to_string(), TokenKind::Select);
-        keywords.insert("情况".to_string(), TokenKind::Case);
         keywords.insert("异步".to_string(), TokenKind::Async);
         keywords.insert("超时".to_string(), TokenKind::Timeout);
 

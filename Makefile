@@ -144,8 +144,10 @@ test:
 	cargo test --release --lib -- --test-threads=1
 
 # 运行时不是 workspace 成员，上面那条测不到它。
+# 同样串行跑：env_ffi/os_ffi/system 会改进程环境变量，且 macOS 默认 ulimit -n=256
+# 在高并发 socket 测试并行时容易撞 TooManyOpenFiles。
 test-runtime:
-	cd qi-runtime && cargo test --release --lib
+	cd qi-runtime && cargo test --release --lib -- --test-threads=1
 
 # tests/*.rs 全部集成测试。`make test` 只跑 --lib，这些以前没有任何门禁跑过。
 # diff_fuzz 是 #[ignore]，仍归 make fuzz。

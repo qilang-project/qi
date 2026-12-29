@@ -411,28 +411,31 @@ impl ParserErrorRecovery {
                     "If statement syntax error: expected {}, found {}",
                     expected_str, actual_str
                 ),
-                "检查如果语句语法: 如果 (条件) { 语句体 }".to_string(),
+                "检查如果语句语法: 如果 条件 { 语句体 }".to_string(),
             ),
             "while_loop" => (
                 "E016".to_string(),
-                format!("当循环语法错误: 期望 {}, 找到 {}", expected_str, actual_str),
+                format!(
+                    "只要循环语法错误: 期望 {}, 找到 {}",
+                    expected_str, actual_str
+                ),
                 format!(
                     "While loop syntax error: expected {}, found {}",
                     expected_str, actual_str
                 ),
-                "检查当循环语法: 当 (条件) { 循环体 }".to_string(),
+                "检查只要循环语法: 只要 条件 { 循环体 }".to_string(),
             ),
             "for_loop" => (
                 "E017".to_string(),
                 format!(
-                    "对于循环语法错误: 期望 {}, 找到 {}",
+                    "遍历循环语法错误: 期望 {}, 找到 {}",
                     expected_str, actual_str
                 ),
                 format!(
                     "For loop syntax error: expected {}, found {}",
                     expected_str, actual_str
                 ),
-                "检查对于循环语法: 对于 (初始化; 条件; 更新) { 循环体 }".to_string(),
+                "检查遍历循环语法: 遍历 目标 取 变量 { 循环体 }".to_string(),
             ),
             _ => (
                 "E018".to_string(),
@@ -533,8 +536,8 @@ impl ParserErrorRecovery {
             TokenKind::Return => "返回".to_string(),
             TokenKind::If => "如果".to_string(),
             TokenKind::Else => "否则".to_string(),
-            TokenKind::While => "当".to_string(),
-            TokenKind::For => "对于".to_string(),
+            TokenKind::While => "只要".to_string(),
+            TokenKind::For => "遍历".to_string(),
             TokenKind::Break => "跳出".to_string(),
             TokenKind::Continue => "继续".to_string(),
             TokenKind::Deref => "解引用".to_string(),
@@ -575,7 +578,7 @@ impl ParserErrorRecovery {
             TokenKind::Enum => "枚举".to_string(),
             TokenKind::Array => "数组".to_string(),
             TokenKind::Method => "方法".to_string(),
-            TokenKind::SelfKw => "自己".to_string(),
+            TokenKind::SelfKw => "自身".to_string(),
             TokenKind::Import => "导入".to_string(),
             TokenKind::Export => "导出".to_string(),
             TokenKind::As => "作为".to_string(),

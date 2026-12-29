@@ -55,15 +55,15 @@ impl<'ctx> CodegenBackend<'ctx> {
                 .cloned()
                 .ok_or_else(|| {
                     format!(
-                        "实现块 `实现 {} 对于 {}` 引用了未声明的特性「{}」",
-                        trait_name, imp.target_type, trait_name
+                        "实现块 `为 {} 实现 {}` 引用了未声明的特性「{}」",
+                        imp.target_type, trait_name, trait_name
                     )
                 })?;
             let idx = self.symbol.struct_index(&imp.target_type).ok_or_else(|| {
                 format!(
-                    "实现块 `实现 {} 对于 {}` 的目标类型解析失败：{}",
-                    trait_name,
+                    "实现块 `为 {} 实现 {}` 的目标类型解析失败：{}",
                     imp.target_type,
+                    trait_name,
                     self.symbol.struct_resolve_error(&imp.target_type)
                 )
             })?;

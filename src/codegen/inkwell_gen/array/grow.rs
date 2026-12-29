@@ -23,7 +23,7 @@ use inkwell::AddressSpace;
 impl<'ctx> CodegenBackend<'ctx> {
     /// 接收者是数组时的内建方法分发：
     /// - 变更方法：`添加(x)` / `弹出()`
-    /// - 函数式高阶方法：`映射(f)` / `过滤(pred)` / `折叠(初始值, f)`（不修改原数组，返回新数组/聚合值）
+    /// - 函数式高阶方法：`映射(f)` / `过滤(pred)` / `归约(初始值, f)`（不修改原数组，返回新数组/聚合值）
     pub(in crate::codegen::inkwell_gen) fn try_array_method(
         &mut self,
         recv: &AstNode,
@@ -31,7 +31,7 @@ impl<'ctx> CodegenBackend<'ctx> {
         args: &[AstNode],
     ) -> Result<Option<Option<(BasicValueEnum<'ctx>, QiType)>>, String> {
         let m = method.trim_start_matches(':');
-        if !matches!(m, "添加" | "弹出" | "映射" | "过滤" | "折叠") {
+        if !matches!(m, "添加" | "弹出" | "映射" | "过滤" | "归约") {
             return Ok(None);
         }
         let rt = super::super::type_check::infer_expr_type(recv, &self.symbol);
@@ -77,10 +77,10 @@ impl<'ctx> CodegenBackend<'ctx> {
                 }
                 Ok(Some(Some(self.emit_array_filter(recv, elem, &args[0])?)))
             }
-            "折叠" => {
+            "归约" => {
                 if args.len() != 2 {
                     return Err(format!(
-                        "数组的 折叠 需要 2 个参数 `(初始值, 函数(累计, 元素): 累计类型)`，这里给了 {} 个",
+                        "数组的 归约 需要 2 个参数 `(初始值, 函数(累计, 元素): 累计类型)`，这里给了 {} 个",
                         args.len()
                     ));
                 }
@@ -151,9 +151,14 @@ impl<'ctx> CodegenBackend<'ctx> {
         let arr_ptr = arr_val.into_pointer_value();
         let recv_owned = self.arc_enabled() && self.expr_owns_rc(recv, arr_ty);
 
-        let (fn_val, fn_ty) = self
-            .emit_expr(fn_arg)?
-            .ok_or_else(|| "映射 的函数参数无值".to_string())?;
+        let (fn_val, fn_ty) = match fn_arg {
+            AstNode::ClosureExpr(cl) => {
+                self.emit_closure_expr_with_expected(cl, Some(&[elem.scalar()]), None)?
+            }
+            _ => self
+                .emit_expr(fn_arg)?
+                .ok_or_else(|| "映射 的函数参数无值".to_string())?,
+        };
         let fidx = fn_ty.fn_value_index().ok_or_else(|| {
             format!(
                 "映射 的参数类型为 {}，期望函数值 `函数(元素): 新类型`",
@@ -279,9 +284,16 @@ impl<'ctx> CodegenBackend<'ctx> {
         let arr_ptr = arr_val.into_pointer_value();
         let recv_owned = self.arc_enabled() && self.expr_owns_rc(recv, arr_ty);
 
-        let (fn_val, fn_ty) = self
-            .emit_expr(fn_arg)?
-            .ok_or_else(|| "过滤 的函数参数无值".to_string())?;
+        let (fn_val, fn_ty) = match fn_arg {
+            AstNode::ClosureExpr(cl) => self.emit_closure_expr_with_expected(
+                cl,
+                Some(&[elem.scalar()]),
+                Some(QiType::Bool),
+            )?,
+            _ => self
+                .emit_expr(fn_arg)?
+                .ok_or_else(|| "过滤 的函数参数无值".to_string())?,
+        };
         let fidx = fn_ty.fn_value_index().ok_or_else(|| {
             format!(
                 "过滤 的参数类型为 {}，期望谓词函数 `函数(元素): 布尔`",
@@ -436,7 +448,7 @@ impl<'ctx> CodegenBackend<'ctx> {
         Ok((out_ptr.into(), QiType::Array(elem)))
     }
 
-    /// `arr.折叠(初始值, f)`：左折叠，依次计算 `acc = f(acc, elem)` 并返回最终累计值。
+    /// `arr.归约(初始值, f)`：左归约，依次计算 `acc = f(acc, elem)` 并返回最终累计值。
     fn emit_array_fold(
         &mut self,
         recv: &AstNode,
@@ -446,20 +458,27 @@ impl<'ctx> CodegenBackend<'ctx> {
     ) -> Result<(BasicValueEnum<'ctx>, QiType), String> {
         let (arr_val, arr_ty) = self
             .emit_expr(recv)?
-            .ok_or_else(|| "折叠 的数组接收者无值".to_string())?;
+            .ok_or_else(|| "归约 的数组接收者无值".to_string())?;
         let arr_ptr = arr_val.into_pointer_value();
         let recv_owned = self.arc_enabled() && self.expr_owns_rc(recv, arr_ty);
 
         let (mut init_val, init_ty) = self
             .emit_expr(init_arg)?
-            .ok_or_else(|| "折叠 的初始值无值".to_string())?;
+            .ok_or_else(|| "归约 的初始值无值".to_string())?;
 
-        let (fn_val, fn_ty) = self
-            .emit_expr(fn_arg)?
-            .ok_or_else(|| "折叠 的函数参数无值".to_string())?;
+        let (fn_val, fn_ty) = match fn_arg {
+            AstNode::ClosureExpr(cl) => self.emit_closure_expr_with_expected(
+                cl,
+                Some(&[init_ty, elem.scalar()]),
+                Some(init_ty),
+            )?,
+            _ => self
+                .emit_expr(fn_arg)?
+                .ok_or_else(|| "归约 的函数参数无值".to_string())?,
+        };
         let fidx = fn_ty.fn_value_index().ok_or_else(|| {
             format!(
-                "折叠 的第二个参数类型为 {}，期望函数值 `函数(累计, 元素): 累计类型`",
+                "归约 的第二个参数类型为 {}，期望函数值 `函数(累计, 元素): 累计类型`",
                 self.symbol.type_name(fn_ty)
             )
         })?;
@@ -467,10 +486,10 @@ impl<'ctx> CodegenBackend<'ctx> {
             .symbol
             .fn_value_sig(fidx)
             .cloned()
-            .ok_or_else(|| "折叠 函数签名缺失".to_string())?;
+            .ok_or_else(|| "归约 函数签名缺失".to_string())?;
         if sig.params.len() != 2 || sig.ret == QiType::Void {
             return Err(format!(
-                "折叠 需要双参且有返回值的函数 `函数(累计, 元素): 累计类型`，实际参数个数={}",
+                "归约 需要双参且有返回值的函数 `函数(累计, 元素): 累计类型`，实际参数个数={}",
                 sig.params.len()
             ));
         }
@@ -485,7 +504,7 @@ impl<'ctx> CodegenBackend<'ctx> {
         init_val = self.coerce_to_type(init_val, init_ty, acc_ty)?;
         let acc_llvm = self
             .llvm_basic_type(acc_ty)
-            .ok_or_else(|| "折叠 累计类型不可为空".to_string())?;
+            .ok_or_else(|| "归约 累计类型不可为空".to_string())?;
 
         // acc_slot 始终持有 OWNED(+1) 引用，便于每轮统一释放旧值、最终移交调用方
         if self.arc_enabled()
@@ -558,7 +577,7 @@ impl<'ctx> CodegenBackend<'ctx> {
             .map_err(|e| e.to_string())?;
         let (mut new_acc, new_ty) = self
             .emit_fat_call_values(fn_ptr, &sig, &[(old_acc, acc_ty), (in_val, elem.scalar())])?
-            .ok_or_else(|| "折叠 回调未返回值".to_string())?;
+            .ok_or_else(|| "归约 回调未返回值".to_string())?;
         new_acc = self.coerce_to_type(new_acc, new_ty, acc_ty)?;
         self.builder
             .build_store(acc_slot, new_acc)

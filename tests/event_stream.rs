@@ -15,22 +15,27 @@ use std::time::Duration;
 
 fn qi_binary() -> PathBuf {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    ["release", "debug"]
-        .iter()
-        .map(|c| manifest.join("../target").join(c).join("qi"))
-        .find(|p| p.exists())
-        .expect("找不到 qi 二进制（先 cargo build --release）")
+    [
+        manifest.join("target/release/qi"),
+        manifest.join("target/debug/qi"),
+        manifest.join("../target/release/qi"),
+        manifest.join("../target/debug/qi"),
+    ]
+    .into_iter()
+    .find(|p| p.exists())
+    .expect("找不到 qi 二进制（先 cargo build --release）")
 }
 
 fn runtime_ready() -> bool {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    ["release", "debug"].iter().any(|c| {
-        manifest
-            .join("../qi-runtime/target")
-            .join(c)
-            .join("libqi_runtime.a")
-            .exists()
-    })
+    [
+        manifest.join("qi-runtime/target/release/libqi_runtime.a"),
+        manifest.join("qi-runtime/target/debug/libqi_runtime.a"),
+        manifest.join("../qi-runtime/target/release/libqi_runtime.a"),
+        manifest.join("../qi-runtime/target/debug/libqi_runtime.a"),
+    ]
+    .into_iter()
+    .any(|p| p.exists())
 }
 
 /// 起一次性 SSE 服务，按 分片 逐块写出。返回端点。
@@ -86,7 +91,7 @@ fn sse_reader_program(endpoint: &str) -> String {
     变量 流: 整数 = 事件流.打开("GET", "{endpoint}", "", "");
     如果 (流 <= 0) {{ 打印行("开流失败"); 返回; }}
     变量 n: 整数 = 0;
-    当 (n < 100) {{
+    只要 (n < 100) {{
         如果 (事件流.下一条(流, 3000) == 1) {{
             n = n + 1;
             打印行("EV|" + 事件流.事件名(流) + "|" + 事件流.事件id(流) + "|" + 事件流.数据(流));
