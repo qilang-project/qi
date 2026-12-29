@@ -229,8 +229,8 @@ fn is_builtin_fn(name: &str) -> Option<Inferred> {
         "询问" | "尝试询问" | "异步询问" | "工具模式" | "工具适配" | "工具描述" | "工具风险"
         | "填充模板" | "流式" | "嵌入" | "相似度" | "JSON编码" | "JSON解码" | "尝试JSON解码"
         | "解码为" => Some(None),
-        // 语言级 选项/结果 构造子（inkwell_gen/表达式.rs 构造子定型四规则）
-        "有" | "成" | "败" => Some(None),
+        // 语言级 选项/结果 构造子（inkwell_gen/enum_gen.rs 构造子定型四规则）
+        "有" | "成功" | "失败" => Some(None),
         _ => None,
     }
 }
@@ -356,6 +356,14 @@ pub struct UnitChecker {
     struct_ambiguous: HashSet<String>,
     /// 记录裸结构体名首次归属的包（用于检测跨包同名）。
     struct_first_pkg: HashMap<String, Option<String>>,
+    /// 类型别名按 (声明包名, 别名) 索引。
+    type_aliases_by_pkg: HashMap<(Option<String>, String), TypeNode>,
+    /// 类型别名扁平表（无跨包同名歧义时的回退）。
+    type_aliases_flat: HashMap<String, TypeNode>,
+    /// 跨包同名类型别名歧义集。
+    type_alias_ambiguous: HashSet<String>,
+    /// 记录裸类型别名首次归属的包。
+    type_alias_first_pkg: HashMap<String, Option<String>>,
     /// 枚举名 → 变体名集合
     enum_table: HashMap<String, HashSet<String>>,
     /// Enum name → variants in declaration order.
@@ -487,6 +495,10 @@ impl UnitChecker {
             struct_by_pkg: HashMap::new(),
             struct_ambiguous: HashSet::new(),
             struct_first_pkg: HashMap::new(),
+            type_aliases_by_pkg: HashMap::new(),
+            type_aliases_flat: HashMap::new(),
+            type_alias_ambiguous: HashSet::new(),
+            type_alias_first_pkg: HashMap::new(),
             enum_table: HashMap::new(),
             enum_variants: HashMap::new(),
             ambiguous_enums: HashSet::new(),
@@ -592,6 +604,23 @@ impl UnitChecker {
                 for m in &s.methods {
                     self.collect_methods(&s.name, m);
                 }
+            }
+            AstNode::TypeAliasDecl(ta) => {
+                let pkg_owned = pkg_name.map(|p| p.to_string());
+                match self.type_alias_first_pkg.get(&ta.name) {
+                    Some(prev) if prev != &pkg_owned => {
+                        self.type_alias_ambiguous.insert(ta.name.clone());
+                    }
+                    None => {
+                        self.type_alias_first_pkg
+                            .insert(ta.name.clone(), pkg_owned.clone());
+                    }
+                    _ => {}
+                }
+                self.type_aliases_by_pkg
+                    .insert((pkg_owned, ta.name.clone()), ta.target.clone());
+                self.type_aliases_flat
+                    .insert(ta.name.clone(), ta.target.clone());
             }
             AstNode::EnumDecl(e) => {
                 let variant_set: HashSet<String> =
@@ -908,6 +937,7 @@ impl UnitChecker {
     fn is_known_non_var_entity(&self, name: &str) -> bool {
         self.fn_table.contains_key(name)
             || self.struct_table.contains_key(name)
+            || self.type_aliases_flat.contains_key(name)
             || self.enum_table.contains_key(name)
             || self.variant_owner.contains_key(name)
             || self.trait_set.contains(name)
@@ -936,10 +966,10 @@ impl UnitChecker {
         if self.is_known_non_var_entity(&id.name) {
             return None; // 函数当值/类型名/模块名/导入符号 → 未知但合法
         }
-        // 内建常量/类名兜底（未来::就绪 等静态接收者、裸 无 构造子、空值字面量等）
+        // 内建常量/类名兜底（未来::就绪 等静态接收者、裸 没有 构造子、空值字面量等）
         if matches!(
             id.name.as_str(),
-            "未来" | "通道" | "选项" | "结果" | "空值" | "无" | "_"
+            "未来" | "通道" | "选项" | "结果" | "空值" | "没有" | "_"
         ) {
             return None;
         }
@@ -1004,8 +1034,82 @@ impl UnitChecker {
         None
     }
 
-    /// 按包上下文解析结构体信息（支持 `包名.结构体` / `别名.结构体` 与跨包同名消歧）。
+    /// 按包上下文解析类型别名（支持 `包.别名`、当前包、全局无歧义回退）。
+    fn lookup_type_alias(&self, name: &str) -> Option<&TypeNode> {
+        if let Some((qual, bare)) = name.rsplit_once('.') {
+            let mut cands: Vec<String> = Vec::new();
+            let mut push_uniq = |s: &str| {
+                if !s.is_empty() && !cands.iter().any(|x| x == s) {
+                    cands.push(s.to_string());
+                }
+            };
+            if let Some(target) = self.pkg_aliases.get(qual) {
+                push_uniq(target);
+                if let Some(last) = target.rsplit('.').next() {
+                    push_uniq(last);
+                }
+                if let Some(first) = target.split('.').next() {
+                    push_uniq(first);
+                }
+            }
+            push_uniq(qual);
+            for c in &cands {
+                if let Some(t) = self
+                    .type_aliases_by_pkg
+                    .get(&(Some(c.clone()), bare.to_string()))
+                {
+                    return Some(t);
+                }
+            }
+            for c in &cands {
+                let prefix = format!("{}.", c);
+                let mut matched: Option<&TypeNode> = None;
+                let mut ambiguous = false;
+                for ((pkg_opt, aname), target) in &self.type_aliases_by_pkg {
+                    if aname == bare {
+                        if let Some(pkg) = pkg_opt {
+                            if pkg.starts_with(&prefix) {
+                                if matched.is_some() {
+                                    ambiguous = true;
+                                    break;
+                                }
+                                matched = Some(target);
+                            }
+                        }
+                    }
+                }
+                if !ambiguous {
+                    if let Some(t) = matched {
+                        return Some(t);
+                    }
+                }
+            }
+            if !self.type_alias_ambiguous.contains(bare) {
+                return self.type_aliases_flat.get(bare);
+            }
+            return None;
+        }
+        if let Some(t) = self
+            .type_aliases_by_pkg
+            .get(&(self.current_pkg.clone(), name.to_string()))
+        {
+            return Some(t);
+        }
+        if self.type_alias_ambiguous.contains(name) {
+            return None;
+        }
+        self.type_aliases_flat.get(name)
+    }
+
+    /// 按包上下文解析结构体信息（支持 `包名.结构体` / `别名.结构体` 与跨包同名消歧，以及结构体类型别名）。
     fn lookup_struct_info(&self, name: &str) -> Option<&StructInfo> {
+        self.lookup_struct_info_depth(name, 0)
+    }
+
+    fn lookup_struct_info_depth(&self, name: &str, depth: usize) -> Option<&StructInfo> {
+        if depth > 16 {
+            return None;
+        }
         if let Some((qual, bare)) = name.rsplit_once('.') {
             let mut cands: Vec<String> = Vec::new();
             let mut push_uniq = |s: &str| {
@@ -1052,7 +1156,12 @@ impl UnitChecker {
                 }
             }
             if !self.struct_ambiguous.contains(bare) {
-                return self.struct_table.get(bare);
+                if let Some(info) = self.struct_table.get(bare) {
+                    return Some(info);
+                }
+            }
+            if let Some(TypeNode::CustomType(target)) = self.lookup_type_alias(name) {
+                return self.lookup_struct_info_depth(target, depth + 1);
             }
             return None;
         }
@@ -1062,10 +1171,15 @@ impl UnitChecker {
         {
             return Some(info);
         }
-        if self.struct_ambiguous.contains(name) {
-            return None;
+        if !self.struct_ambiguous.contains(name) {
+            if let Some(info) = self.struct_table.get(name) {
+                return Some(info);
+            }
         }
-        self.struct_table.get(name)
+        if let Some(TypeNode::CustomType(target)) = self.lookup_type_alias(name) {
+            return self.lookup_struct_info_depth(target, depth + 1);
+        }
+        None
     }
 
     fn lookup_possessive_type_member(&self, ty: &TypeNode, member: &str) -> Option<Inferred> {
@@ -1114,12 +1228,103 @@ impl UnitChecker {
         None
     }
 
-    /// 类型注解 → 推断：涉及当前泛型类型参数的注解视为未知（体内 T 是类型变量）。
+    /// 类型注解 → 推断：涉及当前泛型类型参数的注解视为未知；递归展开类型别名（深度上限 16 防环）。
     fn resolve_type_node(&self, t: &TypeNode) -> Inferred {
-        if self.contains_type_param(t) {
-            None
-        } else {
-            Some(t.clone())
+        self.resolve_type_node_depth(t, 0)
+    }
+
+    fn resolve_type_node_depth(&self, t: &TypeNode, depth: usize) -> Inferred {
+        if depth > 16 || self.contains_type_param(t) {
+            return None;
+        }
+        match t {
+            TypeNode::CustomType(name) => {
+                if let Some(target) = self.lookup_type_alias(name) {
+                    self.resolve_type_node_depth(target, depth + 1)
+                } else {
+                    Some(t.clone())
+                }
+            }
+            TypeNode::ArrayType(a) => {
+                let elem = self.resolve_type_node_depth(&a.element_type, depth)?;
+                Some(TypeNode::ArrayType(ArrayType {
+                    element_type: Box::new(elem),
+                    size: a.size,
+                }))
+            }
+            TypeNode::ListType(l) => {
+                let elem = self.resolve_type_node_depth(&l.element_type, depth)?;
+                Some(TypeNode::ListType(ListType {
+                    element_type: Box::new(elem),
+                }))
+            }
+            TypeNode::SetType(s) => {
+                let elem = self.resolve_type_node_depth(&s.element_type, depth)?;
+                Some(TypeNode::SetType(SetType {
+                    element_type: Box::new(elem),
+                }))
+            }
+            TypeNode::OptionType(o) => {
+                let inner = self.resolve_type_node_depth(&o.inner_type, depth)?;
+                Some(TypeNode::OptionType(OptionType {
+                    inner_type: Box::new(inner),
+                }))
+            }
+            TypeNode::ResultType(r) => {
+                let ok = self.resolve_type_node_depth(&r.ok_type, depth)?;
+                let err = self.resolve_type_node_depth(&r.err_type, depth)?;
+                Some(TypeNode::ResultType(ResultType {
+                    ok_type: Box::new(ok),
+                    err_type: Box::new(err),
+                }))
+            }
+            TypeNode::DictType(d) => {
+                let k = self.resolve_type_node_depth(&d.key_type, depth)?;
+                let v = self.resolve_type_node_depth(&d.value_type, depth)?;
+                Some(TypeNode::DictType(DictionaryType {
+                    key_type: Box::new(k),
+                    value_type: Box::new(v),
+                }))
+            }
+            TypeNode::ChannelType(c) => {
+                let elem = self.resolve_type_node_depth(&c.element_type, depth)?;
+                Some(TypeNode::ChannelType(ChannelType {
+                    element_type: Box::new(elem),
+                }))
+            }
+            TypeNode::FutureType(inner) => {
+                let resolved = self.resolve_type_node_depth(inner, depth)?;
+                Some(TypeNode::FutureType(Box::new(resolved)))
+            }
+            TypeNode::FnType(f) => {
+                let mut params = Vec::with_capacity(f.parameters.len());
+                for p in &f.parameters {
+                    params.push(self.resolve_type_node_depth(p, depth)?);
+                }
+                let ret = self.resolve_type_node_depth(&f.return_type, depth)?;
+                Some(TypeNode::FnType(FunctionType {
+                    parameters: params,
+                    return_type: Box::new(ret),
+                }))
+            }
+            TypeNode::TupleType(elems) => {
+                let mut resolved = Vec::with_capacity(elems.len());
+                for e in elems {
+                    resolved.push(self.resolve_type_node_depth(e, depth)?);
+                }
+                Some(TypeNode::TupleType(resolved))
+            }
+            TypeNode::GenericType(g) => {
+                let mut args = Vec::with_capacity(g.type_arguments.len());
+                for a in &g.type_arguments {
+                    args.push(self.resolve_type_node_depth(a, depth)?);
+                }
+                Some(TypeNode::GenericType(GenericType {
+                    base_type: g.base_type.clone(),
+                    type_arguments: args,
+                }))
+            }
+            _ => Some(t.clone()),
         }
     }
 
@@ -1214,7 +1419,6 @@ impl UnitChecker {
                     if let Some(body) = &m.default_body {
                         let start_pos = self.err.len();
                         self.push_scope();
-                        self.bind_var("自己", None);
                         self.bind_var("自身", None);
                         for p in &m.parameters {
                             let t = p
@@ -1232,6 +1436,7 @@ impl UnitChecker {
                 }
             }
             AstNode::EnumDecl(_)
+            | AstNode::TypeAliasDecl(_)
             | AstNode::UnionDecl(_)
             | AstNode::ExternDecl(_)
             | AstNode::BreakStmt(_)
@@ -1336,11 +1541,22 @@ impl UnitChecker {
         if let Some(init) = d.initializer.as_deref() {
             self.check_match_value_position(init, &format!("变量 `{}` 的初值", d.name), d.span);
         }
-        let init_ty: Inferred = d.initializer.as_deref().and_then(|e| self.infer_expr(e));
         let decl_ty: Inferred = d
             .type_annotation
             .as_ref()
             .and_then(|t| self.resolve_type_node(t));
+        let init_ty: Inferred = d.initializer.as_deref().and_then(|e| match (e, &decl_ty) {
+            (AstNode::ClosureExpr(cl), Some(TypeNode::FnType(ft))) => {
+                let expected_params: Vec<Inferred> = ft
+                    .parameters
+                    .iter()
+                    .map(|p| self.resolve_type_node(p))
+                    .collect();
+                let expected_ret = self.resolve_type_node(&ft.return_type);
+                self.check_closure_with_expected(cl, &expected_params, expected_ret)
+            }
+            _ => self.infer_expr(e),
+        });
         let reportable = d
             .initializer
             .as_deref()
@@ -1502,12 +1718,7 @@ impl UnitChecker {
 
         self.push_scope();
         if let Some((nm, ty_val)) = receiver {
-            self.bind_var(nm, ty_val.clone());
-            if nm == "自己" && !params.iter().any(|p| p.name == "自身") {
-                self.bind_var("自身", ty_val);
-            } else if nm == "自身" && !params.iter().any(|p| p.name == "自己") {
-                self.bind_var("自己", ty_val);
-            }
+            self.bind_var(nm, ty_val);
         }
         for p in params {
             let t = p
@@ -1535,19 +1746,30 @@ impl UnitChecker {
         } else {
             m.receiver_type.as_str()
         };
-        // 接收者类型已知（本单元结构体/枚举）→ 绑定具体类型，否则未知
-        let recv_ty: Inferred =
-            if self.struct_table.contains_key(target) || self.enum_table.contains_key(target) {
-                Some(TypeNode::CustomType(target.to_string()))
-            } else {
-                None
-            };
+        // 接收者类型已知（本单元结构体/枚举/结构体类型别名）→ 绑定具体类型，否则未知
+        let resolved_target = if target.is_empty() {
+            None
+        } else {
+            match self.resolve_type_node(&TypeNode::CustomType(target.to_string())) {
+                Some(TypeNode::CustomType(nm))
+                    if self.struct_table.contains_key(&nm) || self.enum_table.contains_key(&nm) =>
+                {
+                    Some(TypeNode::CustomType(nm))
+                }
+                _ if self.lookup_struct_info(target).is_some()
+                    || self.enum_table.contains_key(target) =>
+                {
+                    Some(TypeNode::CustomType(target.to_string()))
+                }
+                _ => None,
+            }
+        };
         self.check_fn_body(
             &[],
             &m.parameters,
             &m.return_type,
             &m.body,
-            Some((m.receiver_name.as_str(), recv_ty)),
+            Some((m.receiver_name.as_str(), resolved_target)),
         );
         self.check_missing_return("方法", &m.method_name, &m.return_type, &m.body, m.span);
     }

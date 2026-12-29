@@ -11,6 +11,12 @@ struct HtmlTemplate {
 struct DynamicExpression {
     source: String,
     context: DynamicContext,
+    /// Exact original byte span in source for direct expressions (`source_start..source_end`).
+    source_start: usize,
+    source_end: usize,
+    /// Sub-expression relative span mappings inside `self.source`:
+    /// `(rel_start, rel_end, orig_start, orig_end)`.
+    sub_spans: Vec<(usize, usize, usize, usize)>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -21,12 +27,22 @@ enum DynamicContext {
     Key,
 }
 
+/// Maps an expression range inside the rewritten HTML call back to its exact original
+/// byte range in the user's source file.
+struct ExprSpanMap {
+    output_start: usize,
+    output_end: usize,
+    source_start: usize,
+    source_end: usize,
+}
+
 /// A template replaced by its generated call: byte ranges before and after.
 struct Replacement {
     source_start: usize,
     source_end: usize,
     output_start: usize,
     output_end: usize,
+    expr_spans: Vec<ExprSpanMap>,
 }
 
 pub fn rewrite_html_templates(source: &str) -> Result<(String, bool), String> {
@@ -35,7 +51,9 @@ pub fn rewrite_html_templates(source: &str) -> Result<(String, bool), String> {
 }
 
 /// Maps an offset in the rewritten source (what AST spans use) back to `source`.
-/// Offsets inside a template map to where the template starts.
+/// Offsets inside an embedded template expression map precisely to that expression's
+/// original byte position; offsets inside generated wrapper boilerplate fall back to
+/// where the `HTML { ... }` template starts.
 pub fn original_offset(source: &str, offset: usize) -> usize {
     if !source.contains("HTML") {
         return offset;
@@ -45,7 +63,18 @@ pub fn original_offset(source: &str, offset: usize) -> usize {
     };
     match replacements.iter().rfind(|r| r.output_start <= offset) {
         None => offset,
-        Some(r) if offset < r.output_end => r.source_start,
+        Some(r) if offset < r.output_end => {
+            if let Some(es) = r
+                .expr_spans
+                .iter()
+                .find(|es| es.output_start <= offset && offset < es.output_end)
+            {
+                let rel = offset - es.output_start;
+                (es.source_start + rel).min(es.source_end)
+            } else {
+                r.source_start
+            }
+        }
         Some(r) => r.source_end + (offset - r.output_end),
     }
 }
@@ -55,10 +84,6 @@ fn rewrite_with_replacements(source: &str) -> Result<(String, Vec<Replacement>),
     let mut i = 0usize;
     let mut replacements = Vec::new();
     while i < source.len() {
-        // 快进：下面每个分支都只可能从 `H`（HTML{）、`_`（__qi_html 保留名）、
-        // 引号或 `/`（注释）开头，其余字符一律原样照抄。原先是逐字符把 10 个
-        // 保留名挨个 starts_with 一遍，1.5MB 源码光这一步就要几十毫秒。
-        // 这几个都是 ASCII 字节，UTF-8 里不会出现在多字节字符中间，切片安全。
         let rest = &source.as_bytes()[i..];
         let skip = rest
             .iter()
@@ -90,26 +115,51 @@ fn rewrite_with_replacements(source: &str) -> Result<(String, Vec<Replacement>),
             let plan = serde_json::to_string(&parsed.plan.to_string())
                 .map_err(|e| format!("HTML 模板计划编码失败: {e}"))?;
             let output_start = out.len();
+            let mut expr_spans = Vec::new();
             out.push_str("__qi_html模板(");
             out.push_str(&plan);
             out.push_str(", [");
-            let wrapped = parsed
-                .expressions
-                .iter()
-                .map(|e| match e.context {
-                    DynamicContext::Body => format!("__qi_html正文值({})", e.source),
-                    DynamicContext::Attribute => format!("__qi_html属性值({})", e.source),
-                    DynamicContext::Condition => format!("__qi_html条件值({})", e.source),
-                    DynamicContext::Key => format!("__qi_html键值({})", e.source),
-                })
-                .collect::<Vec<_>>();
-            out.push_str(&wrapped.join(", "));
+            for (idx, e) in parsed.expressions.iter().enumerate() {
+                if idx > 0 {
+                    out.push_str(", ");
+                }
+                let prefix = match e.context {
+                    DynamicContext::Body => "__qi_html正文值(",
+                    DynamicContext::Attribute => "__qi_html属性值(",
+                    DynamicContext::Condition => "__qi_html条件值(",
+                    DynamicContext::Key => "__qi_html键值(",
+                };
+                out.push_str(prefix);
+                let expr_out_start = out.len();
+                out.push_str(&e.source);
+                let expr_out_end = out.len();
+                out.push(')');
+
+                if e.sub_spans.is_empty() {
+                    expr_spans.push(ExprSpanMap {
+                        output_start: expr_out_start,
+                        output_end: expr_out_end,
+                        source_start: e.source_start,
+                        source_end: e.source_end,
+                    });
+                } else {
+                    for &(rel_start, rel_end, orig_start, orig_end) in &e.sub_spans {
+                        expr_spans.push(ExprSpanMap {
+                            output_start: expr_out_start + rel_start,
+                            output_end: expr_out_start + rel_end,
+                            source_start: orig_start,
+                            source_end: orig_end,
+                        });
+                    }
+                }
+            }
             out.push_str("])");
             replacements.push(Replacement {
                 source_start: i,
                 source_end: parsed.end,
                 output_start,
                 output_end: out.len(),
+                expr_spans,
             });
             i = parsed.end;
             continue;
@@ -169,7 +219,13 @@ fn is_html_runtime_source(source: &str) -> bool {
         }
         break;
     }
-    source[i..].starts_with("包 Web.HTML块;")
+    if let Some(rest) = source[i..].strip_prefix("包 Web.HTML块") {
+        return rest.is_empty()
+            || rest.starts_with(';')
+            || rest.starts_with('；')
+            || rest.chars().next().is_some_and(|c| c.is_whitespace());
+    }
+    false
 }
 
 fn is_reserved_html_declaration(source: &str, i: usize) -> bool {
@@ -265,11 +321,6 @@ fn html_open_at(source: &str, i: usize) -> Option<usize> {
     (source.as_bytes().get(p) == Some(&b'{')).then_some(p)
 }
 
-/// 字节偏移 → (行, 列)，两者都从 1 起，列按**字符**算。
-///
-/// 报错要带位置。以前这两处只有一句「HTML 模板附近存在未闭合的字符串」——
-/// 没有行号、没有列号，而且源码里一个 HTML 块都没有时也会这么说，
-/// 把人往完全错误的方向引（这个预扫描对每份源码都跑）。
 fn line_col_at(source: &str, offset: usize) -> (usize, usize) {
     let before = &source[..offset.min(source.len())];
     let line = before.matches('\n').count() + 1;
@@ -324,6 +375,15 @@ fn skip_block_comment(source: &str, start: usize) -> Result<usize, String> {
     }
     let (line, col) = line_col_at(source, start);
     Err(format!("未闭合的块注释（第 {} 行第 {} 列起）", line, col))
+}
+
+struct LoopBinding {
+    iterable: String,
+    iterable_start: usize,
+    iterable_end: usize,
+    binding: String,
+    binding_start: usize,
+    binding_end: usize,
 }
 
 struct Parser<'a> {
@@ -428,15 +488,17 @@ impl<'a> Parser<'a> {
                 break;
             }
             let name = self.parse_name("HTML 属性名")?;
-            if name == "对于" {
+            if name == "遍历" {
                 if loop_binding.is_some() {
-                    return Err(self.error("HTML 元素只能有一个 `对于` 循环"));
+                    return Err(self.error("HTML 元素只能有一个 `遍历` 循环"));
                 }
                 self.skip_ws();
-                self.expect_byte(b'=', "循环属性 `对于` 缺少 `=`")?;
+                self.expect_byte(b'=', "循环属性 `遍历` 缺少 `=`")?;
                 self.skip_ws();
                 if self.peek_byte() != Some(b'{') {
-                    return Err(self.error("循环属性 `对于` 必须写成 `对于={项 在 数组}`"));
+                    return Err(self.error(
+                        "循环属性 `遍历` 必须写成 `遍历={数组 取 项}` 或 `遍历={数组 取 (位, 项)}`",
+                    ));
                 }
                 loop_binding = Some(self.parse_loop_binding()?);
                 continue;
@@ -462,7 +524,7 @@ impl<'a> Parser<'a> {
                     return Err(self.error("键属性 `键` 必须写成 `键={字符串或整数表达式}`"));
                 }
                 let index = self.parse_expression(DynamicContext::Key)?;
-                attrs.push(json!({"n":"data-键","k":"d","i":index}));
+                attrs.push(json!({"n":"data-key","k":"d","i":index}));
                 continue;
             }
             let attr_lower = name.to_ascii_lowercase();
@@ -509,53 +571,135 @@ impl<'a> Parser<'a> {
             self.parse_children(Some(&tag))?
         };
         let plan = element_plan(tag, attrs, children, condition);
-        if let Some((variable, iterable)) = loop_binding {
-            return self.lower_loop(plan, expression_base, variable, iterable);
+        if let Some(lb) = loop_binding {
+            return self.lower_loop(plan, expression_base, lb);
         }
         Ok(plan)
     }
 
-    fn parse_loop_binding(&mut self) -> HtmlResult<(String, String)> {
-        let source = self.parse_braced_source("HTML 循环绑定")?;
-        let Some(split) = find_top_level_in(&source) else {
-            return Err(self.error("HTML 循环必须写成 `对于={项 在 数组}`"));
+    fn parse_loop_binding(&mut self) -> HtmlResult<LoopBinding> {
+        let (source, base_start, _base_end) = self.parse_braced_source("HTML 循环绑定")?;
+        let Some(split) = find_top_level_take(&source) else {
+            return Err(
+                self.error("HTML 循环必须写成 `遍历={数组 取 项}` 或 `遍历={数组 取 (位, 项)}`")
+            );
         };
-        let variable = source[..split].trim();
-        let iterable = source[split + "在".len()..].trim();
-        if !is_qi_identifier(variable) || iterable.is_empty() {
-            return Err(self.error("HTML 循环必须写成 `对于={项 在 数组}`"));
+        let raw_iterable = &source[..split];
+        let iter_lead = raw_iterable.len() - raw_iterable.trim_start().len();
+        let iterable = raw_iterable.trim();
+        let iterable_start = base_start + iter_lead;
+        let iterable_end = iterable_start + iterable.len();
+
+        let after_take = split + "取".len();
+        let raw_binding = &source[after_take..];
+        let bind_lead = raw_binding.len() - raw_binding.trim_start().len();
+        let binding_trimmed = raw_binding.trim();
+        let binding_start = base_start + after_take + bind_lead;
+        let binding_end = binding_start + binding_trimmed.len();
+
+        let Some(normalized_binding) = parse_loop_binding_target(binding_trimmed) else {
+            return Err(
+                self.error("HTML 循环必须写成 `遍历={数组 取 项}` 或 `遍历={数组 取 (位, 项)}`")
+            );
+        };
+        if iterable.is_empty() {
+            return Err(
+                self.error("HTML 循环必须写成 `遍历={数组 取 项}` 或 `遍历={数组 取 (位, 项)}`")
+            );
         }
-        Ok((variable.to_string(), iterable.to_string()))
+        Ok(LoopBinding {
+            iterable: iterable.to_string(),
+            iterable_start,
+            iterable_end,
+            binding: normalized_binding,
+            binding_start,
+            binding_end,
+        })
     }
 
     fn lower_loop(
         &mut self,
         mut plan: Value,
         expression_base: usize,
-        variable: String,
-        iterable: String,
+        lb: LoopBinding,
     ) -> HtmlResult<Value> {
         let local_expressions = self.expressions.split_off(expression_base);
         rebase_plan_indexes(&mut plan, expression_base)?;
         let plan_json = serde_json::to_string(&plan.to_string())
             .map_err(|e| self.error(format!("HTML 循环模板计划编码失败: {e}")))?;
-        let wrapped = local_expressions
-            .iter()
-            .map(wrap_dynamic_expression)
-            .collect::<Vec<_>>()
-            .join(", ");
         let result = format!("__qi_html片段_{}", self.loop_count);
         self.loop_count += 1;
-        // 容器用 __qi_html循环开始 而不是 创建片段：所有项共用这一份编译期常量计划，
-        // 容器一路攒住每项的槽位数组，列表改一项就只发那一项的那个槽位。
-        // 用 创建片段 + 块加子块 的老写法会在第一次追加时清掉出身，整段列表塌成一个槽位。
-        let source = format!(
-            "__qi_html循环块(闭包(): HTML块 {{ 变量 {result}: HTML块 = __qi_html循环开始({plan_json}); 对于 {variable} 在 {iterable} {{ {result} = __qi_html循环加项({result}, __qi_html模板({plan_json}, [{wrapped}])); }} 返回 {result}; }})"
-        );
+
+        let mut source = String::new();
+        let mut sub_spans = Vec::new();
+        source.push_str("__qi_html循环块(闭包(): HTML块 { 变量 ");
+        source.push_str(&result);
+        source.push_str(": HTML块 = __qi_html循环开始(");
+        source.push_str(&plan_json);
+        source.push_str("); 遍历 ");
+        let rel_iter_start = source.len();
+        source.push_str(&lb.iterable);
+        let rel_iter_end = source.len();
+        sub_spans.push((
+            rel_iter_start,
+            rel_iter_end,
+            lb.iterable_start,
+            lb.iterable_end,
+        ));
+        source.push_str(" 取 ");
+        let rel_bind_start = source.len();
+        source.push_str(&lb.binding);
+        let rel_bind_end = source.len();
+        sub_spans.push((
+            rel_bind_start,
+            rel_bind_end,
+            lb.binding_start,
+            lb.binding_end,
+        ));
+        source.push_str(" { ");
+        source.push_str(&result);
+        source.push_str(" = __qi_html循环加项(");
+        source.push_str(&result);
+        source.push_str(", __qi_html模板(");
+        source.push_str(&plan_json);
+        source.push_str(", [");
+
+        for (idx, expr) in local_expressions.iter().enumerate() {
+            if idx > 0 {
+                source.push_str(", ");
+            }
+            let prefix = match expr.context {
+                DynamicContext::Body => "__qi_html正文值(",
+                DynamicContext::Attribute => "__qi_html属性值(",
+                DynamicContext::Condition => "__qi_html条件值(",
+                DynamicContext::Key => "__qi_html键值(",
+            };
+            source.push_str(prefix);
+            let rel_start = source.len();
+            source.push_str(&expr.source);
+            let rel_end = source.len();
+            source.push(')');
+
+            if expr.sub_spans.is_empty() {
+                sub_spans.push((rel_start, rel_end, expr.source_start, expr.source_end));
+            } else {
+                for &(r_lo, r_hi, o_lo, o_hi) in &expr.sub_spans {
+                    sub_spans.push((rel_start + r_lo, rel_start + r_hi, o_lo, o_hi));
+                }
+            }
+        }
+
+        source.push_str("])); } 返回 ");
+        source.push_str(&result);
+        source.push_str("; })");
+
         let index = self.expressions.len();
         self.expressions.push(DynamicExpression {
             source,
             context: DynamicContext::Body,
+            source_start: lb.iterable_start,
+            source_end: lb.binding_end,
+            sub_spans,
         });
         Ok(json!({"k":"d","i":index}))
     }
@@ -569,16 +713,19 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_expression(&mut self, context: DynamicContext) -> HtmlResult<usize> {
-        let expr = self.parse_braced_source("HTML 动态洞")?;
+        let (expr, source_start, source_end) = self.parse_braced_source("HTML 动态洞")?;
         let index = self.expressions.len();
         self.expressions.push(DynamicExpression {
             source: expr,
             context,
+            source_start,
+            source_end,
+            sub_spans: Vec::new(),
         });
         Ok(index)
     }
 
-    fn parse_braced_source(&mut self, what: &str) -> HtmlResult<String> {
+    fn parse_braced_source(&mut self, what: &str) -> HtmlResult<(String, usize, usize)> {
         self.expect_byte(b'{', &format!("{what}缺少 `{{`"))?;
         let start = self.pos;
         let mut depth = 1usize;
@@ -606,12 +753,16 @@ impl<'a> Parser<'a> {
             } else if ch == '}' {
                 depth -= 1;
                 if depth == 0 {
-                    let expr = self.source[start..self.pos].trim();
+                    let raw = &self.source[start..self.pos];
+                    let lead = raw.len() - raw.trim_start().len();
+                    let expr = raw.trim();
                     if expr.is_empty() {
                         return Err(self.error(format!("{what}不能为空")));
                     }
+                    let expr_start = start + lead;
+                    let expr_end = expr_start + expr.len();
                     self.pos += 1;
-                    return Ok(expr.to_string());
+                    return Ok((expr.to_string(), expr_start, expr_end));
                 }
             }
             self.pos += ch.len_utf8();
@@ -632,7 +783,7 @@ impl<'a> Parser<'a> {
         let name = &self.source[start..self.pos];
         if self.pos == start
             || (!name.chars().next().unwrap().is_ascii_alphabetic()
-                && !matches!(name, "如果" | "对于" | "键"))
+                && !matches!(name, "如果" | "遍历" | "键"))
         {
             return Err(self.error(format!("非法的{what}")));
         }
@@ -679,15 +830,6 @@ impl<'a> Parser<'a> {
     }
 }
 
-fn wrap_dynamic_expression(expression: &DynamicExpression) -> String {
-    match expression.context {
-        DynamicContext::Body => format!("__qi_html正文值({})", expression.source),
-        DynamicContext::Attribute => format!("__qi_html属性值({})", expression.source),
-        DynamicContext::Condition => format!("__qi_html条件值({})", expression.source),
-        DynamicContext::Key => format!("__qi_html键值({})", expression.source),
-    }
-}
-
 fn rebase_plan_indexes(value: &mut Value, base: usize) -> HtmlResult<()> {
     match value {
         Value::Array(values) => {
@@ -725,16 +867,44 @@ fn is_qi_identifier(value: &str) -> bool {
     let Some(first) = chars.next() else {
         return false;
     };
-    (first.is_alphabetic() || first == '_')
-        && chars.all(|ch| ch.is_alphanumeric() || ch == '_')
+    crate::lexer::tokenizer::is_ident_start(first)
+        && chars.all(crate::lexer::tokenizer::is_ident_continue)
         && !value.starts_with("__qi_html")
 }
 
-fn find_top_level_in(source: &str) -> Option<usize> {
+/// Parse single identifier (`项` / `_`) or tuple destructuring (`(位, 项)` / `（位，项）`).
+fn parse_loop_binding_target(binding: &str) -> Option<String> {
+    if binding == "_" || is_qi_identifier(binding) {
+        return Some(binding.to_string());
+    }
+    let inner = binding
+        .strip_prefix('(')
+        .and_then(|s| s.strip_suffix(')'))
+        .or_else(|| {
+            binding
+                .strip_prefix('（')
+                .and_then(|s| s.strip_suffix('）'))
+        })?;
+    let sep_pos = inner.find(',').or_else(|| inner.find('，'))?;
+    let sep_len = inner[sep_pos..].chars().next()?.len_utf8();
+    let left = inner[..sep_pos].trim();
+    let right = inner[sep_pos + sep_len..].trim();
+    if (left == "_" || is_qi_identifier(left)) && (right == "_" || is_qi_identifier(right)) {
+        Some(format!("({left}, {right})"))
+    } else {
+        None
+    }
+}
+
+/// Find the top-level `取` separator inside `遍历={目标 取 项}` / `遍历={目标 取 (位, 项)}`.
+/// Scans left-to-right at nesting depth 0 and picks the LAST top-level whitespace-delimited `取`
+/// so expressions like `遍历={取(表, "k") 取 项}` split cleanly after `取(表, "k")`!
+fn find_top_level_take(source: &str) -> Option<usize> {
     let mut i = 0usize;
     let mut paren = 0usize;
     let mut bracket = 0usize;
     let mut brace = 0usize;
+    let mut last_take = None;
     while i < source.len() {
         let ch = source[i..].chars().next()?;
         if ch == '"' || ch == '\'' || ch == '`' {
@@ -753,35 +923,33 @@ fn find_top_level_in(source: &str) -> Option<usize> {
             continue;
         }
         match ch {
-            '(' => paren += 1,
-            ')' => paren = paren.saturating_sub(1),
-            '[' => bracket += 1,
-            ']' => bracket = bracket.saturating_sub(1),
-            '{' => brace += 1,
-            '}' => brace = brace.saturating_sub(1),
-            '在' if paren == 0 && bracket == 0 && brace == 0 => {
-                let before_ok = i == 0
-                    || source[..i]
+            '(' | '（' => paren += 1,
+            ')' | '）' => paren = paren.saturating_sub(1),
+            '[' | '［' => bracket += 1,
+            ']' | '］' => bracket = bracket.saturating_sub(1),
+            '{' | '｛' => brace += 1,
+            '}' | '｝' => brace = brace.saturating_sub(1),
+            '取' if paren == 0 && bracket == 0 && brace == 0 => {
+                let before_ok = i > 0
+                    && source[..i]
                         .chars()
                         .next_back()
-                        .map(|c| c.is_whitespace())
-                        .unwrap_or(true);
+                        .is_some_and(|c| c.is_whitespace());
                 let end = i + ch.len_utf8();
-                let after_ok = end == source.len()
-                    || source[end..]
+                let after_ok = end < source.len()
+                    && source[end..]
                         .chars()
                         .next()
-                        .map(|c| c.is_whitespace())
-                        .unwrap_or(true);
+                        .is_some_and(|c| c.is_whitespace());
                 if before_ok && after_ok {
-                    return Some(i);
+                    last_take = Some(i);
                 }
             }
             _ => {}
         }
         i += ch.len_utf8();
     }
-    None
+    last_take
 }
 
 fn element_plan(
@@ -828,8 +996,12 @@ mod tests {
             let mapped = original_offset(src, out.find(needle).unwrap());
             assert_eq!(mapped, src.find(needle).unwrap(), "{needle}");
         }
+        // Wrapper boilerplate falls back to `HTML` start
         let inside = out.find("__qi_html正文值").unwrap();
         assert_eq!(original_offset(src, inside), src.find("HTML").unwrap());
+        // Embedded expression inside `{标题}` maps precisely to original `标题` offset!
+        let expr_pos = out.find("标题").unwrap();
+        assert_eq!(original_offset(src, expr_pos), src.find("标题").unwrap());
         assert_eq!(original_offset("变量 x = 1;", 7), 7);
     }
 
@@ -873,25 +1045,31 @@ mod tests {
 
     #[test]
     fn lowers_html_loop_into_native_for_scope() {
-        let src = "变量 x = HTML { <ul><li 对于={项 在 项们} 键={项.编号}>{项.标题}</li></ul> };";
+        let src = "变量 x = HTML { <ul><li 遍历={项列表 取 项} 键={项.编号}>{项.标题}</li></ul> };";
         let (out, found) = rewrite_html_templates(src).unwrap();
         assert!(found);
         assert!(out.contains("__qi_html循环块(闭包(): HTML块"), "{out}");
-        assert!(out.contains("对于 项 在 项们"), "{out}");
+        assert!(out.contains("遍历 项列表 取 项"), "{out}");
         assert!(out.contains("__qi_html键值(项.编号)"), "{out}");
         assert!(out.contains("__qi_html正文值(项.标题)"), "{out}");
-        assert!(out.contains(r#"\"n\":\"data-键\""#), "{out}");
+        assert!(out.contains(r#"\"n\":\"data-key\""#), "{out}");
+
+        // Also supports tuple destructuring `遍历={项列表 取 (位, 项)}`
+        let src2 = "变量 x = HTML { <ul><li 遍历={项列表 取 (位, 项)}>{位}:{项}</li></ul> };";
+        let (out2, found2) = rewrite_html_templates(src2).unwrap();
+        assert!(found2);
+        assert!(out2.contains("遍历 项列表 取 (位, 项)"), "{out2}");
     }
 
     #[test]
     fn rejects_invalid_or_duplicate_html_loops() {
-        let invalid = rewrite_html_templates("变量 x = HTML { <p 对于={项}>x</p> };").unwrap_err();
-        assert!(invalid.contains("项 在 数组"));
+        let invalid = rewrite_html_templates("变量 x = HTML { <p 遍历={项}>x</p> };").unwrap_err();
+        assert!(invalid.contains("数组 取 项"), "{invalid}");
 
         let duplicate =
-            rewrite_html_templates("变量 x = HTML { <p 对于={项 在 甲} 对于={项 在 乙}>x</p> };")
+            rewrite_html_templates("变量 x = HTML { <p 遍历={甲 取 项} 遍历={乙 取 项}>x</p> };")
                 .unwrap_err();
-        assert!(duplicate.contains("只能有一个 `对于`"));
+        assert!(duplicate.contains("只能有一个 `遍历`"), "{duplicate}");
     }
 
     #[test]

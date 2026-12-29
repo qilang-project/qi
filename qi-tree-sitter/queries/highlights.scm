@@ -1,4 +1,4 @@
-; Tree-sitter highlights for Qi (奇语) — Neovim / Zed / Helix / GitHub
+; Tree-sitter highlights for Qi (奇语) v3 — Neovim / Zed / Helix / GitHub
 
 (line_comment) @comment
 (block_comment) @comment
@@ -11,25 +11,34 @@
 ] @keyword
 
 [
-  "如果" "否则" "当" "对于" "在" "直到" "到" "跳出" "继续" "返回"
-  "匹配" "尝试" "捕获" "抛出" "最终" "延迟" "选择" "情况" "默认"
-  "异步" "启动" "等待" "超时"
+  "如果" "否则" "否则如果" "只要" "遍历" "取" "循环" "直到" "到"
+  "跳出" "继续" "返回" "匹配" "尝试" "捕获" "抛出" "最终" "延迟"
+  "选择" "默认" "异步" "启动" "等待" "超时"
 ] @keyword.control
 
 [
-  "且" "或" "非" "|>" "｜》" "=>" "??" ".." "<-"
+  "且" "或" "非" "|>" "｜》" "=>" "=》" "??" "？？" "?" "？" ".." "。。" "<-" "《-"
 ] @operator
 
-(boolean_literal) @constant.builtin
+(boolean_literal) @boolean
+(builtin_constructor) @constructor
+(self_expr) @variable.builtin
 (number_literal) @number
 (string_literal) @string
 (raw_string_literal) @string
+(char_literal) @character
 (escape_sequence) @string.escape
-(interpolation "${" @punctuation.special "}" @punctuation.special)
+(interpolation
+  ["${" "$｛" "$【" "￥{" "￥｛" "￥【" "¥{" "¥｛" "¥【" "}" "｝" "】"] @punctuation.special)
 
+(primitive_type) @type.builtin
+(collection_type) @type.builtin
 (type) @type
 (function_decl name: (identifier) @function)
+(trait_method name: (identifier) @function)
+(extern_fn name: (identifier) @function)
 (struct_decl name: (identifier) @type.definition)
+(type_alias_decl name: (identifier) @type.definition)
 (enum_decl name: (identifier) @type.definition)
 (trait_decl name: (identifier) @type.definition)
 (parameter name: (identifier) @variable.parameter)

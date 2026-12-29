@@ -207,6 +207,22 @@ fn extract_symbols_from_statement(
                 }
             }
         }
+        AstNode::TypeAliasDecl(ta) => {
+            if matches_query(&ta.name, query) {
+                symbols.push(create_workspace_symbol(
+                    &ta.name,
+                    SymbolKind::TYPE_PARAMETER,
+                    uri,
+                    &ta.span,
+                    Some(format!(
+                        "类型别名: {} = {}",
+                        ta.name,
+                        crate::text::format_type_node(&ta.target)
+                    )),
+                    document_manager,
+                ));
+            }
+        }
         AstNode::EnumDecl(enum_decl) => {
             if matches_query(&enum_decl.name, query) {
                 let variants_info = if enum_decl.variants.is_empty() {

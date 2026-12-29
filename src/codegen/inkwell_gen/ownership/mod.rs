@@ -863,7 +863,32 @@ impl<'ctx> CodegenBackend<'ctx> {
             AstNode::CallExpr(call) if call.callee == "填充模板" && call.arguments.len() > 1 => {
                 true
             }
-            AstNode::CallExpr(call) => self.call_owns_str(&call.callee),
+            AstNode::CallExpr(call) => {
+                if self.call_owns_str(&call.callee) {
+                    return true;
+                }
+                if call.module_qualifier.is_none()
+                    && !self.var_table.contains_key(&call.callee)
+                    && !self.global_vars.contains_key(&call.callee)
+                    && !self.symbol.has_fn(&call.callee)
+                {
+                    if let Some((obj, method, _)) = self.symbol.resolve_possessive_method(
+                        &call.callee,
+                        call.arguments.len(),
+                        call.span,
+                    ) {
+                        let mc =
+                            AstNode::MethodCallExpr(crate::parser::ast::MethodCallExpression {
+                                object: Box::new(obj),
+                                method_name: method,
+                                arguments: call.arguments.clone(),
+                                span: call.span,
+                            });
+                        return self.expr_owns_str(&mc);
+                    }
+                }
+                false
+            }
             AstNode::IndirectCallExpr(_) => true,
             AstNode::TryPropagateExpr(_) | AstNode::NullCoalesceExpr(_) => true,
 
@@ -872,12 +897,12 @@ impl<'ctx> CodegenBackend<'ctx> {
                 if matches!(mc.object.as_ref(), AstNode::IdentExpr(id) if id.name == "未来") {
                     return false;
                 }
-                // `甲.弹出()` / `甲.折叠(...)`：结果所有权随返回值移交 → OWNED
+                // `甲.弹出()` / `甲.归约(...)`：结果所有权随返回值移交 → OWNED
                 if let Some(elem) = infer_expr_type(&mc.object, &self.symbol).array_elem() {
                     if mc.method_name == "弹出" {
                         return elem.scalar() == QiType::String;
                     }
-                    if mc.method_name == "折叠" {
+                    if mc.method_name == "归约" {
                         return infer_expr_type(&AstNode::MethodCallExpr(mc.clone()), &self.symbol)
                             == QiType::String;
                     }
@@ -888,19 +913,12 @@ impl<'ctx> CodegenBackend<'ctx> {
                         return ve.scalar() == QiType::String;
                     }
                 }
-                // 原生字符串方法（替换/去空白/转大写/转小写/取字/第几字/取单字/从字）→ OWNED 新串
+                // 原生字符串方法（替换/去空白/转大写/转小写/取字）→ OWNED 新串
                 let recv = infer_expr_type(&mc.object, &self.symbol);
                 if recv == QiType::String {
                     return matches!(
                         mc.method_name.trim_start_matches(':'),
-                        "替换"
-                            | "去空白"
-                            | "转大写"
-                            | "转小写"
-                            | "取字"
-                            | "第几字"
-                            | "取单字"
-                            | "从字"
+                        "替换" | "去空白" | "转大写" | "转小写" | "取字"
                     );
                 }
                 // 1) 结构体方法（返回约定 +1）；函数值字段以方法语法调用（fat call）同约定
@@ -1169,7 +1187,32 @@ impl<'ctx> CodegenBackend<'ctx> {
                     && self.symbol.fn_as_value(&id.name).is_some()
             }
 
-            AstNode::CallExpr(call) => self.call_owns_obj(&call.callee),
+            AstNode::CallExpr(call) => {
+                if self.call_owns_obj(&call.callee) {
+                    return true;
+                }
+                if call.module_qualifier.is_none()
+                    && !self.var_table.contains_key(&call.callee)
+                    && !self.global_vars.contains_key(&call.callee)
+                    && !self.symbol.has_fn(&call.callee)
+                {
+                    if let Some((obj, method, _)) = self.symbol.resolve_possessive_method(
+                        &call.callee,
+                        call.arguments.len(),
+                        call.span,
+                    ) {
+                        let mc =
+                            AstNode::MethodCallExpr(crate::parser::ast::MethodCallExpression {
+                                object: Box::new(obj),
+                                method_name: method,
+                                arguments: call.arguments.clone(),
+                                span: call.span,
+                            });
+                        return self.expr_owns_obj(&mc);
+                    }
+                }
+                false
+            }
             AstNode::IndirectCallExpr(_) => true,
             AstNode::TryPropagateExpr(_) | AstNode::NullCoalesceExpr(_) => true,
 
@@ -1185,12 +1228,12 @@ impl<'ctx> CodegenBackend<'ctx> {
                 if self.enum_construct_is_boxed(&mc.object, &mc.method_name) {
                     return true;
                 }
-                // `甲.弹出()` / `甲.映射(f)` / `甲.过滤(p)` / `甲.折叠(初, f)` → OWNED
+                // `甲.弹出()` / `甲.映射(f)` / `甲.过滤(p)` / `甲.归约(初, f)` → OWNED
                 if let Some(elem) = infer_expr_type(&mc.object, &self.symbol).array_elem() {
                     match mc.method_name.as_str() {
                         "弹出" => return is_obj_type(elem.scalar()),
                         "映射" | "过滤" => return true,
-                        "折叠" => {
+                        "归约" => {
                             let r =
                                 infer_expr_type(&AstNode::MethodCallExpr(mc.clone()), &self.symbol);
                             return is_obj_type(r);
@@ -1771,6 +1814,7 @@ fn node_borrow_safe(node: &AstNode, param: &str) -> bool {
             node_borrow_safe(&w.condition, param)
                 && w.body.iter().all(|s| node_borrow_safe(s, param))
         }
+        AstNode::LoopStmt(l) => l.body.iter().all(|s| node_borrow_safe(s, param)),
         AstNode::ForStmt(f) => {
             f.variable != param
                 && node_borrow_safe(&f.range, param)

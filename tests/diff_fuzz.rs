@@ -25,7 +25,7 @@
 //!   `i64::MIN / -1` 也是 UB —— UB 上的差分毫无意义，编译器怎么译都不算错。
 //! - **函数只能调编号更小的函数**（f2 可以调 f0/f1，反之不行）。没有递归，
 //!   构造上保证停机。
-//! - **循环是计数器形式**：`当 i < 上界 { …; i = i + 步长; }`，上界和步长都是
+//! - **循环是计数器形式**：`只要 i < 上界 { …; i = i + 步长; }`，上界和步长都是
 //!   正字面量，迭代次数有上限。求值器再加一道 3 万次的保险，撞上就丢弃这个
 //!   程序（不算失败）—— 生成器有 bug 时不至于把测试挂死。
 //! - **整数字面量一律非负**，负数由减法产生。省掉「qi 的一元负号怎么写」
@@ -174,7 +174,7 @@ enum Stmt {
     Decl(String, IntExpr),
     Assign(String, IntExpr),
     Branch(BoolExpr, Vec<Stmt>, Vec<Stmt>),
-    /// 计数循环：`当 <计数器> < <上界> { <体>; <计数器> = <计数器> + <步长>; }`
+    /// 计数循环：`只要 <计数器> < <上界> { <体>; <计数器> = <计数器> + <步长>; }`
     Loop {
         counter: String,
         upper_bound: i64,
@@ -534,7 +534,7 @@ fn emit_stmt(s: &Stmt, indent: usize, out: &mut String) {
             body,
         } => {
             out.push_str(&format!("{}变量 {}: 整数 = 0;\n", empty, counter));
-            out.push_str(&format!("{}当 {} < {} {{\n", empty, counter, upper_bound));
+            out.push_str(&format!("{}只要 {} < {} {{\n", empty, counter, upper_bound));
             for s in body {
                 emit_stmt(s, indent + 4, out);
             }
@@ -758,15 +758,14 @@ fn locate_runtime_archive() -> Option<PathBuf> {
         }
     }
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    ["release", "debug"]
-        .iter()
-        .map(|c| {
-            manifest
-                .join("../qi-runtime/target")
-                .join(c)
-                .join("libqi_runtime.a")
-        })
-        .find(|p| p.exists())
+    [
+        manifest.join("qi-runtime/target/release/libqi_runtime.a"),
+        manifest.join("qi-runtime/target/debug/libqi_runtime.a"),
+        manifest.join("../qi-runtime/target/release/libqi_runtime.a"),
+        manifest.join("../qi-runtime/target/debug/libqi_runtime.a"),
+    ]
+    .into_iter()
+    .find(|p| p.exists())
 }
 
 /// 跑出来的程序最多给这么久。生成器构造上保证停机（循环有界、无递归、

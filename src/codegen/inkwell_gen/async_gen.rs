@@ -160,7 +160,7 @@ impl<'ctx> CodegenBackend<'ctx> {
             "就绪" | "ready" => {
                 let (v, vt) = self
                     .emit_expr(&arguments[0])?
-                    .ok_or_else(|| "未来::就绪 实参无值".to_string())?;
+                    .ok_or_else(|| "未来.就绪 实参无值".to_string())?;
                 // ARC：结构体/数组/闭包经 ready_ptr 存指针不拷贝 —— 发送即转移：
                 // BORROWED 先 retain（payload 随 await take / future free 释放）
                 if self.arc_enabled()
@@ -181,7 +181,7 @@ impl<'ctx> CodegenBackend<'ctx> {
             "失败" | "failed" => {
                 let (v, vt) = self
                     .emit_expr(&arguments[0])?
-                    .ok_or_else(|| "未来::失败 实参无值".to_string())?;
+                    .ok_or_else(|| "未来.失败 实参无值".to_string())?;
                 let len = self.compute_string_len(v)?;
                 let f = self
                     .module

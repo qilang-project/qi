@@ -1242,6 +1242,13 @@ fn compile_to_objects_inner(
         backend_val.collect_symbol_imports(p);
     }
 
+    // Pass 0：类型别名登记 + 循环检测（在结构体/枚举登记之前完成）
+    for p in programs {
+        backend_val.set_current_program(p);
+        backend_val.register_type_aliases(p)?;
+    }
+    backend_val.symbol.validate_type_aliases()?;
+
     // 第一趟：结构体三步（名字→字段类型→LLVM 类型）。名字必须先全部登记，
     // 跨模块 / 前向引用的字段类型（如 代理.工具表: 注册表）才能解析成 结构体(idx)。
     // 两步都必须带包上下文 —— 结构体按 (包, 名字) 登记，跨包同名各占独立索引。
@@ -1756,6 +1763,17 @@ fn collect_ast_refs(node: &AstNode, visit: &mut impl FnMut(&str)) {
         AstNode::IdentExpr(id) => visit(&id.name),
         AstNode::CallExpr(c) => {
             visit(&c.callee);
+            if c.module_qualifier.is_none() && c.callee.contains('的') {
+                let de_len = '的'.len_utf8();
+                for (pos, ch) in c.callee.char_indices() {
+                    if ch == '的' && pos > 0 {
+                        let suffix = &c.callee[pos + de_len..];
+                        if !suffix.is_empty() {
+                            visit(suffix);
+                        }
+                    }
+                }
+            }
             for a in &c.arguments {
                 collect_ast_refs(a, visit);
             }
@@ -2020,6 +2038,7 @@ fn collect_ast_refs(node: &AstNode, visit: &mut impl FnMut(&str)) {
             collect_ast_refs(&n.right, visit);
         }
         AstNode::EnumDecl(_)
+        | AstNode::TypeAliasDecl(_)
         | AstNode::UnionDecl(_)
         | AstNode::ExternDecl(_)
         | AstNode::BreakStmt(_)

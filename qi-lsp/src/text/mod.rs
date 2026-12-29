@@ -6,6 +6,52 @@
 
 use crate::document::{DocumentManager, DocumentPosition};
 use lsp_types::Position;
+use qi_compiler::codegen::module_registry::{Module, ModuleRegistry};
+use std::sync::OnceLock;
+
+/// Shared, lazily initialized compiler standard library registry.
+pub fn stdlib_registry() -> &'static ModuleRegistry {
+    static REGISTRY: OnceLock<ModuleRegistry> = OnceLock::new();
+    REGISTRY.get_or_init(ModuleRegistry::new)
+}
+
+/// Resolve an imported module alias or bare module name (e.g. `HTTP`, `字符串`, or an alias
+/// from `导入 标准库.HTTP 作为 网卡`) to its canonical `(module_path, &Module)` entry in the
+/// standard library registry.
+pub fn resolve_stdlib_module(
+    qualifier: &str,
+    ast: Option<&qi_compiler::parser::Program>,
+) -> Option<(String, &'static Module)> {
+    let reg = stdlib_registry();
+    if let Some(prog) = ast {
+        for imp in &prog.imports {
+            let matches_alias = imp.alias.as_deref() == Some(qualifier);
+            let matches_last = imp.module_path.last().map(String::as_str) == Some(qualifier);
+            if matches_alias || matches_last {
+                let full = imp.module_path.join(".");
+                if let Some(m) = reg.get_module(&full) {
+                    return Some((full, m));
+                }
+                if let Some(last) = imp.module_path.last() {
+                    let std_full = format!("标准库.{}", last);
+                    if let Some(m) = reg.get_module(&std_full) {
+                        return Some((std_full, m));
+                    }
+                }
+            }
+        }
+    }
+    let std_full = if qualifier.starts_with("标准库.") {
+        qualifier.to_string()
+    } else {
+        format!("标准库.{}", qualifier)
+    };
+    if let Some(m) = reg.get_module(&std_full) {
+        return Some((std_full, m));
+    }
+    reg.get_module(qualifier)
+        .map(|m| (qualifier.to_string(), m))
+}
 
 /// Return true when `ch` can appear inside a Qi identifier — ASCII alphanumeric,
 /// `_`, or CJK Unified Ideograph (BMP block U+4E00..U+9FFF).

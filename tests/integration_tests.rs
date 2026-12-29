@@ -102,9 +102,9 @@ fn test_future_struct_compilation_pipeline() {
     let source_file = temp_dir.path().join("future_struct.qi");
 
     let source_code = r#"
-类型 点 {
-    整数 x;
-    整数 y;
+结构体 点 {
+    x: 整数,
+    y: 整数,
 }
 
 函数 创建点(x值: 整数, y值: 整数) : 未来<点> {
@@ -465,7 +465,7 @@ fn test_while_statements() {
     let source_file = temp_dir.path().join("test_while.qi");
 
     // Write test source code with while statement
-    let source_code = "函数 入口() {\n    变量 i: 整数 = 0;\n    当 (真) {\n        i = i + 1;\n    }\n    返回;\n}";
+    let source_code = "函数 入口() {\n    变量 i: 整数 = 0;\n    只要 (真) {\n        i = i + 1;\n    }\n    返回;\n}";
     fs::write(&source_file, source_code).expect("Failed to write source file");
 
     println!("Testing while statements with content: {}", source_code);
@@ -507,7 +507,7 @@ fn test_for_statements() {
     let source_file = temp_dir.path().join("test_for.qi");
 
     // Write test source code with for statement
-    let source_code = "函数 入口() {\n    对于 item 在 [1, 2, 3] {\n        变量 x: 整数 = item;\n    }\n    返回;\n}";
+    let source_code = "函数 入口() {\n    遍历 [1, 2, 3] 取 item {\n        变量 x: 整数 = item;\n    }\n    返回;\n}";
     fs::write(&source_file, source_code).expect("Failed to write source file");
 
     println!("Testing for statements with content: {}", source_code);
@@ -786,7 +786,7 @@ fn test_boolean_expressions_in_while() {
     let source_file = temp_dir.path().join("test_boolean_while.qi");
 
     // Write test source code with boolean expression in while
-    let source_code = "函数 入口() {\n    变量 i: 整数 = 0;\n    变量 limit: 整数 = 10;\n    当 (i < limit) {\n        i = i + 1;\n    }\n    返回;\n}";
+    let source_code = "函数 入口() {\n    变量 i: 整数 = 0;\n    变量 limit: 整数 = 10;\n    只要 (i < limit) {\n        i = i + 1;\n    }\n    返回;\n}";
     fs::write(&source_file, source_code).expect("Failed to write source file");
 
     println!(
@@ -870,9 +870,9 @@ fn test_default_and_variadic_parameter_compilation() {
     返回 "你好，" + 名字;
 }
 
-函数 求和(数字们...: 整数) : 整数 {
+函数 求和(数字列表...: 整数) : 整数 {
     变量 总和: 整数 = 0;
-    对于 数字 在 数字们 {
+    遍历 数字列表 取 数字 {
         总和 = 总和 + 数字;
     }
     返回 总和;
@@ -891,15 +891,14 @@ fn test_default_and_variadic_parameter_compilation() {
     // 显式用 CARGO_MANIFEST_DIR 定位；没构建归档时跳过（而非假失败）。
     let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     if std::env::var("QI_RUNTIME_LIB").is_err() {
-        let archive = ["debug", "release"]
-            .iter()
-            .map(|p| {
-                manifest
-                    .join("../qi-runtime/target")
-                    .join(p)
-                    .join("libqi_runtime.a")
-            })
-            .find(|p| p.exists());
+        let archive = [
+            manifest.join("qi-runtime/target/debug/libqi_runtime.a"),
+            manifest.join("qi-runtime/target/release/libqi_runtime.a"),
+            manifest.join("../qi-runtime/target/debug/libqi_runtime.a"),
+            manifest.join("../qi-runtime/target/release/libqi_runtime.a"),
+        ]
+        .into_iter()
+        .find(|p| p.exists());
         match archive {
             Some(p) => std::env::set_var("QI_RUNTIME_LIB", p),
             None => {

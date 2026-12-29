@@ -124,38 +124,13 @@ impl UnitChecker {
         }
     }
 
-    /// 模板串（f"…{洞}…"）洞内检查——逐步开火版。
-    ///
-    /// parse_format_string 对洞只造「伪标识符」节点（洞原文整串当名字，span
-    /// 是 (0,0)）——镜像 codegen `生成格式字符串` 的做法，用 LALRPOP 的
-    /// `pub Expr` 入口把洞原文真解析成表达式再走正常推断：
-    /// `{真}`/`{3.14}` 得到字面量、`{加一(n)}` 得到调用……解析失败 → 沉默
-    /// （codegen 编译时会自己报）。
-    ///
-    /// 洞内和洞外同一套检查：能报的本来就都是有把握的（字面量来源的实参、
-    /// 元数、未定义）。以前只留「未定义」，`"${加倍("5")}"` 于是编译得过，
-    /// 把字符串指针当整数算，打印一个垃圾数字。
-    ///
-    /// span：洞内节点的 span 是洞文本内的相对偏移（ExprParser 从 0 起算），
-    /// 换算不回原文件 → 统一改指模板串本体（grammar 给 f.span 回填了真值）。
+    /// 字符串插值 `"…${表达式}…"` 洞内检查。
+    /// v3 词法/文法层已将每个插值洞直接解析为带精确 Span 的完整 AST 表达式，无需重解析。
     pub(super) fn check_template_string(&mut self, f: &FormatStringExpression) {
-        let start_pos = self.err.len();
         for part in &f.parts {
             if let FormatStringPart::Expr { expr, .. } = part {
-                match expr.as_ref() {
-                    AstNode::IdentExpr(id) => {
-                        if let Ok(section) = crate::parser::cached_expr_parser().parse(&id.name) {
-                            self.infer_expr(&section);
-                        }
-                    }
-                    other => {
-                        self.infer_expr(other);
-                    }
-                }
+                self.infer_expr(expr);
             }
-        }
-        for e in &mut self.err[start_pos..] {
-            e.with_span(f.span);
         }
     }
 

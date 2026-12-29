@@ -99,6 +99,7 @@ impl SemanticAnalyzer {
             AstNode::VarDecl(decl) => self.analyze_variable_declaration(decl),
             AstNode::FnDecl(func) => self.analyze_function_declaration(func),
             AstNode::StructDecl(struct_decl) => self.analyze_struct_declaration(struct_decl),
+            AstNode::TypeAliasDecl(_) => Ok(()),
             AstNode::MethodDecl(method_decl) => self.analyze_method_declaration(method_decl),
             AstNode::EnumDecl(enum_decl) => self.analyze_enum_declaration(enum_decl),
             AstNode::IfStmt(if_stmt) => self.analyze_if_statement(if_stmt),
@@ -286,7 +287,7 @@ impl SemanticAnalyzer {
             }
             _ => {
                 return Err(SemanticError::TypeMismatch(
-                    "对于循环期望数组类型".to_string(),
+                    "遍历循环期望数组类型".to_string(),
                     format!("{:?}", range_type),
                 ));
             }
@@ -922,8 +923,8 @@ impl SemanticAnalyzer {
     ) {
         let context_str = match context {
             "if" => "如果语句",
-            "while" => "当循环",
-            "for" => "对于循环",
+            "while" => "只要循环",
+            "for" => "遍历循环",
             _ => "条件语句",
         };
 

@@ -492,6 +492,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                     if !self.var_table.contains_key(&id.name)
                         && !self.global_vars.contains_key(&id.name)
                         && (self.symbol.resolve_fn(method_name).is_some()
+                            || self.symbol.generic_fn_templates.contains_key(method_name)
                             || super::type_check::builtin_ret_type(method_name).is_some())
                     {
                         let call = crate::parser::ast::FunctionCallExpression {
@@ -727,13 +728,11 @@ impl<'ctx> CodegenBackend<'ctx> {
         if infer_expr_type(object, &self.symbol) != QiType::String {
             return Ok(None);
         }
-        // 只拦截明确的字符串方法，其他情况返回 None 交后续兜底
+        // 只拦截明确的字符串规范方法，其他情况返回 None 交后续兜底
         let is_str_method = matches!(
             method,
             "包含"
-                | "前缀"
                 | "开头是"
-                | "后缀"
                 | "结尾是"
                 | "查找"
                 | "字节查找"
@@ -742,9 +741,6 @@ impl<'ctx> CodegenBackend<'ctx> {
                 | "转大写"
                 | "转小写"
                 | "取字"
-                | "第几字"
-                | "取单字"
-                | "从字"
                 | "切分"
                 | "字符数组"
                 | "长度"
@@ -813,14 +809,14 @@ impl<'ctx> CodegenBackend<'ctx> {
                 self.arc_release_if_owned(sv, st, object);
                 (v, QiType::Array(super::types::ElemType::Pointer))
             }
-            "包含" | "前缀" | "开头是" | "后缀" | "结尾是" => {
+            "包含" | "开头是" | "结尾是" => {
                 check_arity(1)?;
                 let (av, at) = self
                     .emit_expr(&args[0])?
                     .ok_or_else(|| format!("字符串方法 .{} 实参无值", method))?;
                 let ffi = match method {
                     "包含" => "qi_string_contains",
-                    "前缀" | "开头是" => "qi_string_starts_with",
+                    "开头是" => "qi_string_starts_with",
                     _ => "qi_string_ends_with",
                 };
                 let f = self.declare_str_ffi(ffi, &[ptrt.into(), ptrt.into()], false);
@@ -883,52 +879,55 @@ impl<'ctx> CodegenBackend<'ctx> {
                 self.arc_release_if_owned(sv, st, object);
                 (r, QiType::Array(super::types::ElemType::Pointer))
             }
-            "第几字" | "取单字" | "从字" => {
-                check_arity(1)?;
-                let (av, at) = self
-                    .emit_expr(&args[0])?
-                    .ok_or_else(|| format!("字符串方法 .{} 实参无值", method))?;
-                let idx_v = self.coerce_to_type(av, at, QiType::Int)?;
-                let ffi = if method == "从字" {
-                    "qi_string_char_from"
-                } else {
-                    "qi_string_char_at"
-                };
-                let f = self.declare_str_ffi(ffi, &[ptrt.into(), i64t.into()], true);
-                let r = self
-                    .builder
-                    .build_call(f, &[sv.into(), idx_v.into()], "str.ch")
-                    .map_err(|e| e.to_string())?
-                    .try_as_basic_value()
-                    .basic()
-                    .ok_or_else(|| format!("{} 未返回值", ffi))?;
-                self.arc_release_if_owned(sv, st, object);
-                (r, QiType::String)
-            }
             "取字" => {
-                check_arity(2)?;
-                let (a0, t0) = self
-                    .emit_expr(&args[0])?
-                    .ok_or_else(|| "字符串方法 .取字 第1参数无值".to_string())?;
-                let (a1, t1) = self
-                    .emit_expr(&args[1])?
-                    .ok_or_else(|| "字符串方法 .取字 第2参数无值".to_string())?;
-                let s_v = self.coerce_to_type(a0, t0, QiType::Int)?;
-                let c_v = self.coerce_to_type(a1, t1, QiType::Int)?;
-                let f = self.declare_str_ffi(
-                    "qi_string_char_substring",
-                    &[ptrt.into(), i64t.into(), i64t.into()],
-                    true,
-                );
-                let r = self
-                    .builder
-                    .build_call(f, &[sv.into(), s_v.into(), c_v.into()], "str.sub")
-                    .map_err(|e| e.to_string())?
-                    .try_as_basic_value()
-                    .basic()
-                    .ok_or_else(|| "qi_string_char_substring 未返回值".to_string())?;
-                self.arc_release_if_owned(sv, st, object);
-                (r, QiType::String)
+                if args.len() == 1 {
+                    let (av, at) = self
+                        .emit_expr(&args[0])?
+                        .ok_or_else(|| "字符串方法 .取字 实参无值".to_string())?;
+                    let idx_v = self.coerce_to_type(av, at, QiType::Int)?;
+                    let f = self.declare_str_ffi(
+                        "qi_string_char_at",
+                        &[ptrt.into(), i64t.into()],
+                        true,
+                    );
+                    let r = self
+                        .builder
+                        .build_call(f, &[sv.into(), idx_v.into()], "str.ch")
+                        .map_err(|e| e.to_string())?
+                        .try_as_basic_value()
+                        .basic()
+                        .ok_or_else(|| "qi_string_char_at 未返回值".to_string())?;
+                    self.arc_release_if_owned(sv, st, object);
+                    (r, QiType::String)
+                } else if args.len() == 2 {
+                    let (a0, t0) = self
+                        .emit_expr(&args[0])?
+                        .ok_or_else(|| "字符串方法 .取字 第1参数无值".to_string())?;
+                    let (a1, t1) = self
+                        .emit_expr(&args[1])?
+                        .ok_or_else(|| "字符串方法 .取字 第2参数无值".to_string())?;
+                    let s_v = self.coerce_to_type(a0, t0, QiType::Int)?;
+                    let c_v = self.coerce_to_type(a1, t1, QiType::Int)?;
+                    let f = self.declare_str_ffi(
+                        "qi_string_char_substring",
+                        &[ptrt.into(), i64t.into(), i64t.into()],
+                        true,
+                    );
+                    let r = self
+                        .builder
+                        .build_call(f, &[sv.into(), s_v.into(), c_v.into()], "str.sub")
+                        .map_err(|e| e.to_string())?
+                        .try_as_basic_value()
+                        .basic()
+                        .ok_or_else(|| "qi_string_char_substring 未返回值".to_string())?;
+                    self.arc_release_if_owned(sv, st, object);
+                    (r, QiType::String)
+                } else {
+                    return Err(format!(
+                        "字符串方法 .取字 需要 1 个参数（索引）或 2 个参数（起始索引, 字数），实际传入 {} 个",
+                        args.len()
+                    ));
+                }
             }
             "替换" => {
                 check_arity(2)?;

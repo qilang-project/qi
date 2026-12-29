@@ -684,7 +684,7 @@ fn find_definition(
     // Get the word at the cursor position
     let word = get_word_at_position(uri, position, document_manager)?;
 
-    // 2. Qualified member access: `OBJ.MEMBER`, `OBJ::MEMBER`, or `A.B.MEMBER`
+    // 2. Qualified member access: `OBJ.MEMBER` or `A.B.MEMBER`
     if let (Some((qualifiers, member)), Some(cur_file)) = (
         get_qualified_call_info(uri, position, document_manager),
         current_file.as_deref(),
@@ -841,7 +841,7 @@ fn get_word_at_position(
 }
 
 /// Get qualified call / member access info when the cursor is on `MEMBER` in
-/// `OBJ.MEMBER`, `OBJ::MEMBER`, or `A.B.MEMBER`.
+/// `OBJ.MEMBER` or `A.B.MEMBER`.
 ///
 /// Works on a `chars()` Vec to stay CJK-safe.
 fn get_qualified_call_info(
@@ -875,7 +875,7 @@ fn get_qualified_call_info(
     }
     let member_name: String = chars[member_start..member_end].iter().collect();
 
-    // Collect qualifier chain to the left across `.` or `::` separators.
+    // Collect qualifier chain to the left across `.` separators (v3 uses `.` for module/member access).
     let mut qualifiers_rev = Vec::new();
     let mut cursor = member_start;
     loop {
@@ -883,10 +883,8 @@ fn get_qualified_call_info(
         while sep_pos > 0 && chars[sep_pos - 1].is_whitespace() {
             sep_pos -= 1;
         }
-        let before_sep = if sep_pos >= 1 && chars[sep_pos - 1] == '.' {
+        let before_sep = if sep_pos >= 1 && matches!(chars[sep_pos - 1], '.' | '。') {
             sep_pos - 1
-        } else if sep_pos >= 2 && chars[sep_pos - 1] == ':' && chars[sep_pos - 2] == ':' {
-            sep_pos - 2
         } else {
             break;
         };
@@ -1025,6 +1023,31 @@ fn search_statement_for_definition(
                     return span_to_location(&field.span, uri, document_manager);
                 }
             }
+        }
+        AstNode::TypeAliasDecl(ta) => {
+            if ta.name == symbol {
+                return span_to_location(&ta.span, uri, document_manager);
+            }
+        }
+        AstNode::TraitDecl(td) => {
+            if td.name == symbol {
+                return span_to_location(&td.span, uri, document_manager);
+            }
+            for m in &td.methods {
+                if m.name == symbol {
+                    return span_to_location(&m.span, uri, document_manager);
+                }
+            }
+        }
+        AstNode::ImplBlock(ib) => {
+            for m in &ib.methods {
+                if m.method_name == symbol {
+                    return span_to_location(&m.span, uri, document_manager);
+                }
+            }
+        }
+        AstNode::ExportFn(exp) => {
+            return search_statement_for_definition(symbol, uri, &exp.decl, document_manager);
         }
         AstNode::EnumDecl(enum_decl) => {
             if enum_decl.name == symbol {
@@ -1398,6 +1421,17 @@ fn find_references_in_ast(
                 find_references_in_ast(symbol, uri, stmt, references, document_manager);
             }
         }
+        AstNode::ImplBlock(impl_block) => {
+            for method in &impl_block.methods {
+                find_references_in_ast(
+                    symbol,
+                    uri,
+                    &AstNode::MethodDecl(method.clone()),
+                    references,
+                    document_manager,
+                );
+            }
+        }
         AstNode::StructDecl(struct_decl) => {
             // Search in struct methods
             for method in &struct_decl.methods {
@@ -1496,14 +1530,16 @@ mod tests {
     }
 
     #[test]
-    fn qualified_call_info_supports_double_colon_and_chain() {
-        let (dm, uri) = mgr_with("变量 r = Web::创建应用();\n变量 s = Web.请求.获取();\n");
+    fn qualified_call_info_supports_dot_and_chain_only() {
+        let (dm, uri) = mgr_with(
+            "变量 r = Web.创建应用()\n变量 s = Web.请求.获取()\n变量 旧 = Web::创建应用()\n",
+        );
         assert_eq!(
             get_qualified_call_info(
                 &uri,
                 Position {
                     line: 0,
-                    character: 13,
+                    character: 12,
                 },
                 &dm,
             ),
@@ -1523,6 +1559,45 @@ mod tests {
                 "获取".to_string()
             ))
         );
+        // Legacy `::` static call is removed in v3
+        assert_eq!(
+            get_qualified_call_info(
+                &uri,
+                Position {
+                    line: 2,
+                    character: 14,
+                },
+                &dm,
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn jumps_to_type_alias_definition() {
+        let src = "包 主程序\n类型 用户号 = 整数\n函数 入口() {\n    变量 编: 用户号 = 1\n}\n";
+        let (dm, uri) = mgr_with(src);
+        let resp = find_definition(
+            &uri,
+            Position {
+                line: 3,
+                character: 11,
+            },
+            &dm,
+        )
+        .expect("should jump to TypeAliasDecl");
+        let loc = match resp {
+            GotoDefinitionResponse::Scalar(l) => l,
+            other => panic!("expected scalar location, got {other:?}"),
+        };
+        assert_eq!(loc.range.start.line, 1);
+        assert_eq!(loc.range.start.character, 3);
+
+        // AST fallback path also finds TypeAliasDecl
+        let ast = dm.get_document_ast(&uri).expect("parses");
+        let ast_loc =
+            find_definition_in_ast("用户号", &uri, &ast, &dm).expect("AST finds TypeAliasDecl");
+        assert_eq!(ast_loc.range.start.line, 1);
     }
 
     #[test]

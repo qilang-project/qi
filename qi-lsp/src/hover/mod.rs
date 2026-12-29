@@ -50,6 +50,17 @@ fn get_hover_info(
 ) -> Option<Hover> {
     // Get the current word at the cursor position
     let word = get_word_at_position(uri, position, document_manager)?;
+    if word.starts_with("__内部_") {
+        return None;
+    }
+
+    // Qualified stdlib function hover (e.g. `HTTP.GET`, `字符串.从位置查找`, or aliased `网卡.POST`)
+    let ast_opt = document_manager.get_document_ast(uri);
+    if let Some(stdlib_hover) =
+        get_stdlib_member_hover_info(uri, position, &word, ast_opt.as_deref(), document_manager)
+    {
+        return Some(stdlib_hover);
+    }
 
     // Check if it's a keyword
     if let Some(keyword_info) = get_keyword_hover_info(&word) {
@@ -62,7 +73,6 @@ fn get_hover_info(
     }
 
     // 本地声明（函数/变量/类型/结构体/枚举）：文本定位到声明行作为预览。
-    // （AST span 都是 Default(0,0)，所以走文本扫描，跟跳转同源。）
     if let Some(content) = document_manager.get_document_content(uri) {
         if let Some(hit) = crate::navigation::find_declaration(&content, &word) {
             return Some(Hover {
@@ -78,14 +88,74 @@ fn get_hover_info(
         }
     }
 
-    // Check if it's in the AST (function, variable, etc.)
-    if let Some(ast) = document_manager.get_document_ast(uri) {
+    // Check if it's in the AST (function, variable, type alias, etc.)
+    if let Some(ast) = ast_opt {
         if let Some(symbol_info) = get_symbol_hover_info(&word, &ast, position) {
             return Some(symbol_info);
         }
     }
 
     None
+}
+
+/// Resolve hover info for a qualified stdlib call like `HTTP.GET` or `字符串.从位置查找`.
+/// Internal helper symbols (`__内部_*`) are never exposed.
+fn get_stdlib_member_hover_info(
+    uri: &str,
+    position: Position,
+    member: &str,
+    ast: Option<&qi_compiler::parser::Program>,
+    document_manager: &DocumentManager,
+) -> Option<Hover> {
+    if member.starts_with("__内部_") {
+        return None;
+    }
+    let line = document_manager.get_line_content(uri, position.line as usize)?;
+    let chars: Vec<char> = line
+        .trim_end_matches('\n')
+        .trim_end_matches('\r')
+        .chars()
+        .collect();
+    let mut member_start = (position.character as usize).min(chars.len());
+    while member_start > 0 && crate::text::is_identifier_char(chars[member_start - 1]) {
+        member_start -= 1;
+    }
+    let mut dot_pos = member_start;
+    while dot_pos > 0 && chars[dot_pos - 1].is_whitespace() {
+        dot_pos -= 1;
+    }
+    if dot_pos == 0 || !matches!(chars[dot_pos - 1], '.' | '。') {
+        return None;
+    }
+    let mut qual_end = dot_pos - 1;
+    while qual_end > 0 && chars[qual_end - 1].is_whitespace() {
+        qual_end -= 1;
+    }
+    let mut qual_start = qual_end;
+    while qual_start > 0 && crate::text::is_identifier_char(chars[qual_start - 1]) {
+        qual_start -= 1;
+    }
+    if qual_start >= qual_end {
+        return None;
+    }
+    let qualifier: String = chars[qual_start..qual_end].iter().collect();
+    let (canonical_mod, module) = crate::text::resolve_stdlib_module(&qualifier, ast)?;
+    let func = module.get_function(member)?;
+    let params = func
+        .param_types
+        .iter()
+        .enumerate()
+        .map(|(i, ty)| format!("参数{}: {}", i + 1, ty))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let sig = format!("函数 {}({}): {}", func.name, params, func.return_type);
+    Some(Hover {
+        contents: HoverContents::Array(vec![
+            MarkedString::String(format!("**标准库函数 `{}.{}`**", canonical_mod, func.name)),
+            MarkedString::String(format!("```qi\n{}\n```", sig)),
+        ]),
+        range: None,
+    })
 }
 
 /// Get the word at the current cursor position.
@@ -159,61 +229,148 @@ mod tests {
             &dm,
         );
     }
+
+    #[test]
+    fn hover_supports_v3_keywords_constructors_and_rejects_removed_v2() {
+        for kw in [
+            "遍历", "取", "只要", "循环", "选择", "默认", "类型", "自身", "成功", "失败", "有",
+            "没有",
+        ] {
+            assert!(
+                get_keyword_hover_info(kw).is_some(),
+                "v3 keyword/ctor `{kw}` should have hover docs"
+            );
+        }
+        for removed in ["对于", "当", "情况", "成", "败", "无"] {
+            assert!(
+                get_keyword_hover_info(removed).is_none(),
+                "removed v2 keyword `{removed}` must not have keyword hover docs"
+            );
+        }
+    }
+
+    #[test]
+    fn hover_resolves_v3_stdlib_members_and_hides_internal() {
+        let src = "包 主程序\n导入 标准库.HTTP 作为 网卡\n导入 标准库.字符串\n函数 入口() {\n    网卡.GET(\"https://example.com\")\n    字符串.从位置查找(\"abc\", \"b\", 0)\n    字符串.开头是(\"abc\", \"a\")\n    字符串.__内部_私有()\n}\n";
+        let (dm, uri) = mgr_with(src);
+        let h_get = get_hover_info(
+            &uri,
+            Position {
+                line: 4,
+                character: 8,
+            },
+            &dm,
+        );
+        assert!(h_get.is_some(), "expected hover on aliased HTTP.GET");
+
+        let h_find = get_hover_info(
+            &uri,
+            Position {
+                line: 5,
+                character: 10,
+            },
+            &dm,
+        );
+        assert!(h_find.is_some(), "expected hover on 字符串.从位置查找");
+
+        let h_starts = get_hover_info(
+            &uri,
+            Position {
+                line: 6,
+                character: 9,
+            },
+            &dm,
+        );
+        assert!(h_starts.is_some(), "expected hover on 字符串.开头是");
+
+        let h_internal = get_hover_info(
+            &uri,
+            Position {
+                line: 7,
+                character: 10,
+            },
+            &dm,
+        );
+        assert!(h_internal.is_none(), "__内部_* symbols must never hover");
+    }
+
+    #[test]
+    fn hover_resolves_type_alias() {
+        let src = "包 主程序\n类型 用户号 = 整数\n函数 入口() {\n    变量 编: 用户号 = 1\n}\n";
+        let (dm, uri) = mgr_with(src);
+        let h = get_hover_info(
+            &uri,
+            Position {
+                line: 3,
+                character: 11,
+            },
+            &dm,
+        );
+        assert!(h.is_some(), "expected hover on TypeAliasDecl `用户号`");
+    }
 }
 
 /// Get hover information for keywords
 fn get_keyword_hover_info(keyword: &str) -> Option<Hover> {
     let keyword_docs = std::collections::HashMap::from([
-        ("包", ("包声明", "包 主程序;\n\n声明当前文件所属的包")),
-        ("导入", ("模块导入", "导入 标准库.字符串;\n导入 模块::{项1, 项2};\n导入 模块 作为 别名;\n\n导入标准库或本地/第三方模块")),
-        ("公开", ("公开可见性", "公开 函数 名称() {}\n\n将函数、结构体、枚举、特性或导入导出为包外可见")),
-        ("导出", ("C ABI 导出", "导出 \"qi_add\" 函数 加(a: 整数, b: 整数): 整数 { 返回 a + b; }\n\n以 C ABI 导出函数供外部语言链接")),
-        ("外部", ("外部 C FFI 块", "外部 \"c\" {\n    函数 abs(x: 整数): 整数;\n}\n\n声明外部 C 动态/静态库函数")),
-        ("函数", ("函数声明", "函数 名称(参数: 类型): 返回类型 {\n    返回 结果;\n}\n\n声明普通函数或接收者方法 `函数 (自身 类型) 方法名()`")),
-        ("异步", ("异步修饰符", "异步 函数 拉取(): 整数 {\n    返回 42;\n}\n\n声明异步协程函数，返回类型自动包裹为 `未来<T>`")),
-        ("变量", ("变量声明", "变量 名称: 类型 = 值;\n\n声明可变局部变量或全局变量")),
-        ("常量", ("常量声明", "常量 名称: 类型 = 值;\n\n声明不可变常量")),
+        ("包", ("包声明", "包 主程序\n\n声明当前文件所属的包")),
+        ("导入", ("模块导入", "导入 标准库.字符串\n导入 模块::{项1, 项2}\n导入 模块 作为 别名\n\n导入标准库或本地/第三方模块")),
+        ("公开", ("公开可见性", "公开 函数 名称() {}\n\n将函数、结构体、枚举、特性、类型别名或导入导出为包外可见")),
+        ("导出", ("C ABI 导出", "导出 \"qi_add\" 函数 加(a: 整数, b: 整数): 整数 => a + b\n\n以 C ABI 导出函数供外部语言链接")),
+        ("外部", ("外部 C FFI 块", "外部 \"c\" {\n    函数 abs(x: 整数): 整数\n}\n\n声明外部 C 动态/静态库函数")),
+        ("函数", ("函数声明", "函数 名称(参数: 类型): 返回类型 {\n    返回 结果\n}\n\n也可在 `实现 类型 { ... }` / `为 类型 实现 特性 { ... }` 块内声明方法")),
+        ("异步", ("异步修饰符", "异步 函数 拉取(): 未来<整数> {\n    返回 42\n}\n\n声明异步协程函数，返回 `未来<T>`")),
+        ("变量", ("变量声明", "变量 名称: 类型 = 值\n\n声明可变局部变量或全局变量")),
+        ("常量", ("常量声明", "常量 名称: 类型 = 值\n\n声明不可变常量")),
         ("如果", ("条件分支", "如果 条件 {\n    // 分支一\n} 否则如果 条件2 {\n    // 分支二\n} 否则 {\n    // 兜底\n}")),
         ("否则", ("否则分支", "否则 { ... }\n\n配合 `如果` 使用的兜底或 `否则如果` 分支")),
-        ("当", ("条件循环", "当 条件 {\n    // 循环体\n}")),
-        ("对于", ("迭代循环", "对于 项 在 0 直到 10 {\n    // 半开区间 [0, 10)\n}\n\n支持数组遍历、`起..止`、`起 直到 止`（半开）和 `起 到 止`（闭区间）")),
-        ("直到", ("半开区间", "0 直到 长度(数组)\n\n半开区间 [起, 止)，不含上界")),
+        ("只要", ("条件循环", "只要 条件 {\n    // 循环体\n}")),
+        ("遍历", ("迭代循环", "遍历 0..10 取 项 {\n    // 半开区间 [0, 10)\n}\n遍历 表 取 (键, 值) {\n    // 解构遍历数组/字典/字符串\n}\n\n支持数组、字典、字符串、流式与区间（`起..止`、`起 直到 止`、`起 到 止`）")),
+        ("取", ("遍历循环绑定", "遍历 列表 取 项 { ... }\n遍历 字典 取 (键, 值) { ... }\n\n上下文关键字，在普通位置可自由命名")),
+        ("循环", ("无限循环", "循环 {\n    如果 完成 { 跳出 }\n}\n\n配合 `跳出` / `继续` 使用；上下文关键字")),
+        ("直到", ("半开区间", "0 直到 列表.长度\n\n半开区间 [起, 止)，不含上界")),
         ("到", ("闭区间", "1 到 10\n\n闭区间 [起, 止]，含上界")),
-        ("返回", ("返回语句", "返回 值;\n\n从当前函数或协程返回")),
-        ("跳出", ("跳出循环", "跳出;\n\n立即退出最内层循环")),
-        ("继续", ("继续循环", "继续;\n\n跳过本轮剩余语句进入下一次循环")),
-        ("匹配", ("模式匹配", "变量 结果 = 匹配 值 {\n    1 => \"一\",\n    _ => \"其他\",\n};\n\n既可作语句，也可作表达式返回值")),
-        ("选择", ("通道多路选择", "选择 {\n    情况 值 := <-通道1:\n        ...\n    情况 超时(1000):\n        ...\n    默认:\n        ...\n}")),
+        ("返回", ("返回语句", "返回 值\n\n从当前函数或协程返回")),
+        ("跳出", ("跳出循环", "跳出\n\n立即退出最内层循环")),
+        ("继续", ("继续循环", "继续\n\n跳过本轮剩余语句进入下一次循环")),
+        ("匹配", ("模式匹配", "变量 结果 = 匹配 值 {\n    1 => \"一\",\n    _ => \"其他\",\n}\n\n既可作语句，也可作表达式返回值")),
+        ("选择", ("通道多路选择", "选择 {\n    变量 值 = <-通道1 => {\n        ...\n    }\n    超时(1000) => {\n        ...\n    }\n    默认 => {\n        ...\n    }\n}")),
+        ("默认", ("选择默认分支", "选择 {\n    变量 值 = <-通道1 => { ... }\n    默认 => { ... }\n}\n\n上下文关键字")),
         ("结构体", ("结构体声明", "结构体 点 {\n    横: 整数 = 0,\n    纵: 整数 = 0,\n}")),
-        ("类型", ("结构体/类型声明", "类型 点 {\n    横: 整数,\n    纵: 整数,\n}")),
+        ("类型", ("类型别名声明", "类型 用户号 = 整数\n类型 处理器 = 函数(整数): 整数\n\n声明类型别名；上下文关键字")),
         ("枚举", ("枚举声明", "枚举 形状 {\n    圆(浮点数),\n    点,\n}")),
-        ("特性", ("特性声明", "特性 可描述 {\n    函数 描述(): 字符串;\n}")),
-        ("实现", ("实现块", "为 类型名 实现 特性名 { ... }\n实现 类型名 { ... }\n\n支持中文语序 `为 类型 实现 特性` 与旧式 `实现 特性 对于 类型`")),
-        ("为", ("中文语序实现特性", "为 客人 实现 可问候 {\n    函数 名字(): 字符串 => 自身的姓名\n}")),
+        ("特性", ("特性声明", "特性 可描述 {\n    函数 描述(): 字符串\n}")),
+        ("实现", ("实现块", "实现 类型名 {\n    函数 方法(): 整数 => 自身的字段\n}\n为 类型名 实现 特性名 {\n    函数 方法(): 字符串 => ...\n}")),
+        ("为", ("中文语序特性实现", "为 客人 实现 可问候 {\n    函数 名字(): 字符串 => 自身的姓名\n}")),
+        ("自身", ("当前方法接收者", "实现 客人 {\n    函数 问候(): 字符串 => \"你好，${自身的姓名}\"\n}\n\n在 `实现` / `为 ... 实现 ...` 方法体内指向当前实例，支持 `自身.字段` 与属格 `自身的字段`")),
+        ("成功", ("结果成功构造子", "返回 成功(值)\n匹配 结 { 成功(值) => ..., 失败(错) => ... }\n\n构造 `结果<T, E>` 的成功变体")),
+        ("失败", ("结果失败构造子", "返回 失败(\"错误信息\")\n匹配 结 { 成功(值) => ..., 失败(错) => ... }\n\n构造 `结果<T, E>` 的失败变体")),
+        ("有", ("选项有值构造子", "变量 备注: 选项<字符串> = 有(\"说明\")\n匹配 备注 { 有(文) => ..., 没有 => ... }\n\n构造 `选项<T>` 的有值变体")),
+        ("没有", ("选项空值构造子", "变量 备注: 选项<字符串> = 没有\n打印行(备注 ?? \"默认值\")\n\n构造 `选项<T>` 的空值变体")),
         ("延迟", ("延迟清理 (defer)", "延迟 关闭(句柄)\n延迟 { 清理() }\n\n在函数所有退出路径（返回 / ? / 抛出）按 LIFO 逆序执行")),
         ("新建", ("构造实例/容器", "新建 点 { 横: 1, 纵: 2 }\n新建 Web.响应 { ... }\n新建 字典<字符串, 整数> { \"a\" => 1 }\n新建 数组<整数>()\n新建 通道<整数>(16)")),
         ("闭包", ("闭包表达式", "闭包(x: 整数) => x + 1\n闭包(x: 整数) { 变量 y = x * 2; 返回 y }\n闭包 [弱 自身] () { ... }\n\n单表达式与多语句块闭包均支持返回类型自动推导")),
         ("弱", ("弱引用字段 / 弱捕获", "结构体 节点 { 弱 父节点: 节点 }\n闭包 [弱 自身] () { ... }\n\n打破结构体或闭包之间的 ARC 强引用环")),
         ("JSON编码", ("编译期 JSON 序列化", "变量 串 = JSON编码(结构体或字典)\n\n支持结构体、数组、枚举、选项与字典<字符串, V>")),
-        ("尝试JSON解码", ("严格 JSON 反序列化", "匹配 尝试JSON解码::<目标类型>(串) { 成(值) => {}, 败(原因) => {} }\n\n缺字段、类型不符、非法 JSON 都走 败")),
+        ("尝试JSON解码", ("严格 JSON 反序列化", "匹配 尝试JSON解码::<目标类型>(串) { 成功(值) => {}, 失败(原因) => {} }\n\n缺字段、类型不符、非法 JSON 都走 失败")),
         ("JSON解码", ("编译期 JSON 反序列化", "变量 值: 目标类型 = JSON解码(串)\n\n目标变量带类型注解或位于返回位时可省略 ::<T>")),
         ("询问", ("语言级结构化 LLM 调用", "变量 报告: 天气 = 询问(会话, \"北京天气\")\n\n类型即 Schema，自动校验重试")),
-        ("尝试询问", ("容错结构化 LLM 调用", "匹配 尝试询问::<天气>(会话, \"...\") { 成(值) => {}, 败(错) => {} }")),
+        ("尝试询问", ("容错结构化 LLM 调用", "匹配 尝试询问::<天气>(会话, \"...\") { 成功(值) => {}, 失败(错) => {} }")),
         ("异步询问", ("异步并发 LLM 调用", "变量 任务: 未来<天气> = 异步询问(会话, \"...\")\n变量 报告 = 等待 任务")),
-        ("流式", ("Token 级流式 LLM 迭代", "对于 片段 在 流式(会话, \"介绍奇语\") { 打印(片段) }")),
+        ("流式", ("Token 级流式 LLM 迭代", "遍历 流式(会话, \"介绍奇语\") 取 片段 { 打印(片段) }")),
         ("嵌入", ("文本向量嵌入", "变量 向量1: 数组<浮点数> = 嵌入(会话, \"文本\")")),
         ("相似度", ("向量余弦相似度", "变量 分数: 浮点数 = 相似度(向量1, 向量2)")),
-        ("启动", ("启动协程", "启动 工作函数(参数);\n\n在 M:N 协程调度器上并发启动任务")),
-        ("等待", ("等待异步结果", "变量 值 = 等待 异步调用();\n\n挂起当前协程直至 `未来<T>` 完成")),
+        ("启动", ("启动协程", "启动 工作函数(参数)\n\n在 M:N 协程调度器上并发启动任务")),
+        ("等待", ("等待异步结果", "变量 值 = 等待 异步调用()\n\n挂起当前协程直至 `未来<T>` 完成")),
         ("尝试", ("异常处理", "尝试 {\n    ...\n} 捕获 错误 {\n    ...\n} 最终 {\n    ...\n}")),
         ("捕获", ("捕获异常", "捕获 错误 { ... }")),
-        ("抛出", ("抛出异常", "抛出 \"错误信息\";")),
+        ("抛出", ("抛出异常", "抛出 \"错误信息\"")),
         ("最终", ("最终清理块", "最终 { ... }\n\n无论是否抛异常都会执行")),
         ("且", ("逻辑与 (&&)", "条件1 且 条件2\n\n短路逻辑与，与 `&&` 等价")),
         ("或", ("逻辑或 (||)", "条件1 或 条件2\n\n短路逻辑或，与 `||` 等价")),
         ("非", ("逻辑非 (!)", "非 条件\n\n逻辑取反，与 `!` 等价")),
-        ("打印行", ("内建打印（换行）", "打印行(\"消息\");\n\n输出到标准输出并换行")),
-        ("打印", ("内建打印", "打印(\"消息\");\n\n输出到标准输出（不换行）")),
+        ("打印行", ("内建打印（换行）", "打印行(\"消息\")\n\n输出到标准输出并换行")),
+        ("打印", ("内建打印", "打印(\"消息\")\n\n输出到标准输出（不换行）")),
         ("长度", ("内建长度", "长度(容器) / 容器.长度\n\n获取数组、字典或字符串的长度")),
     ]);
 
@@ -243,14 +400,14 @@ fn get_type_hover_info(type_name: &str) -> Option<Hover> {
         ("浮点数", ("f64", "64 位 IEEE 754 双精度浮点数")),
         ("布尔", ("bool", "布尔值：`真` 或 `假`")),
         ("字符", ("char", "Unicode 标量字符")),
-        ("字符串", ("UTF-8 字符串", "ARC 引用计数管理的 UTF-8 字符串，内置 `.切分` / `.包含` / `.替换` / `.去空白` / `.字数` / `.为空` 与按字遍历")),
+        ("字符串", ("UTF-8 字符串", "ARC 引用计数管理的 UTF-8 字符串，内置 `.切分` / `.包含` / `.开头是` / `.结尾是` / `.查找` / `.字节查找` / `.替换` / `.去空白` / `.转大写` / `.转小写` / `.取字` / `.字符数组` / `.字数` / `.字节数` / `.为空` 与 `遍历 文本 取 字`")),
         ("空", ("()", "空类型（无返回值）")),
-        ("数组", ("数组<T>", "ARC 管理的泛型动态数组，支持 `新建 数组<T>()` / `[a, b]` / `arr[起..止]` / `.添加()` / `.弹出()` / `.映射()` / `.过滤()` / `.折叠()` / `.长度`")),
+        ("数组", ("数组<T>", "ARC 管理的泛型动态数组，支持 `新建 数组<T>()` / `[a, b]` / `arr[起..止]` / `.添加()` / `.弹出()` / `.映射()` / `.过滤()` / `.归约()` / `.长度`")),
         ("字典", ("字典<K, V>", "ARC 管理的泛型哈希字典，支持 `新建 字典<K, V> { k => v }` / `d[k]` / `.包含()` / `.获取()`")),
         ("通道", ("通道<T>", "协程通信通道，支持 `新建 通道<T>(容量)` / `ch <- v` / `<-ch` / `选择`")),
         ("未来", ("未来<T>", "异步函数返回句柄，使用 `等待 f` 获取结果")),
-        ("选项", ("选项<T>", "可选值类型")),
-        ("结果", ("结果<T, E>", "带错误类型的结果值（省略 E 时默认为 `字符串`）")),
+        ("选项", ("选项<T>", "可选值类型：构造子 `有(值)` / `没有`，支持 `?` 传播与 `??` 空合并")),
+        ("结果", ("结果<T, E>", "带错误类型的结果值（省略 E 时默认为 `字符串`）：构造子 `成功(值)` / `失败(错)`，支持 `?` 传播")),
         ("列表", ("列表<T>", "列表容器类型")),
         ("指针", ("指针 / 指针<T>", "裸指针类型（C FFI 互操作）")),
     ]);
@@ -413,6 +570,27 @@ fn resolve_symbol_in_statement(
                 });
             }
         }
+        AstNode::TypeAliasDecl(ta) => {
+            if ta.name == symbol_name {
+                let target = format_type_annotation(&ta.target);
+                return Some(SymbolInfo {
+                    name: ta.name.clone(),
+                    symbol_type: SymbolType::Type,
+                    description: format!("类型别名: {} = {}", ta.name, target),
+                    documentation: Some(format!("```qi\n类型 {} = {}\n```", ta.name, target)),
+                    span: ta.span,
+                });
+            }
+        }
+        AstNode::ImplBlock(ib) => {
+            for method in &ib.methods {
+                if let Some(info) =
+                    resolve_symbol_in_statement(symbol_name, &AstNode::MethodDecl(method.clone()))
+                {
+                    return Some(info);
+                }
+            }
+        }
         AstNode::EnumDecl(enum_decl) => {
             if enum_decl.name == symbol_name {
                 let variants = enum_decl.variants.iter().map(|v| v.name.clone()).collect();
@@ -497,7 +675,19 @@ fn resolve_symbol_in_statement(
                         var_type: None,
                     },
                     description: format!("循环变量: {}", for_stmt.variable),
-                    documentation: Some("对于循环变量".to_string()),
+                    documentation: Some("遍历循环变量".to_string()),
+                    span: for_stmt.span,
+                });
+            }
+            if for_stmt.value_variable.as_deref() == Some(symbol_name) {
+                return Some(SymbolInfo {
+                    name: symbol_name.to_string(),
+                    symbol_type: SymbolType::Variable {
+                        is_mutable: false,
+                        var_type: None,
+                    },
+                    description: format!("循环变量: {}", symbol_name),
+                    documentation: Some("遍历解构循环变量".to_string()),
                     span: for_stmt.span,
                 });
             }

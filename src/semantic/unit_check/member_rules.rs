@@ -8,13 +8,11 @@
 
 use super::*;
 
-const ARRAY_METHODS: &[&str] = &["添加", "弹出", "映射", "过滤", "折叠"];
+const ARRAY_METHODS: &[&str] = &["添加", "弹出", "映射", "过滤", "归约"];
 const DICT_METHODS: &[&str] = &["包含", "存在", "获取", "删除", "清空", "键", "值"];
 const STRING_METHODS: &[&str] = &[
     "包含",
-    "前缀",
     "开头是",
-    "后缀",
     "结尾是",
     "查找",
     "字节查找",
@@ -23,9 +21,6 @@ const STRING_METHODS: &[&str] = &[
     "转大写",
     "转小写",
     "取字",
-    "第几字",
-    "取单字",
-    "从字",
     "切分",
     "字符数组",
     "长度",
@@ -97,11 +92,21 @@ impl UnitChecker {
         {
             return;
         }
-        // The method may be attached through a qualified type name (`为 包.类型 实现 …`).
-        let attached = self
-            .type_methods
-            .keys()
-            .any(|(ty, m)| m == method && ty.rsplit(['.', ':']).next() == Some(name));
+        // The method may be attached through a qualified type name (`为 包.类型 实现 …`)
+        // or through a type alias (`类型 别名 = 原类型; 实现 别名 { ... }`).
+        let attached = self.type_methods.keys().any(|(ty, m)| {
+            if m != method {
+                return false;
+            }
+            if ty.rsplit(['.', ':']).next() == Some(name) {
+                return true;
+            }
+            matches!(
+                self.resolve_type_node(&TypeNode::CustomType(ty.clone())),
+                Some(TypeNode::CustomType(resolved))
+                    if resolved.rsplit(['.', ':']).next() == Some(name)
+            )
+        });
         if attached {
             return;
         }
@@ -114,8 +119,8 @@ impl UnitChecker {
     /// Reports unknown variants and missing arms when matching on an enum.
     pub(super) fn check_enum_match(&mut self, m: &MatchExpression, scrutinee: &TypeNode) {
         let (name, variants): (&str, Vec<String>) = match scrutinee {
-            TypeNode::OptionType(_) => ("选项", vec!["有".into(), "无".into()]),
-            TypeNode::ResultType(_) => ("结果", vec!["成".into(), "败".into()]),
+            TypeNode::OptionType(_) => ("选项", vec!["有".into(), "没有".into()]),
+            TypeNode::ResultType(_) => ("结果", vec!["成功".into(), "失败".into()]),
             TypeNode::CustomType(n) => match self.known_enum_variants(n) {
                 Some(v) => (n, v),
                 None => return,
@@ -155,7 +160,7 @@ impl UnitChecker {
                             if q != name {
                                 self.report(TypeError::General {
                                     message: format!(
-                                        "匹配：期望枚举 {name} 的变体，但写成了 {q}::{variant_name}"
+                                        "匹配：期望枚举 {name} 的变体，但写成了 {q}.{variant_name}"
                                     ),
                                     span: arm.span,
                                 });

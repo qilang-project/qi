@@ -52,9 +52,8 @@ const DECL_KEYWORDS: &[(&str, &str)] = &[
     ("特性", "特性"),
 ];
 
-/// 在文档文本里找 `symbol` 的声明。扫描每行，匹配 `关键字 <空白> symbol`（整词）以及
-/// Go 风格方法 `函数 (接收者 类型) symbol(`，跳过 `//` 注释后的部分，
-/// 覆盖 公开/异步 前缀（它们在关键字之前，不影响匹配）。
+/// 在文档文本里找 `symbol` 的声明。扫描每行，匹配 `关键字 <空白> symbol`（整词），
+/// 覆盖 `公开`/`异步` 前缀以及 `实现 T { 函数 方法() }` 块内方法，跳过 `//` 注释后的部分。
 pub fn find_declaration(content: &str, symbol: &str) -> Option<DeclHit> {
     if symbol.is_empty() {
         return None;
@@ -75,7 +74,7 @@ pub fn find_declaration(content: &str, symbol: &str) -> Option<DeclHit> {
                     let rest = &line[after_kw..];
                     let trimmed = rest.trim_start();
                     let ws = rest.len() - trimmed.len();
-                    // 情况 1：`关键字 名字`
+                    // `关键字 名字`（含 `函数`/`变量`/`常量`/`类型`/`结构体`/`枚举`/`特性`）
                     if ws > 0 && trimmed.starts_with(symbol) {
                         let next = trimmed[symbol.len()..].chars().next();
                         if next.is_none_or(|c| !is_ident_char(c)) {
@@ -88,33 +87,6 @@ pub fn find_declaration(content: &str, symbol: &str) -> Option<DeclHit> {
                                 decl_line: raw_line.trim().to_string(),
                                 kind,
                             });
-                        }
-                    }
-                    // 情况 2：Go 风格接收者方法 `函数 (接收者 类型) 方法名(`
-                    if *kw == "函数" && (trimmed.starts_with('(') || trimmed.starts_with('（')) {
-                        if let Some(close_rel) = trimmed.find([')', '）']) {
-                            let close_len = trimmed[close_rel..]
-                                .chars()
-                                .next()
-                                .map(|c| c.len_utf8())
-                                .unwrap_or(1);
-                            let after_recv = &trimmed[close_rel + close_len..];
-                            let method_part = after_recv.trim_start();
-                            let m_ws = after_recv.len() - method_part.len();
-                            if let Some(after_name) = method_part.strip_prefix(symbol) {
-                                let next = after_name.chars().next();
-                                if next.is_none_or(|c| !is_ident_char(c)) {
-                                    let sym_byte = after_kw + ws + close_rel + close_len + m_ws;
-                                    let start_char = utf16_col(raw_line, sym_byte);
-                                    return Some(DeclHit {
-                                        line: li as u32,
-                                        start_char,
-                                        end_char: start_char + utf16_len(symbol),
-                                        decl_line: raw_line.trim().to_string(),
-                                        kind: "方法",
-                                    });
-                                }
-                            }
                         }
                     }
                 }
@@ -232,8 +204,8 @@ mod tests {
     }
 
     #[test]
-    fn finds_struct_trait_and_receiver_method() {
-        let src = "// 结构体 假象 {}\n结构体 点 { 横: 整数 }\n特性 可绘 {}\n函数 (自身 点) 移动(dx: 整数) {}\n";
+    fn finds_struct_trait_type_alias_and_impl_method() {
+        let src = "// 结构体 假象 {}\n结构体 点 { 横: 整数 }\n特性 可绘 {}\n类型 坐标 = 整数\n实现 点 {\n    函数 移动(dx: 坐标) {}\n}\n";
         let s = find_declaration(src, "点").unwrap();
         assert_eq!(s.line, 1);
         assert_eq!(s.kind, "结构体");
@@ -243,8 +215,12 @@ mod tests {
         assert_eq!(t.line, 2);
         assert_eq!(t.kind, "特性");
 
+        let ta = find_declaration(src, "坐标").unwrap();
+        assert_eq!(ta.line, 3);
+        assert_eq!(ta.kind, "类型");
+
         let m = find_declaration(src, "移动").unwrap();
-        assert_eq!(m.line, 3);
-        assert_eq!(m.kind, "方法");
+        assert_eq!(m.line, 5);
+        assert_eq!(m.kind, "函数");
     }
 }

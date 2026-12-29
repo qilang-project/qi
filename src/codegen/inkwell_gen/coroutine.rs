@@ -200,7 +200,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                 }
             }
             for m in super::method::collect_methods(p, &self.symbol) {
-                if let Ok((recv_idx, recv_pkg)) = self.resolve_method_receiver(&m) {
+                if let Ok((recv_idx, recv_pkg, recv_name)) = self.resolve_method_receiver(&m) {
                     let is_future = self
                         .symbol
                         .method
@@ -210,7 +210,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                     if is_future && stmts_contain_await(&m.body) {
                         let sym = super::method::method_symbol(
                             recv_pkg.as_deref(),
-                            &m.receiver_type,
+                            &recv_name,
                             &m.method_name,
                             m.parameters.len(),
                         );
@@ -440,10 +440,10 @@ impl<'ctx> CodegenBackend<'ctx> {
     /// 生成一个协程方法体（结构体方法返回 `未来<T>` 且含挂起点）。
     /// 与 `生成协程函数体` 对称：param 0 为接收者 `m.receiver_name`，用户形参从 1 起。
     pub(super) fn emit_coro_method_body(&mut self, m: &MethodDeclaration) -> Result<(), String> {
-        let (recv_idx, recv_pkg) = self.resolve_method_receiver(m)?;
+        let (recv_idx, recv_pkg, recv_name) = self.resolve_method_receiver(m)?;
         let sym = super::method::method_symbol(
             recv_pkg.as_deref(),
-            &m.receiver_type,
+            &recv_name,
             &m.method_name,
             m.parameters.len(),
         );

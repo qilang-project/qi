@@ -1,7 +1,129 @@
-use crate::parser::ast::*;
 use crate::lexer::tokens::Span;
+use crate::lexer::Tok;
+use crate::parser::ast::*;
 
 grammar;
+
+extern {
+    type Location = usize;
+    type Error = &'static str;
+
+    enum Tok {
+        // ── 48 Chinese keyword terminals (29 hard reserved + 19 contextual) ──
+        "且" => Tok::AndKw,
+        "为" => Tok::Wei,
+        "作为" => Tok::As,
+        "假" => Tok::False,
+        "公开" => Tok::Pub,
+        "函数" => Tok::Fn,
+        "到" => Tok::To,
+        "包" => Tok::Package,
+        "匹配" => Tok::Match,
+        "取" => Tok::Take,
+        "只要" => Tok::While,
+        "变量" => Tok::Var,
+        "否则" => Tok::Else,
+        "启动" => Tok::Spawn,
+        "外部" => Tok::Extern,
+        "如果" => Tok::If,
+        "实现" => Tok::Impl,
+        "导入" => Tok::Import,
+        "导出" => Tok::Export,
+        "尝试" => Tok::Try,
+        "延迟" => Tok::Defer,
+        "常量" => Tok::Const,
+        "循环" => Tok::Loop,
+        "异步" => Tok::Async,
+        "弱" => Tok::Weak,
+        "或" => Tok::OrKw,
+        "抛出" => Tok::Throw,
+        "捕获" => Tok::Catch,
+        "数组" => Tok::Array,
+        "新建" => Tok::New,
+        "最终" => Tok::Finally,
+        "枚举" => Tok::Enum,
+        "特性" => Tok::Trait,
+        "直到" => Tok::Until,
+        "真" => Tok::True,
+        "等待" => Tok::Await,
+        "类型" => Tok::Type,
+        "结构体" => Tok::Struct,
+        "继续" => Tok::Continue,
+        "超时" => Tok::Timeout,
+        "跳出" => Tok::Break,
+        "返回" => Tok::Return,
+        "遍历" => Tok::For,
+        "选择" => Tok::Select,
+        "通道" => Tok::Chan,
+        "闭包" => Tok::Closure,
+        "非" => Tok::NotKw,
+        "默认" => Tok::Default,
+
+        // ── Identifiers & Literals ──
+        Ident => Tok::Ident(<String>),
+        "_" => Tok::Underscore,
+        IntLit => Tok::IntLit(<String>),
+        FloatLit => Tok::FloatLit(<String>),
+        StringLit => Tok::StringLit(<String>),
+        RawStringLit => Tok::RawStringLit(<String>),
+        CharLit => Tok::CharLit(<char>),
+
+        // ── Mode-stack nested string interpolation tokens ──
+        InterpStart => Tok::InterpStart,
+        InterpText => Tok::InterpText(<String>),
+        InterpExprStart => Tok::InterpExprStart,
+        InterpExprEnd => Tok::InterpExprEnd,
+        InterpEnd => Tok::InterpEnd,
+
+        // ── Delimiters & Punctuation (normalized by Tokenizer) ──
+        "(" => Tok::LParen,
+        ")" => Tok::RParen,
+        "{" => Tok::LBrace,
+        "}" => Tok::RBrace,
+        "[" => Tok::LBracket,
+        "]" => Tok::RBracket,
+        ":" => Tok::Colon,
+        "::" => Tok::ColonColon,
+        ";" => Tok::Semi,
+        "," => Tok::Comma,
+        "." => Tok::Dot,
+        ".." => Tok::DotDot,
+        "..." => Tok::DotDotDot,
+        "!" => Tok::Bang,
+        "@" => Tok::At,
+        "?" => Tok::Question,
+        "??" => Tok::QuestionQuestion,
+
+        // ── Operators & Arrows ──
+        "=" => Tok::Eq,
+        "==" => Tok::EqEq,
+        "!=" => Tok::Ne,
+        "<" => Tok::Lt,
+        "<=" => Tok::Le,
+        ">" => Tok::Gt,
+        ">=" => Tok::Ge,
+        "+" => Tok::Plus,
+        "-" => Tok::Minus,
+        "*" => Tok::Star,
+        "/" => Tok::Slash,
+        "%" => Tok::Percent,
+        "+=" => Tok::PlusEq,
+        "-=" => Tok::MinusEq,
+        "*=" => Tok::StarEq,
+        "/=" => Tok::SlashEq,
+        "%=" => Tok::PercentEq,
+        "&" => Tok::Amp,
+        "&&" => Tok::AndAnd,
+        "|" => Tok::Bar,
+        "||" => Tok::OrOr,
+        "^" => Tok::Caret,
+        "<<" => Tok::Shl,
+        ">>" => Tok::Shr,
+        "=>" => Tok::FatArrow,
+        "<-" => Tok::LeftArrow,
+        "|>" => Tok::Pipe,
+    }
+}
 
 pub Program: Program = {
     <package:PackageDeclaration?> <imports:ImportStatement*> <statements:Statement*> => Program {
@@ -15,18 +137,10 @@ pub Program: Program = {
 
 PackageDeclaration: String = {
     "包" <path:ModulePath> ";" => path.join("."),
-    "包" <path:ModulePath> "；" => path.join(".")
 };
 
 ImportStatement: ImportStatement = {
     <sp_l:@L> "导入" <path:ModulePath> "::" "{" <items:ImportItemList> "}" ";" <sp_r:@R> => ImportStatement {
-        module_path: path,
-        items: Some(items),
-        alias: None,
-        is_public: false,
-        span: Span::new(sp_l, sp_r),
-    },
-    <sp_l:@L> "导入" <path:ModulePath> "::" "{" <items:ImportItemList> "}" "；" <sp_r:@R> => ImportStatement {
         module_path: path,
         items: Some(items),
         alias: None,
@@ -40,21 +154,7 @@ ImportStatement: ImportStatement = {
         is_public: false,
         span: Span::new(sp_l, sp_r),
     },
-    <sp_l:@L> "导入" <path:ModulePath> "；" <sp_r:@R> => ImportStatement {
-        module_path: path,
-        items: None,
-        alias: None,
-        is_public: false,
-        span: Span::new(sp_l, sp_r),
-    },
     <sp_l:@L> "导入" <path:ModulePath> "作为" <alias:Identifier> ";" <sp_r:@R> => ImportStatement {
-        module_path: path,
-        items: None,
-        alias: Some(alias),
-        is_public: false,
-        span: Span::new(sp_l, sp_r),
-    },
-    <sp_l:@L> "导入" <path:ModulePath> "作为" <alias:Identifier> "；" <sp_r:@R> => ImportStatement {
         module_path: path,
         items: None,
         alias: Some(alias),
@@ -68,21 +168,7 @@ ImportStatement: ImportStatement = {
         is_public: true,
         span: Span::new(sp_l, sp_r),
     },
-    <sp_l:@L> "公开" "导入" <path:ModulePath> "；" <sp_r:@R> => ImportStatement {
-        module_path: path,
-        items: None,
-        alias: None,
-        is_public: true,
-        span: Span::new(sp_l, sp_r),
-    },
     <sp_l:@L> "公开" "导入" <path:ModulePath> "::" "{" <items:ImportItemList> "}" ";" <sp_r:@R> => ImportStatement {
-        module_path: path,
-        items: Some(items),
-        alias: None,
-        is_public: true,
-        span: Span::new(sp_l, sp_r),
-    },
-    <sp_l:@L> "公开" "导入" <path:ModulePath> "::" "{" <items:ImportItemList> "}" "；" <sp_r:@R> => ImportStatement {
         module_path: path,
         items: Some(items),
         alias: None,
@@ -96,19 +182,16 @@ ImportItemList: Vec<String> = {
 };
 
 ModulePath: Vec<String> = {
-    // Relative paths: ./module, ../module, ../../module.submodule
-    // Can use either . or / as separator after initial . or ..
     <first:RelativePathStart> <rest:(PathSep <PathComponent>)*> => {
         let mut path = vec![first];
         path.extend(rest);
         path
     },
-    // Traditional dot-separated paths: 标准库.io
     <first:ModuleIdentifier> <rest:("." <ModuleIdentifier>)*> => {
         let mut path = vec![first];
         path.extend(rest);
         path
-    }
+    },
 };
 
 RelativePathStart: String = {
@@ -128,34 +211,17 @@ PathComponent: String = {
 };
 
 ModuleIdentifier: String = {
-    <id:r"[a-zA-Z_][a-zA-Z0-9_\u4e00-\u9fff]*"> => id.to_string(),
-    <id:r"[\u4e00-\u9fff][a-zA-Z0-9_\u4e00-\u9fff]*"> => id.to_string(),
+    <id:Identifier> => id,
     "数组" => "数组".to_string(),
     "通道" => "通道".to_string(),
-    "新建" => "新建".to_string(),
-    "延迟" => "延迟".to_string(),
-    "为" => "为".to_string(),
-    "公开" => "公开".to_string(),
-    "在" => "在".to_string(),
-    "外部" => "外部".to_string(),
-    "实现" => "实现".to_string(),
-    "导出" => "导出".to_string(),
-    "尝试" => "尝试".to_string(),
-    "异步" => "异步".to_string(),
-    "弱" => "弱".to_string(),
-    "枚举" => "枚举".to_string(),
-    "特性" => "特性".to_string(),
-    "类型" => "类型".to_string(),
-    "结构体" => "结构体".to_string(),
-    "超时" => "超时".to_string(),
-    "选择" => "选择".to_string(),
 };
 
 Statement: AstNode = {
     VariableDeclaration,
     AnnotatedFunctionDeclaration,
     FunctionDeclaration,
-    TypeDeclaration,
+    StructDeclaration,
+    TypeAliasDeclaration,
     EnumDeclaration,
     ExportStatement,
     ExternBlock,
@@ -165,6 +231,7 @@ Statement: AstNode = {
     BreakStatement,
     ContinueStatement,
     IfStatement,
+    LoopStatement,
     WhileStatement,
     ForStatement,
     TryStatement,
@@ -174,25 +241,16 @@ Statement: AstNode = {
         expression: Box::new(e),
         span: Span::new(sp_l, sp_r),
     }),
-    <sp_l:@L> <e:Expr> "；" <sp_r:@R> => AstNode::ExprStmt(ExpressionStatement {
-        expression: Box::new(e),
-        span: Span::new(sp_l, sp_r),
-    }),
-    // 匹配语句（无尾分号）：如 如果/当，裸块可作语句；
-    // 带尾分号 `匹配 x { ... };` 由上面的 `<e:Expr> ";"` 经 Precedence1(MatchExpression) 承接，
-    // 两者前瞻集完全不相交（Statement 不能以 `;` 开头），零 LALR 冲突。
     <m:MatchExpression> => m,
-    <sp_l:@L> // Select statement must be separate to avoid conflicts with expressions
-    "选择" "{" <cases:SelectCaseList> <default_case:DefaultCase?> "}" <sp_r:@R> => {
-        // 超时分支以 SelectCase 形式混在 cases 里（情况 超时(ms): …），
-        // 在这里分离出来放进 timeout_case，其余仍是普通通道 case。
+    <sp_l:@L> "选择" "{" <arms:SelectArmList> "}" <sp_r:@R> => {
         let mut chan_cases = Vec::new();
         let mut timeout_case = None;
-        for c in cases {
-            if matches!(c.kind, SelectCaseKind::Timeout { .. }) {
-                timeout_case = Some(c);
-            } else {
-                chan_cases.push(c);
+        let mut default_case = None;
+        for c in arms {
+            match c.kind {
+                SelectCaseKind::Timeout { .. } => timeout_case = Some(c),
+                SelectCaseKind::Default => default_case = Some(c),
+                _ => chan_cases.push(c),
             }
         }
         AstNode::SelectExpr(SelectExpression {
@@ -205,45 +263,20 @@ Statement: AstNode = {
 };
 
 ExportStatement: AstNode = {
-    <sp_l:@L> // 反向 FFI：以 C ABI 导出一个 Qi 函数（默认用函数原名当 C 符号）。
-    // 复用完整的 FunctionDeclaration 产生式（参数/返回/中英文括号全支持）。
-    "导出" <f:FunctionDeclaration> <sp_r:@R> => AstNode::ExportFn(ExportFunction {
+    <sp_l:@L> "导出" <f:FunctionDeclaration> <sp_r:@R> => AstNode::ExportFn(ExportFunction {
         c_name: None,
         decl: Box::new(f),
         span: Span::new(sp_l, sp_r),
     }),
-    <sp_l:@L> // 显式 C 符号名：`导出 "qi_add" 函数 ...`（供 Rust/Go 等用干净 ASCII 名链接）。
-    "导出" <s:r#""([^"\\]|\\.)*""#> <f:FunctionDeclaration> <sp_r:@R> => AstNode::ExportFn(ExportFunction {
-        c_name: Some(unescape_string(&s[1..s.len()-1])),
+    <sp_l:@L> "导出" <s:StringLit> <f:FunctionDeclaration> <sp_r:@R> => AstNode::ExportFn(ExportFunction {
+        c_name: Some(s),
         decl: Box::new(f),
         span: Span::new(sp_l, sp_r),
     }),
 };
 
 VariableDeclaration: AstNode = {
-    <sp_l:@L> // Uninitialized variable declarations (no = value)
-    "变量" <name:Identifier> ":" <type_annotation:Type> ";" <sp_r:@R> => AstNode::VarDecl(VariableDeclaration {
-        name,
-        type_annotation: Some(type_annotation),
-        initializer: None,
-        is_mutable: true,
-        span: Span::new(sp_l, sp_r),
-    }),
-    <sp_l:@L> "变量" <name:Identifier> "：" <type_annotation:Type> ";" <sp_r:@R> => AstNode::VarDecl(VariableDeclaration {
-        name,
-        type_annotation: Some(type_annotation),
-        initializer: None,
-        is_mutable: true,
-        span: Span::new(sp_l, sp_r),
-    }),
-    <sp_l:@L> "变量" <name:Identifier> ":" <type_annotation:Type> "；" <sp_r:@R> => AstNode::VarDecl(VariableDeclaration {
-        name,
-        type_annotation: Some(type_annotation),
-        initializer: None,
-        is_mutable: true,
-        span: Span::new(sp_l, sp_r),
-    }),
-    <sp_l:@L> "变量" <name:Identifier> "：" <type_annotation:Type> "；" <sp_r:@R> => AstNode::VarDecl(VariableDeclaration {
+    <sp_l:@L> "变量" <name:Identifier> ":" <type_annotation:Type> ";" <sp_r:@R> => AstNode::VarDecl(VariableDeclaration {
         name,
         type_annotation: Some(type_annotation),
         initializer: None,
@@ -257,35 +290,7 @@ VariableDeclaration: AstNode = {
         is_mutable: true,
         span: Span::new(sp_l, sp_r),
     }),
-    <sp_l:@L> "变量" <name:BindName> "：" <type_annotation:Type> "=" <value:Expr> ";" <sp_r:@R> => AstNode::VarDecl(VariableDeclaration {
-        name,
-        type_annotation: Some(type_annotation),
-        initializer: Some(Box::new(value)),
-        is_mutable: true,
-        span: Span::new(sp_l, sp_r),
-    }),
-    <sp_l:@L> "变量" <name:BindName> ":" <type_annotation:Type> "=" <value:Expr> "；" <sp_r:@R> => AstNode::VarDecl(VariableDeclaration {
-        name,
-        type_annotation: Some(type_annotation),
-        initializer: Some(Box::new(value)),
-        is_mutable: true,
-        span: Span::new(sp_l, sp_r),
-    }),
-    <sp_l:@L> "变量" <name:BindName> "：" <type_annotation:Type> "=" <value:Expr> "；" <sp_r:@R> => AstNode::VarDecl(VariableDeclaration {
-        name,
-        type_annotation: Some(type_annotation),
-        initializer: Some(Box::new(value)),
-        is_mutable: true,
-        span: Span::new(sp_l, sp_r),
-    }),
     <sp_l:@L> "变量" <name:BindName> "=" <value:Expr> ";" <sp_r:@R> => AstNode::VarDecl(VariableDeclaration {
-        name,
-        type_annotation: None,
-        initializer: Some(Box::new(value)),
-        is_mutable: true,
-        span: Span::new(sp_l, sp_r),
-    }),
-    <sp_l:@L> "变量" <name:BindName> "=" <value:Expr> "；" <sp_r:@R> => AstNode::VarDecl(VariableDeclaration {
         name,
         type_annotation: None,
         initializer: Some(Box::new(value)),
@@ -299,27 +304,6 @@ VariableDeclaration: AstNode = {
         is_mutable: false,
         span: Span::new(sp_l, sp_r),
     }),
-    <sp_l:@L> "常量" <name:BindName> "：" <type_annotation:Type> "=" <value:Expr> ";" <sp_r:@R> => AstNode::VarDecl(VariableDeclaration {
-        name,
-        type_annotation: Some(type_annotation),
-        initializer: Some(Box::new(value)),
-        is_mutable: false,
-        span: Span::new(sp_l, sp_r),
-    }),
-    <sp_l:@L> "常量" <name:BindName> ":" <type_annotation:Type> "=" <value:Expr> "；" <sp_r:@R> => AstNode::VarDecl(VariableDeclaration {
-        name,
-        type_annotation: Some(type_annotation),
-        initializer: Some(Box::new(value)),
-        is_mutable: false,
-        span: Span::new(sp_l, sp_r),
-    }),
-    <sp_l:@L> "常量" <name:BindName> "：" <type_annotation:Type> "=" <value:Expr> "；" <sp_r:@R> => AstNode::VarDecl(VariableDeclaration {
-        name,
-        type_annotation: Some(type_annotation),
-        initializer: Some(Box::new(value)),
-        is_mutable: false,
-        span: Span::new(sp_l, sp_r),
-    }),
     <sp_l:@L> "常量" <name:BindName> "=" <value:Expr> ";" <sp_r:@R> => AstNode::VarDecl(VariableDeclaration {
         name,
         type_annotation: None,
@@ -327,58 +311,26 @@ VariableDeclaration: AstNode = {
         is_mutable: false,
         span: Span::new(sp_l, sp_r),
     }),
-    <sp_l:@L> "常量" <name:BindName> "=" <value:Expr> "；" <sp_r:@R> => AstNode::VarDecl(VariableDeclaration {
-        name,
-        type_annotation: None,
-        initializer: Some(Box::new(value)),
-        is_mutable: false,
-        span: Span::new(sp_l, sp_r),
-    }),
-    // 元组解构变量/常量声明：`变量 (x, y) = 除法(10, 3);`（支持 `_` 忽略位与中文标点）
+    // 元组解构变量/常量声明：`变量 (x, y) = 除法(10, 3);`
     <sp_l:@L> "变量" "(" <first:BindName> "," <rest:Comma<BindName>> ")" "=" <value:Expr> ";" <sp_r:@R> => {
         let mut names = vec![first];
         names.extend(rest);
-        AstNode::TupleDestructureDecl(TupleDestructureDeclaration { names, initializer: Box::new(value), is_mutable: true, span: Span::new(sp_l, sp_r) })
-    },
-    <sp_l:@L> "变量" "(" <first:BindName> "，" <rest:Comma<BindName>> ")" "=" <value:Expr> ";" <sp_r:@R> => {
-        let mut names = vec![first];
-        names.extend(rest);
-        AstNode::TupleDestructureDecl(TupleDestructureDeclaration { names, initializer: Box::new(value), is_mutable: true, span: Span::new(sp_l, sp_r) })
-    },
-    <sp_l:@L> "变量" "（" <first:BindName> "," <rest:Comma<BindName>> "）" "=" <value:Expr> ";" <sp_r:@R> => {
-        let mut names = vec![first];
-        names.extend(rest);
-        AstNode::TupleDestructureDecl(TupleDestructureDeclaration { names, initializer: Box::new(value), is_mutable: true, span: Span::new(sp_l, sp_r) })
-    },
-    <sp_l:@L> "变量" "（" <first:BindName> "，" <rest:Comma<BindName>> "）" "=" <value:Expr> ";" <sp_r:@R> => {
-        let mut names = vec![first];
-        names.extend(rest);
-        AstNode::TupleDestructureDecl(TupleDestructureDeclaration { names, initializer: Box::new(value), is_mutable: true, span: Span::new(sp_l, sp_r) })
-    },
-    <sp_l:@L> "变量" "(" <first:BindName> "," <rest:Comma<BindName>> ")" "=" <value:Expr> "；" <sp_r:@R> => {
-        let mut names = vec![first];
-        names.extend(rest);
-        AstNode::TupleDestructureDecl(TupleDestructureDeclaration { names, initializer: Box::new(value), is_mutable: true, span: Span::new(sp_l, sp_r) })
-    },
-    <sp_l:@L> "变量" "（" <first:BindName> "，" <rest:Comma<BindName>> "）" "=" <value:Expr> "；" <sp_r:@R> => {
-        let mut names = vec![first];
-        names.extend(rest);
-        AstNode::TupleDestructureDecl(TupleDestructureDeclaration { names, initializer: Box::new(value), is_mutable: true, span: Span::new(sp_l, sp_r) })
+        AstNode::TupleDestructureDecl(TupleDestructureDeclaration {
+            names,
+            initializer: Box::new(value),
+            is_mutable: true,
+            span: Span::new(sp_l, sp_r),
+        })
     },
     <sp_l:@L> "常量" "(" <first:BindName> "," <rest:Comma<BindName>> ")" "=" <value:Expr> ";" <sp_r:@R> => {
         let mut names = vec![first];
         names.extend(rest);
-        AstNode::TupleDestructureDecl(TupleDestructureDeclaration { names, initializer: Box::new(value), is_mutable: false, span: Span::new(sp_l, sp_r) })
-    },
-    <sp_l:@L> "常量" "（" <first:BindName> "，" <rest:Comma<BindName>> "）" "=" <value:Expr> ";" <sp_r:@R> => {
-        let mut names = vec![first];
-        names.extend(rest);
-        AstNode::TupleDestructureDecl(TupleDestructureDeclaration { names, initializer: Box::new(value), is_mutable: false, span: Span::new(sp_l, sp_r) })
-    },
-    <sp_l:@L> "常量" "（" <first:BindName> "，" <rest:Comma<BindName>> "）" "=" <value:Expr> "；" <sp_r:@R> => {
-        let mut names = vec![first];
-        names.extend(rest);
-        AstNode::TupleDestructureDecl(TupleDestructureDeclaration { names, initializer: Box::new(value), is_mutable: false, span: Span::new(sp_l, sp_r) })
+        AstNode::TupleDestructureDecl(TupleDestructureDeclaration {
+            names,
+            initializer: Box::new(value),
+            is_mutable: false,
+            span: Span::new(sp_l, sp_r),
+        })
     },
 };
 
@@ -388,29 +340,19 @@ BindName: String = {
     "_" => "_".to_string(),
 };
 
-// 泛型类型参数声明：`<T>` / `<T, E>`（函数/枚举/结构体声明名字后可选）。
-// 名字任意标识符；个数上限由 codegen 校验（1 或 2）。
 TypeParamsDecl: Vec<String> = {
     "<" <tps:Comma<TypeParamDecl>> ">" => tps,
 };
 
-// 单个类型参数：`T` 或带特性约束的 `T: 可比较`。
-// 约束编码成 "T:可比较" 随 Vec<String> 流转（AST 不变），
-// 登记泛型函数模板 时拆开校验；结构体/枚举模板不支持约束（登记处报错）。
 TypeParamDecl: String = {
     <n:Identifier> => n,
     <n:Identifier> ":" <b:Identifier> => format!("{}:{}", n, b),
-    <n:Identifier> "：" <b:Identifier> => format!("{}:{}", n, b),
 };
 
 Annotation: Annotation = {
-    "@" <name:Identifier> "(" <arg:r#""([^"\\]|\\.)*""#> ")" => Annotation {
+    "@" <name:Identifier> "(" <arg:StringLit> ")" => Annotation {
         name,
-        arg: Some(unescape_string(&arg[1..arg.len()-1])),
-    },
-    "@" <name:Identifier> "（" <arg:r#""([^"\\]|\\.)*""#> "）" => Annotation {
-        name,
-        arg: Some(unescape_string(&arg[1..arg.len()-1])),
+        arg: Some(arg),
     },
     "@" <name:Identifier> => Annotation {
         name,
@@ -435,101 +377,10 @@ FunctionDeclaration: AstNode = {
 };
 
 FunctionDeclCore: AstNode = {
-    <sp_l:@L> // 带接收器的函数(方法) - Go 风格
-    "函数" "(" <receiver_name:ReceiverIdentifier> <receiver_type:Identifier> ")" <name:Identifier> "(" ")" ":" <return_type:Type> <body:FnBody> <sp_r:@R> => AstNode::MethodDecl(MethodDeclaration {
-        receiver_name,
-        receiver_type,
-        is_receiver_mutable: false,
-        method_name: name,
-        parameters: vec![],
-        return_type: Some(return_type),
-        body,
-        visibility: Visibility::Private,
-        span: Span::new(sp_l, sp_r),
-    }),
-    <sp_l:@L> "函数" "(" <receiver_name:ReceiverIdentifier> <receiver_type:Identifier> ")" <name:Identifier> "(" ")" "{" <body:Statement*> "}" <sp_r:@R> => AstNode::MethodDecl(MethodDeclaration {
-        receiver_name,
-        receiver_type,
-        is_receiver_mutable: false,
-        method_name: name,
-        parameters: vec![],
-        return_type: None,
-        body,
-        visibility: Visibility::Private,
-        span: Span::new(sp_l, sp_r),
-    }),
-    <sp_l:@L> "函数" "(" <receiver_name:ReceiverIdentifier> <receiver_type:Identifier> ")" <name:Identifier> "(" <params:ParameterList> ")" ":" <return_type:Type> <body:FnBody> <sp_r:@R> => AstNode::MethodDecl(MethodDeclaration {
-        receiver_name,
-        receiver_type,
-        is_receiver_mutable: false,
-        method_name: name,
-        parameters: params,
-        return_type: Some(return_type),
-        body,
-        visibility: Visibility::Private,
-        span: Span::new(sp_l, sp_r),
-    }),
-    <sp_l:@L> "函数" "(" <receiver_name:ReceiverIdentifier> <receiver_type:Identifier> ")" <name:Identifier> "(" <params:ParameterList> ")" "{" <body:Statement*> "}" <sp_r:@R> => AstNode::MethodDecl(MethodDeclaration {
-        receiver_name,
-        receiver_type,
-        is_receiver_mutable: false,
-        method_name: name,
-        parameters: params,
-        return_type: None,
-        body,
-        visibility: Visibility::Private,
-        span: Span::new(sp_l, sp_r),
-    }),
-    <sp_l:@L> // 可变接收器的函数
-    "函数" "(" "变量" <receiver_name:ReceiverIdentifier> <receiver_type:Identifier> ")" <name:Identifier> "(" ")" ":" <return_type:Type> <body:FnBody> <sp_r:@R> => AstNode::MethodDecl(MethodDeclaration {
-        receiver_name,
-        receiver_type,
-        is_receiver_mutable: true,
-        method_name: name,
-        parameters: vec![],
-        return_type: Some(return_type),
-        body,
-        visibility: Visibility::Private,
-        span: Span::new(sp_l, sp_r),
-    }),
-    <sp_l:@L> "函数" "(" "变量" <receiver_name:ReceiverIdentifier> <receiver_type:Identifier> ")" <name:Identifier> "(" ")" "{" <body:Statement*> "}" <sp_r:@R> => AstNode::MethodDecl(MethodDeclaration {
-        receiver_name,
-        receiver_type,
-        is_receiver_mutable: true,
-        method_name: name,
-        parameters: vec![],
-        return_type: None,
-        body,
-        visibility: Visibility::Private,
-        span: Span::new(sp_l, sp_r),
-    }),
-    <sp_l:@L> "函数" "(" "变量" <receiver_name:ReceiverIdentifier> <receiver_type:Identifier> ")" <name:Identifier> "(" <params:ParameterList> ")" ":" <return_type:Type> <body:FnBody> <sp_r:@R> => AstNode::MethodDecl(MethodDeclaration {
-        receiver_name,
-        receiver_type,
-        is_receiver_mutable: true,
-        method_name: name,
-        parameters: params,
-        return_type: Some(return_type),
-        body,
-        visibility: Visibility::Private,
-        span: Span::new(sp_l, sp_r),
-    }),
-    <sp_l:@L> "函数" "(" "变量" <receiver_name:ReceiverIdentifier> <receiver_type:Identifier> ")" <name:Identifier> "(" <params:ParameterList> ")" "{" <body:Statement*> "}" <sp_r:@R> => AstNode::MethodDecl(MethodDeclaration {
-        receiver_name,
-        receiver_type,
-        is_receiver_mutable: true,
-        method_name: name,
-        parameters: params,
-        return_type: None,
-        body,
-        visibility: Visibility::Private,
-        span: Span::new(sp_l, sp_r),
-    }),
-    <sp_l:@L> // 普通函数(无接收器)
-    "函数" <name:Identifier> <tps:TypeParamsDecl?> "(" ")" ":" <return_type:Type> <body:FnBody> <sp_r:@R> => AstNode::FnDecl(FunctionDeclaration {
+    <sp_l:@L> "函数" <name:Identifier> <tps:TypeParamsDecl?> "(" <params:ParameterList?> ")" ":" <return_type:Type> <body:FnBody> <sp_r:@R> => AstNode::FnDecl(FunctionDeclaration {
         name,
         type_params: tps.unwrap_or_default(),
-        parameters: vec![],
+        parameters: params.unwrap_or_default(),
         return_type: Some(return_type),
         body,
         visibility: Visibility::Private,
@@ -538,83 +389,10 @@ FunctionDeclCore: AstNode = {
         annotations: vec![],
         span: Span::new(sp_l, sp_r),
     }),
-    <sp_l:@L> "函数" <name:Identifier> <tps:TypeParamsDecl?> "(" ")" "{" <body:Statement*> "}" <sp_r:@R> => AstNode::FnDecl(FunctionDeclaration {
+    <sp_l:@L> "函数" <name:Identifier> <tps:TypeParamsDecl?> "(" <params:ParameterList?> ")" <body:Block> <sp_r:@R> => AstNode::FnDecl(FunctionDeclaration {
         name,
         type_params: tps.unwrap_or_default(),
-        parameters: vec![],
-        return_type: None,
-        body,
-        visibility: Visibility::Private,
-        is_inline: false,
-        is_async: false,
-        annotations: vec![],
-        span: Span::new(sp_l, sp_r),
-    }),
-    <sp_l:@L> "函数" <name:Identifier> <tps:TypeParamsDecl?> "(" <params:ParameterList> ")" ":" <return_type:Type> <body:FnBody> <sp_r:@R> => AstNode::FnDecl(FunctionDeclaration {
-        name,
-        type_params: tps.unwrap_or_default(),
-        parameters: params,
-        return_type: Some(return_type),
-        body,
-        visibility: Visibility::Private,
-        is_inline: false,
-        is_async: false,
-        annotations: vec![],
-        span: Span::new(sp_l, sp_r),
-    }),
-    <sp_l:@L> "函数" <name:Identifier> <tps:TypeParamsDecl?> "(" <params:ParameterList> ")" "{" <body:Statement*> "}" <sp_r:@R> => AstNode::FnDecl(FunctionDeclaration {
-        name,
-        type_params: tps.unwrap_or_default(),
-        parameters: params,
-        return_type: None,
-        body,
-        visibility: Visibility::Private,
-        is_inline: false,
-        is_async: false,
-        annotations: vec![],
-        span: Span::new(sp_l, sp_r),
-    }),
-    <sp_l:@L> // 中文括号版本
-    "函数" <name:Identifier> <tps:TypeParamsDecl?> "（" "）" ":" <return_type:Type> "{" <body:Statement*> "}" <sp_r:@R> => AstNode::FnDecl(FunctionDeclaration {
-        name,
-        type_params: tps.unwrap_or_default(),
-        parameters: vec![],
-        return_type: Some(return_type),
-        body,
-        visibility: Visibility::Private,
-        is_inline: false,
-        is_async: false,
-        annotations: vec![],
-        span: Span::new(sp_l, sp_r),
-    }),
-    <sp_l:@L> "函数" <name:Identifier> <tps:TypeParamsDecl?> "（" "）" "{" <body:Statement*> "}" <sp_r:@R> => AstNode::FnDecl(FunctionDeclaration {
-        name,
-        type_params: tps.unwrap_or_default(),
-        parameters: vec![],
-        return_type: None,
-        body,
-        visibility: Visibility::Private,
-        is_inline: false,
-        is_async: false,
-        annotations: vec![],
-        span: Span::new(sp_l, sp_r),
-    }),
-    <sp_l:@L> "函数" <name:Identifier> <tps:TypeParamsDecl?> "（" <params:ParameterList> "）" ":" <return_type:Type> "{" <body:Statement*> "}" <sp_r:@R> => AstNode::FnDecl(FunctionDeclaration {
-        name,
-        type_params: tps.unwrap_or_default(),
-        parameters: params,
-        return_type: Some(return_type),
-        body,
-        visibility: Visibility::Private,
-        is_inline: false,
-        is_async: false,
-        annotations: vec![],
-        span: Span::new(sp_l, sp_r),
-    }),
-    <sp_l:@L> "函数" <name:Identifier> <tps:TypeParamsDecl?> "（" <params:ParameterList> "）" "{" <body:Statement*> "}" <sp_r:@R> => AstNode::FnDecl(FunctionDeclaration {
-        name,
-        type_params: tps.unwrap_or_default(),
-        parameters: params,
+        parameters: params.unwrap_or_default(),
         return_type: None,
         body,
         visibility: Visibility::Private,
@@ -630,15 +408,7 @@ ReturnStatement: AstNode = {
         value: Some(Box::new(value)),
         span: Span::new(sp_l, sp_r),
     }),
-    <sp_l:@L> "返回" <value:Expr> "；" <sp_r:@R> => AstNode::ReturnStmt(ReturnStatement {
-        value: Some(Box::new(value)),
-        span: Span::new(sp_l, sp_r),
-    }),
     <sp_l:@L> "返回" ";" <sp_r:@R> => AstNode::ReturnStmt(ReturnStatement {
-        value: None,
-        span: Span::new(sp_l, sp_r),
-    }),
-    <sp_l:@L> "返回" "；" <sp_r:@R> => AstNode::ReturnStmt(ReturnStatement {
         value: None,
         span: Span::new(sp_l, sp_r),
     }),
@@ -648,16 +418,10 @@ BreakStatement: AstNode = {
     <sp_l:@L> "跳出" ";" <sp_r:@R> => AstNode::BreakStmt(BreakStatement {
         span: Span::new(sp_l, sp_r),
     }),
-    <sp_l:@L> "跳出" "；" <sp_r:@R> => AstNode::BreakStmt(BreakStatement {
-        span: Span::new(sp_l, sp_r),
-    }),
 };
 
 ContinueStatement: AstNode = {
     <sp_l:@L> "继续" ";" <sp_r:@R> => AstNode::ContinueStmt(ContinueStatement {
-        span: Span::new(sp_l, sp_r),
-    }),
-    <sp_l:@L> "继续" "；" <sp_r:@R> => AstNode::ContinueStmt(ContinueStatement {
         span: Span::new(sp_l, sp_r),
     }),
 };
@@ -671,13 +435,7 @@ IfStatement: AstNode = {
     IfWithoutElse,
 };
 
-// If statements with else (higher precedence to resolve dangling-else)
-// 同时支持作为值表达式（`变量 x = 如果 条件 { "甲" } 否则 { "乙" };`）。
-//
-// `否则如果`（else if 链）：语法层直接用连续两个 token `"否则" "如果"` 匹配。
-// LALRPOP 内部词法器最大匹配：源码里连写 `否则如果` 与空格分开 `否则 如果`
-// 都会被切成 `否则`+`如果` 两个 token（终结符表里没有 `否则如果` 组合词），
-// 因此两种写法天然都对。语义上脱糖为 else { if ... } 嵌套（codegen 零改动）。
+// `否则如果` 由 Tokenizer 直接拆成 `Tok::Else` + `Tok::If`，与手写 `否则 如果` 共用同一规则。
 IfWithElse: AstNode = {
     <sp_l:@L> "如果" <condition:Expr> <then_branch:Block> "否则" <else_branch:Block> <sp_r:@R> => {
         AstNode::IfStmt(IfStatement {
@@ -700,7 +458,6 @@ IfWithElse: AstNode = {
     },
 };
 
-// If statements without else — 也支持 else-if 链但整条链末尾没有 `否则` 兜底分支。
 IfWithoutElse: AstNode = {
     <sp_l:@L> "如果" <condition:Expr> <then_branch:Block> <sp_r:@R> => {
         AstNode::IfStmt(IfStatement {
@@ -720,8 +477,15 @@ IfWithoutElse: AstNode = {
     },
 };
 
+LoopStatement: AstNode = {
+    <sp_l:@L> "循环" <body:Block> <sp_r:@R> => AstNode::LoopStmt(LoopStatement {
+        body,
+        span: Span::new(sp_l, sp_r),
+    }),
+};
+
 WhileStatement: AstNode = {
-    <sp_l:@L> "当" <condition:Expr> <body:Block> <sp_r:@R> => AstNode::WhileStmt(WhileStatement {
+    <sp_l:@L> "只要" <condition:Expr> <body:Block> <sp_r:@R> => AstNode::WhileStmt(WhileStatement {
         condition: Box::new(condition),
         body,
         span: Span::new(sp_l, sp_r),
@@ -729,50 +493,14 @@ WhileStatement: AstNode = {
 };
 
 ForStatement: AstNode = {
-    <sp_l:@L> "对于" <variable:Identifier> "在" <range:ForTarget> <body:Block> <sp_r:@R> => AstNode::ForStmt(ForStatement {
+    <sp_l:@L> "遍历" <range:ForTarget> "取" <variable:BindName> <body:Block> <sp_r:@R> => AstNode::ForStmt(ForStatement {
         variable,
         value_variable: None,
         range: Box::new(range),
         body,
         span: Span::new(sp_l, sp_r),
     }),
-    <sp_l:@L> "对于" "(" <variable:Identifier> "在" <range:ForTarget> ")" <body:Block> <sp_r:@R> => AstNode::ForStmt(ForStatement {
-        variable,
-        value_variable: None,
-        range: Box::new(range),
-        body,
-        span: Span::new(sp_l, sp_r),
-    }),
-    <sp_l:@L> "对于" "（" <variable:Identifier> "在" <range:ForTarget> "）" <body:Block> <sp_r:@R> => AstNode::ForStmt(ForStatement {
-        variable,
-        value_variable: None,
-        range: Box::new(range),
-        body,
-        span: Span::new(sp_l, sp_r),
-    }),
-    // 解构遍历：`对于 (键, 值) 在 字典 { ... }` / `对于 (下标, 元素) 在 数组 { ... }`
-    <sp_l:@L> "对于" "(" <k:BindName> "," <v:BindName> ")" "在" <range:Expr> <body:Block> <sp_r:@R> => AstNode::ForStmt(ForStatement {
-        variable: k,
-        value_variable: Some(v),
-        range: Box::new(range),
-        body,
-        span: Span::new(sp_l, sp_r),
-    }),
-    <sp_l:@L> "对于" "(" <k:BindName> "，" <v:BindName> ")" "在" <range:Expr> <body:Block> <sp_r:@R> => AstNode::ForStmt(ForStatement {
-        variable: k,
-        value_variable: Some(v),
-        range: Box::new(range),
-        body,
-        span: Span::new(sp_l, sp_r),
-    }),
-    <sp_l:@L> "对于" "（" <k:BindName> "," <v:BindName> "）" "在" <range:Expr> <body:Block> <sp_r:@R> => AstNode::ForStmt(ForStatement {
-        variable: k,
-        value_variable: Some(v),
-        range: Box::new(range),
-        body,
-        span: Span::new(sp_l, sp_r),
-    }),
-    <sp_l:@L> "对于" "（" <k:BindName> "，" <v:BindName> "）" "在" <range:Expr> <body:Block> <sp_r:@R> => AstNode::ForStmt(ForStatement {
+    <sp_l:@L> "遍历" <range:ForTarget> "取" "(" <k:BindName> "," <v:BindName> ")" <body:Block> <sp_r:@R> => AstNode::ForStmt(ForStatement {
         variable: k,
         value_variable: Some(v),
         range: Box::new(range),
@@ -781,9 +509,6 @@ ForStatement: AstNode = {
     }),
 };
 
-// 对于 循环目标：普通表达式（数组遍历）或整数区间。
-// `起..止` 半开（不含 止，Rust 惯例）；`起 直到 止` 半开（不含 止，中文自然读法，
-// 典型 `0 直到 长度(数组)` 取代 `0 到 长度(数组) - 1`）；`起 到 止` 闭区间（含 止）。
 ForTarget: AstNode = {
     <e:Expr> => e,
     <sp_l:@L> <start:Expr> ".." <end:Expr> <sp_r:@R> => AstNode::RangeExpr(RangeExpression {
@@ -806,11 +531,7 @@ ForTarget: AstNode = {
     }),
 };
 
-// ===== 新增语言特性语法规则 | New Language Features Grammar Rules =====
-
-
-// 延迟清理语句（函数退出时按 LIFO 逆序执行）：`延迟 { ... }` / `延迟 清理();`
-// `延迟` 是上下文关键字，仅在语句首紧跟 `{` 或调用表达式时触发，变量/函数名仍可用 `延迟`。
+// 延迟清理语句：`延迟 { ... }` / `延迟 清理();`
 DeferStatement: AstNode = {
     <sp_l:@L> "延迟" <body:Block> <sp_r:@R> => AstNode::DeferStmt(DeferStatement {
         body,
@@ -823,30 +544,16 @@ DeferStatement: AstNode = {
         })],
         span: Span::new(sp_l, sp_r),
     }),
-    <sp_l:@L> "延迟" <expr:DeferExpr> "；" <sp_r:@R> => AstNode::DeferStmt(DeferStatement {
-        body: vec![AstNode::ExprStmt(ExpressionStatement {
-            expression: Box::new(expr),
-            span: Span::new(sp_l, sp_r),
-        })],
-        span: Span::new(sp_l, sp_r),
-    }),
 };
 
-// DeferExpr: starts with Identifier (never `(`), preventing any shift/reduce conflict with `延迟(x);`.
+// DeferExpr: starts with Identifier (never `(`), preventing shift/reduce conflict with `延迟(x);`.
 DeferExpr: AstNode = {
     <sp_l:@L> <name:Identifier> <sp_r:@R> => AstNode::IdentExpr(IdentifierExpression {
         name,
         span: Span::new(sp_l, sp_r),
     }),
-    <sp_l:@L> <callee:DeferExpr> "::" "<" <targs:GenericArgsClosed> "(" <args:ExprList> ")" <sp_r:@R> =>? make_generic_call(callee, targs, args, sp_l, sp_r),
-    <sp_l:@L> <callee:DeferExpr> "::" "<" <targs:GenericArgsClosed> "(" ")" <sp_r:@R> =>? make_generic_call(callee, targs, vec![], sp_l, sp_r),
-    <sp_l:@L> <callee:DeferExpr> "::" "<" <targs:GenericArgsClosed> "（" <args:ExprList> "）" <sp_r:@R> =>? make_generic_call(callee, targs, args, sp_l, sp_r),
-    <sp_l:@L> <callee:DeferExpr> "::" "<" <targs:GenericArgsClosed> "（" "）" <sp_r:@R> =>? make_generic_call(callee, targs, vec![], sp_l, sp_r),
-    <sp_l:@L> <base:DeferExpr> "::" <method:MethodIdentifier> <sp_r:@R> => AstNode::FieldAccessExpr(FieldAccessExpression {
-        object: Box::new(base),
-        field: format!("::{}", method),
-        span: Span::new(sp_l, sp_r),
-    }),
+    <sp_l:@L> <callee:DeferExpr> "::" "<" <targs:GenericArgsClosed> "(" <args:ExprList?> ")" <sp_r:@R> =>?
+        make_generic_call(callee, targs, args.unwrap_or_default(), sp_l, sp_r),
     <sp_l:@L> <base:DeferExpr> "." <field:MemberFieldIdentifier> <sp_r:@R> => AstNode::FieldAccessExpr(FieldAccessExpression {
         object: Box::new(base),
         field,
@@ -857,7 +564,8 @@ DeferExpr: AstNode = {
         index: Box::new(index),
         span: Span::new(sp_l, sp_r),
     }),
-    <sp_l:@L> <callee:DeferExpr> "(" <args:ExprList> ")" <sp_r:@R> => {
+    <sp_l:@L> <callee:DeferExpr> "(" <args:ExprList?> ")" <sp_r:@R> => {
+        let args = args.unwrap_or_default();
         match callee {
             AstNode::IdentExpr(ident) => AstNode::CallExpr(FunctionCallExpression {
                 module_qualifier: None,
@@ -875,72 +583,6 @@ DeferExpr: AstNode = {
             _ => AstNode::IndirectCallExpr(IndirectCallExpression {
                 callee: Box::new(callee),
                 arguments: args,
-                span: Span::new(sp_l, sp_r),
-            }),
-        }
-    },
-    <sp_l:@L> <callee:DeferExpr> "(" ")" <sp_r:@R> => {
-        match callee {
-            AstNode::IdentExpr(ident) => AstNode::CallExpr(FunctionCallExpression {
-                module_qualifier: None,
-                callee: ident.name,
-                type_arguments: vec![],
-                arguments: vec![],
-                span: Span::new(sp_l, sp_r),
-            }),
-            AstNode::FieldAccessExpr(field_access) => AstNode::MethodCallExpr(MethodCallExpression {
-                object: field_access.object,
-                method_name: field_access.field,
-                arguments: vec![],
-                span: Span::new(sp_l, sp_r),
-            }),
-            _ => AstNode::IndirectCallExpr(IndirectCallExpression {
-                callee: Box::new(callee),
-                arguments: vec![],
-                span: Span::new(sp_l, sp_r),
-            }),
-        }
-    },
-    <sp_l:@L> <callee:DeferExpr> "（" <args:ExprList> "）" <sp_r:@R> => {
-        match callee {
-            AstNode::IdentExpr(ident) => AstNode::CallExpr(FunctionCallExpression {
-                module_qualifier: None,
-                callee: ident.name,
-                type_arguments: vec![],
-                arguments: args,
-                span: Span::new(sp_l, sp_r),
-            }),
-            AstNode::FieldAccessExpr(field_access) => AstNode::MethodCallExpr(MethodCallExpression {
-                object: field_access.object,
-                method_name: field_access.field,
-                arguments: args,
-                span: Span::new(sp_l, sp_r),
-            }),
-            _ => AstNode::IndirectCallExpr(IndirectCallExpression {
-                callee: Box::new(callee),
-                arguments: args,
-                span: Span::new(sp_l, sp_r),
-            }),
-        }
-    },
-    <sp_l:@L> <callee:DeferExpr> "（" "）" <sp_r:@R> => {
-        match callee {
-            AstNode::IdentExpr(ident) => AstNode::CallExpr(FunctionCallExpression {
-                module_qualifier: None,
-                callee: ident.name,
-                type_arguments: vec![],
-                arguments: vec![],
-                span: Span::new(sp_l, sp_r),
-            }),
-            AstNode::FieldAccessExpr(field_access) => AstNode::MethodCallExpr(MethodCallExpression {
-                object: field_access.object,
-                method_name: field_access.field,
-                arguments: vec![],
-                span: Span::new(sp_l, sp_r),
-            }),
-            _ => AstNode::IndirectCallExpr(IndirectCallExpression {
-                callee: Box::new(callee),
-                arguments: vec![],
                 span: Span::new(sp_l, sp_r),
             }),
         }
@@ -970,22 +612,19 @@ TryStatement: AstNode = {
 };
 
 CatchClause: CatchClause = {
-    <sp_l:@L> // 捕获 错误变量 : 错误类型 { ... }
-    "捕获" <error_var:Identifier> ":" <error_type:Type> <body:Block> <sp_r:@R> => CatchClause {
+    <sp_l:@L> "捕获" <error_var:Identifier> ":" <error_type:Type> <body:Block> <sp_r:@R> => CatchClause {
         error_var: Some(error_var),
         error_type: Some(error_type),
         body,
         span: Span::new(sp_l, sp_r),
     },
-    <sp_l:@L> // 捕获 错误变量 { ... }
-    "捕获" <error_var:Identifier> <body:Block> <sp_r:@R> => CatchClause {
+    <sp_l:@L> "捕获" <error_var:Identifier> <body:Block> <sp_r:@R> => CatchClause {
         error_var: Some(error_var),
         error_type: None,
         body,
         span: Span::new(sp_l, sp_r),
     },
-    <sp_l:@L> // 捕获 { ... }
-    "捕获" <body:Block> <sp_r:@R> => CatchClause {
+    <sp_l:@L> "捕获" <body:Block> <sp_r:@R> => CatchClause {
         error_var: None,
         error_type: None,
         body,
@@ -993,105 +632,56 @@ CatchClause: CatchClause = {
     },
 };
 
-// 抛出语句
 ThrowStatement: AstNode = {
     <sp_l:@L> "抛出" <expression:Expr> ";" <sp_r:@R> => AstNode::ThrowStmt(ThrowStatement {
         expression: Box::new(expression),
         span: Span::new(sp_l, sp_r),
     }),
-    <sp_l:@L> "抛出" <expression:Expr> "；" <sp_r:@R> => AstNode::ThrowStmt(ThrowStatement {
-        expression: Box::new(expression),
+};
+
+// 类型别名声明：`类型 端口编号 = 整数;` / `公开 类型 回调 = 函数(整数): 布尔;`
+TypeAliasDeclaration: AstNode = {
+    TypeAliasDeclCore,
+    "公开" <t:TypeAliasDeclCore> => set_decl_public(t),
+};
+
+TypeAliasDeclCore: AstNode = {
+    <sp_l:@L> "类型" <name:Identifier> "=" <target:Type> ";" <sp_r:@R> => AstNode::TypeAliasDecl(TypeAliasDeclaration {
+        name,
+        target,
+        visibility: Visibility::Private,
         span: Span::new(sp_l, sp_r),
     }),
 };
 
-
-
-TypeDeclaration: AstNode = {
-    TypeDeclCore,
-    "公开" <t:TypeDeclCore> => set_decl_public(t),
+// 结构体声明（唯一写法：`结构体 名 { 字段: 类型, ... }`）
+StructDeclaration: AstNode = {
+    StructDeclCore,
+    "公开" <s:StructDeclCore> => set_decl_public(s),
 };
 
-TypeDeclCore: AstNode = {
-    <sp_l:@L> "类型" <name:Identifier> "{" <fields:StructFieldList> "}" <sp_r:@R> => AstNode::StructDecl(StructDeclaration {
+StructDeclCore: AstNode = {
+    <sp_l:@L> "结构体" <name:Identifier> <tps:TypeParamsDecl?> "{" <fields:StructFieldList?> "}" <sp_r:@R> => AstNode::StructDecl(StructDeclaration {
         name,
-        type_params: vec![],
-        fields,
-        methods: vec![],
-        visibility: Visibility::Private,
-        span: Span::new(sp_l, sp_r),
-    }),
-    <sp_l:@L> // 泛型结构体：类型 对<T> { T 左; T 右; } / 结构体 对<T> { 左: T, 右: T }
-    "类型" <name:Identifier> <tps:TypeParamsDecl> "{" <fields:StructFieldList> "}" <sp_r:@R> => AstNode::StructDecl(StructDeclaration {
-        name,
-        type_params: tps,
-        fields,
-        methods: vec![],
-        visibility: Visibility::Private,
-        span: Span::new(sp_l, sp_r),
-    }),
-    <sp_l:@L> "结构体" <name:Identifier> <tps:TypeParamsDecl> "{" <fields:StructFieldList> "}" <sp_r:@R> => AstNode::StructDecl(StructDeclaration {
-        name,
-        type_params: tps,
-        fields,
-        methods: vec![],
-        visibility: Visibility::Private,
-        span: Span::new(sp_l, sp_r),
-    }),
-    <sp_l:@L> "类型" <name:Identifier> "{" "}" <sp_r:@R> => AstNode::StructDecl(StructDeclaration {
-        name,
-        type_params: vec![],
-        fields: vec![],
-        methods: vec![],
-        visibility: Visibility::Private,
-        span: Span::new(sp_l, sp_r),
-    }),
-    <sp_l:@L> "结构体" <name:Identifier> "{" <fields:StructFieldList> "}" <sp_r:@R> => AstNode::StructDecl(StructDeclaration {
-        name,
-        type_params: vec![],
-        fields,
-        methods: vec![],
-        visibility: Visibility::Private,
-        span: Span::new(sp_l, sp_r),
-    }),
-    <sp_l:@L> "结构体" <name:Identifier> "{" "}" <sp_r:@R> => AstNode::StructDecl(StructDeclaration {
-        name,
-        type_params: vec![],
-        fields: vec![],
+        type_params: tps.unwrap_or_default(),
+        fields: fields.unwrap_or_default(),
         methods: vec![],
         visibility: Visibility::Private,
         span: Span::new(sp_l, sp_r),
     }),
 };
 
-// 枚举声明: 枚举 名称 { 变体... }
-// 变体形如 `红`（无载荷）或 `圆(浮点数)` / `矩形(浮点数, 浮点数)`（带载荷）。
-// 任一变体带载荷 ⇒ 整个枚举装箱（堆指针）；否则为纯 i64 tag。
+// 枚举声明：`枚举 名称 { 变体... }`
 EnumDeclaration: AstNode = {
     EnumDeclCore,
     "公开" <e:EnumDeclCore> => set_decl_public(e),
 };
 
 EnumDeclCore: AstNode = {
-    <sp_l:@L> "枚举" <name:Identifier> "{" <variants:Comma<EnumVariantDecl>> "}" <sp_r:@R> => AstNode::EnumDecl(EnumDeclaration {
+    <sp_l:@L> "枚举" <name:Identifier> <tps:TypeParamsDecl?> "{" <variants:Comma<EnumVariantDecl>?> "}" <sp_r:@R> => AstNode::EnumDecl(EnumDeclaration {
         name,
-        type_params: vec![],
-        variants,
-        visibility: Visibility::Private,
-        span: Span::new(sp_l, sp_r),
-    }),
-    <sp_l:@L> // 泛型枚举：枚举 盒装<T> { 满(T), 空盒 }
-    "枚举" <name:Identifier> <tps:TypeParamsDecl> "{" <variants:Comma<EnumVariantDecl>> "}" <sp_r:@R> => AstNode::EnumDecl(EnumDeclaration {
-        name,
-        type_params: tps,
-        variants,
-        visibility: Visibility::Private,
-        span: Span::new(sp_l, sp_r),
-    }),
-    <sp_l:@L> "枚举" <name:Identifier> "{" "}" <sp_r:@R> => AstNode::EnumDecl(EnumDeclaration {
-        name,
-        type_params: vec![],
-        variants: vec![],
+        type_params: tps.unwrap_or_default(),
+        variants: variants.unwrap_or_default(),
         visibility: Visibility::Private,
         span: Span::new(sp_l, sp_r),
     }),
@@ -1112,93 +702,49 @@ EnumVariantDecl: EnumVariant = {
     },
 };
 
-// 特性声明: 特性 名称 { 方法签名... }
+// 特性声明：`特性 名称 { 方法签名... }`
 TraitDeclaration: AstNode = {
     TraitDeclCore,
     "公开" <t:TraitDeclCore> => set_decl_public(t),
 };
 
 TraitDeclCore: AstNode = {
-    <sp_l:@L> "特性" <name:Identifier> "{" <methods:TraitMethodList> "}" <sp_r:@R> => AstNode::TraitDecl(TraitDeclaration {
+    <sp_l:@L> "特性" <name:Identifier> "{" <methods:TraitMethod*> "}" <sp_r:@R> => AstNode::TraitDecl(TraitDeclaration {
         name,
         methods,
         visibility: Visibility::Private,
         span: Span::new(sp_l, sp_r),
     }),
-    <sp_l:@L> "特性" <name:Identifier> "{" "}" <sp_r:@R> => AstNode::TraitDecl(TraitDeclaration {
-        name,
-        methods: vec![],
-        visibility: Visibility::Private,
-        span: Span::new(sp_l, sp_r),
-    }),
 };
 
-TraitMethodList: Vec<TraitMethod> = {
-    <methods:TraitMethod+> => methods,
-};
-
-// 特性方法签名: 函数 名称(参数) : 返回类型;
 TraitMethod: TraitMethod = {
-    <sp_l:@L> "函数" <name:Identifier> "(" ")" ":" <return_type:Type> ";" <sp_r:@R> => TraitMethod {
+    <sp_l:@L> "函数" <name:Identifier> "(" <params:ParameterList?> ")" ":" <return_type:Type> ";" <sp_r:@R> => TraitMethod {
         name,
-        parameters: vec![],
+        parameters: params.unwrap_or_default(),
         return_type: Some(return_type),
         has_default_impl: false,
         default_body: None,
         span: Span::new(sp_l, sp_r),
     },
-    <sp_l:@L> "函数" <name:Identifier> "(" <params:ParameterList> ")" ":" <return_type:Type> ";" <sp_r:@R> => TraitMethod {
+    <sp_l:@L> "函数" <name:Identifier> "(" <params:ParameterList?> ")" ";" <sp_r:@R> => TraitMethod {
         name,
-        parameters: params,
-        return_type: Some(return_type),
-        has_default_impl: false,
-        default_body: None,
-        span: Span::new(sp_l, sp_r),
-    },
-    <sp_l:@L> "函数" <name:Identifier> "(" ")" ";" <sp_r:@R> => TraitMethod {
-        name,
-        parameters: vec![],
+        parameters: params.unwrap_or_default(),
         return_type: None,
         has_default_impl: false,
         default_body: None,
         span: Span::new(sp_l, sp_r),
     },
-    <sp_l:@L> "函数" <name:Identifier> "(" <params:ParameterList> ")" ";" <sp_r:@R> => TraitMethod {
+    <sp_l:@L> "函数" <name:Identifier> "(" <params:ParameterList?> ")" ":" <return_type:Type> <body:FnBody> <sp_r:@R> => TraitMethod {
         name,
-        parameters: params,
-        return_type: None,
-        has_default_impl: false,
-        default_body: None,
-        span: Span::new(sp_l, sp_r),
-    },
-    <sp_l:@L> // ── 带默认实现的特性方法：签名后跟 `{ ... }` 或 `=> 表达式;` 体（实现块未覆盖时按具体类型合成）──
-    "函数" <name:Identifier> "(" ")" ":" <return_type:Type> <body:FnBody> <sp_r:@R> => TraitMethod {
-        name,
-        parameters: vec![],
+        parameters: params.unwrap_or_default(),
         return_type: Some(return_type),
         has_default_impl: true,
         default_body: Some(body),
         span: Span::new(sp_l, sp_r),
     },
-    <sp_l:@L> "函数" <name:Identifier> "(" <params:ParameterList> ")" ":" <return_type:Type> <body:FnBody> <sp_r:@R> => TraitMethod {
+    <sp_l:@L> "函数" <name:Identifier> "(" <params:ParameterList?> ")" <body:Block> <sp_r:@R> => TraitMethod {
         name,
-        parameters: params,
-        return_type: Some(return_type),
-        has_default_impl: true,
-        default_body: Some(body),
-        span: Span::new(sp_l, sp_r),
-    },
-    <sp_l:@L> "函数" <name:Identifier> "(" ")" "{" <body:Statement*> "}" <sp_r:@R> => TraitMethod {
-        name,
-        parameters: vec![],
-        return_type: None,
-        has_default_impl: true,
-        default_body: Some(body),
-        span: Span::new(sp_l, sp_r),
-    },
-    <sp_l:@L> "函数" <name:Identifier> "(" <params:ParameterList> ")" "{" <body:Statement*> "}" <sp_r:@R> => TraitMethod {
-        name,
-        parameters: params,
+        parameters: params.unwrap_or_default(),
         return_type: None,
         has_default_impl: true,
         default_body: Some(body),
@@ -1206,130 +752,65 @@ TraitMethod: TraitMethod = {
     },
 };
 
-// 外部 C 函数声明块: 外部 "库名" { 函数 名(参数): 类型; ... }
-// 库名为空串 "" 表示不额外链接（符号已在，如已链的 libc）。
+// 外部 C 函数声明块：`外部 "库名" { 函数 名(参数): 类型; ... }`
 ExternBlock: AstNode = {
-    <sp_l:@L> "外部" <lib:LibName> "{" <fns:ExternFn*> "}" <sp_r:@R> => AstNode::ExternDecl(ExternBlock {
+    <sp_l:@L> "外部" <lib:StringLit> "{" <fns:ExternFn*> "}" <sp_r:@R> => AstNode::ExternDecl(ExternBlock {
         library: lib,
         functions: fns,
         span: Span::new(sp_l, sp_r),
     }),
 };
 
-// 库名字符串（复用字符串字面量正则，去掉两端引号并反转义）。
-LibName: String = {
-    <s:r#""([^"\\]|\\.)*""#> => unescape_string(&s[1..s.len()-1]),
-};
-
-// 块内单个外部函数签名（无函数体，分号结尾）。
 ExternFn: ExternFn = {
-    <sp_l:@L> "函数" <name:Identifier> "(" ")" ":" <rt:Type> ExternSemi <sp_r:@R> => ExternFn {
-        name, parameters: vec![], return_type: Some(rt), span: Span::new(sp_l, sp_r),
+    <sp_l:@L> "函数" <name:Identifier> "(" <params:ParameterList?> ")" ":" <rt:Type> ";" <sp_r:@R> => ExternFn {
+        name,
+        parameters: params.unwrap_or_default(),
+        return_type: Some(rt),
+        span: Span::new(sp_l, sp_r),
     },
-    <sp_l:@L> "函数" <name:Identifier> "(" <params:ParameterList> ")" ":" <rt:Type> ExternSemi <sp_r:@R> => ExternFn {
-        name, parameters: params, return_type: Some(rt), span: Span::new(sp_l, sp_r),
-    },
-    <sp_l:@L> "函数" <name:Identifier> "(" ")" ExternSemi <sp_r:@R> => ExternFn {
-        name, parameters: vec![], return_type: None, span: Span::new(sp_l, sp_r),
-    },
-    <sp_l:@L> "函数" <name:Identifier> "(" <params:ParameterList> ")" ExternSemi <sp_r:@R> => ExternFn {
-        name, parameters: params, return_type: None, span: Span::new(sp_l, sp_r),
+    <sp_l:@L> "函数" <name:Identifier> "(" <params:ParameterList?> ")" ";" <sp_r:@R> => ExternFn {
+        name,
+        parameters: params.unwrap_or_default(),
+        return_type: None,
+        span: Span::new(sp_l, sp_r),
     },
 };
 
-ExternSemi: () = {
-    ";" => (),
-    "；" => (),
-};
-
-// 实现块: 为 类型 实现 特性 { 方法... } / 实现 特性 对于 类型 { 方法... } / 实现 类型 { 方法... }
+// 实现块：`为 类型 实现 特性 { 方法... }` 与 `实现 类型 { 方法... }`
 ImplementationBlock: AstNode = {
-    <sp_l:@L> // 中文语序实现特性: 为 类型名 实现 特性名 { ... }（`为` 为上下文关键字）
-    "为" <target_type:Identifier> "实现" <trait_name:Identifier> "{" <methods:ImplMethodList> "}" <sp_r:@R> => AstNode::ImplBlock(ImplementationBlock {
+    <sp_l:@L> "为" <target_type:Identifier> "实现" <trait_name:Identifier> "{" <methods:ImplMethod*> "}" <sp_r:@R> => AstNode::ImplBlock(ImplementationBlock {
         trait_name: Some(trait_name),
         target_type,
         methods,
         span: Span::new(sp_l, sp_r),
     }),
-    <sp_l:@L> "为" <target_type:Identifier> "实现" <trait_name:Identifier> "{" "}" <sp_r:@R> => AstNode::ImplBlock(ImplementationBlock {
-        trait_name: Some(trait_name),
-        target_type,
-        methods: vec![],
-        span: Span::new(sp_l, sp_r),
-    }),
-    <sp_l:@L> // 兼容旧写法: 实现 特性名 对于 类型名 { ... }
-    "实现" <trait_name:Identifier> "对于" <target_type:Identifier> "{" <methods:ImplMethodList> "}" <sp_r:@R> => AstNode::ImplBlock(ImplementationBlock {
-        trait_name: Some(trait_name),
-        target_type,
-        methods,
-        span: Span::new(sp_l, sp_r),
-    }),
-    <sp_l:@L> "实现" <trait_name:Identifier> "对于" <target_type:Identifier> "{" "}" <sp_r:@R> => AstNode::ImplBlock(ImplementationBlock {
-        trait_name: Some(trait_name),
-        target_type,
-        methods: vec![],
-        span: Span::new(sp_l, sp_r),
-    }),
-    <sp_l:@L> // 直接实现: 实现 类型名 { ... }
-    "实现" <target_type:Identifier> "{" <methods:ImplMethodList> "}" <sp_r:@R> => AstNode::ImplBlock(ImplementationBlock {
+    <sp_l:@L> "实现" <target_type:Identifier> "{" <methods:ImplMethod*> "}" <sp_r:@R> => AstNode::ImplBlock(ImplementationBlock {
         trait_name: None,
         target_type,
         methods,
         span: Span::new(sp_l, sp_r),
     }),
-    <sp_l:@L> "实现" <target_type:Identifier> "{" "}" <sp_r:@R> => AstNode::ImplBlock(ImplementationBlock {
-        trait_name: None,
-        target_type,
-        methods: vec![],
-        span: Span::new(sp_l, sp_r),
-    }),
 };
 
-ImplMethodList: Vec<MethodDeclaration> = {
-    <methods:ImplMethod+> => methods,
-};
-
-// 实现块中的方法
+// 实现块中的方法：唯一默认接收者名为 `自身`
 ImplMethod: MethodDeclaration = {
-    <sp_l:@L> <is_async_kw:"异步"?> "函数" <name:Identifier> "(" ")" ":" <return_type:Type> <body:FnBody> <sp_r:@R> => MethodDeclaration {
-        receiver_name: "自己".to_string(),
-        receiver_type: String::new(),  // Will be filled from context
+    <sp_l:@L> <is_async_kw:"异步"?> "函数" <name:Identifier> "(" <params:ParameterList?> ")" ":" <return_type:Type> <body:FnBody> <sp_r:@R> => MethodDeclaration {
+        receiver_name: "自身".to_string(),
+        receiver_type: String::new(),
         is_receiver_mutable: false,
         method_name: name,
-        parameters: vec![],
+        parameters: params.unwrap_or_default(),
         return_type: wrap_async_return(is_async_kw.is_some(), Some(return_type)),
         body,
         visibility: Visibility::Public,
         span: Span::new(sp_l, sp_r),
     },
-    <sp_l:@L> <is_async_kw:"异步"?> "函数" <name:Identifier> "(" <params:ParameterList> ")" ":" <return_type:Type> <body:FnBody> <sp_r:@R> => MethodDeclaration {
-        receiver_name: "自己".to_string(),
+    <sp_l:@L> <is_async_kw:"异步"?> "函数" <name:Identifier> "(" <params:ParameterList?> ")" <body:Block> <sp_r:@R> => MethodDeclaration {
+        receiver_name: "自身".to_string(),
         receiver_type: String::new(),
         is_receiver_mutable: false,
         method_name: name,
-        parameters: params,
-        return_type: wrap_async_return(is_async_kw.is_some(), Some(return_type)),
-        body,
-        visibility: Visibility::Public,
-        span: Span::new(sp_l, sp_r),
-    },
-    <sp_l:@L> <is_async_kw:"异步"?> "函数" <name:Identifier> "(" ")" "{" <body:Statement*> "}" <sp_r:@R> => MethodDeclaration {
-        receiver_name: "自己".to_string(),
-        receiver_type: String::new(),
-        is_receiver_mutable: false,
-        method_name: name,
-        parameters: vec![],
-        return_type: wrap_async_return(is_async_kw.is_some(), None),
-        body,
-        visibility: Visibility::Public,
-        span: Span::new(sp_l, sp_r),
-    },
-    <sp_l:@L> <is_async_kw:"异步"?> "函数" <name:Identifier> "(" <params:ParameterList> ")" "{" <body:Statement*> "}" <sp_r:@R> => MethodDeclaration {
-        receiver_name: "自己".to_string(),
-        receiver_type: String::new(),
-        is_receiver_mutable: false,
-        method_name: name,
-        parameters: params,
+        parameters: params.unwrap_or_default(),
         return_type: wrap_async_return(is_async_kw.is_some(), None),
         body,
         visibility: Visibility::Public,
@@ -1338,21 +819,10 @@ ImplMethod: MethodDeclaration = {
 };
 
 StructFieldList: Vec<StructField> = {
-    <fields:LegacyStructField+> => fields,
     <fields:SemiSeparated<StructField>> => fields,
     <fields:Comma<StructField>> => fields,
 };
 
-// 传统 C 风格字段声明（`整数 计数;`）不支持默认值 —— 默认值一律 None。
-LegacyStructField: StructField = {
-    <sp_l:@L> <type_annotation:Type> <name:FieldIdentifier> ";" <sp_r:@R> => StructField { name, type_annotation, is_embedded: false, is_weak: false, visibility: Visibility::Private, default: None, annotations: vec![], span: Span::new(sp_l, sp_r) },
-    <sp_l:@L> <type_annotation:Type> <name:FieldIdentifier> "；" <sp_r:@R> => StructField { name, type_annotation, is_embedded: false, is_weak: false, visibility: Visibility::Private, default: None, annotations: vec![], span: Span::new(sp_l, sp_r) },
-    <sp_l:@L> "公开" <type_annotation:Type> <name:FieldIdentifier> ";" <sp_r:@R> => StructField { name, type_annotation, is_embedded: false, is_weak: false, visibility: Visibility::Public, default: None, annotations: vec![], span: Span::new(sp_l, sp_r) },
-    <sp_l:@L> "公开" <type_annotation:Type> <name:FieldIdentifier> "；" <sp_r:@R> => StructField { name, type_annotation, is_embedded: false, is_weak: false, visibility: Visibility::Public, default: None, annotations: vec![], span: Span::new(sp_l, sp_r) },
-};
-
-// 字段声明可选带注解、弱引用修饰与默认值：`@描述("宽度") 图宽: 整数 = 1200` / `弱 父节点: 节点`。默认值语法上收全表达式，
-// 语义上仅允许常量字面量（整数/浮点/字符串/布尔），非字面量在 登记结构体名字 报错。
 StructField: StructField = {
     <attrs:Annotation*> <mut f:StructFieldBody> => { f.annotations = attrs; f },
 };
@@ -1363,87 +833,119 @@ StructFieldBody: StructField = {
 };
 
 StructFieldCore: StructField = {
-    <sp_l:@L> <name:FieldIdentifier> ":" <type_annotation:Type> <default:("=" <Expr>)?> <sp_r:@R> => StructField { name, type_annotation, is_embedded: false, is_weak: false, visibility: Visibility::Private, default: default.map(Box::new), annotations: vec![], span: Span::new(sp_l, sp_r) },
-    <sp_l:@L> <name:FieldIdentifier> "：" <type_annotation:Type> <default:("=" <Expr>)?> <sp_r:@R> => StructField { name, type_annotation, is_embedded: false, is_weak: false, visibility: Visibility::Private, default: default.map(Box::new), annotations: vec![], span: Span::new(sp_l, sp_r) },
-    <sp_l:@L> "弱" <name:FieldIdentifier> ":" <type_annotation:Type> <default:("=" <Expr>)?> <sp_r:@R> => StructField { name, type_annotation, is_embedded: false, is_weak: true, visibility: Visibility::Private, default: default.map(Box::new), annotations: vec![], span: Span::new(sp_l, sp_r) },
-    <sp_l:@L> "弱" <name:FieldIdentifier> "：" <type_annotation:Type> <default:("=" <Expr>)?> <sp_r:@R> => StructField { name, type_annotation, is_embedded: false, is_weak: true, visibility: Visibility::Private, default: default.map(Box::new), annotations: vec![], span: Span::new(sp_l, sp_r) },
-};
-
-
-SelectCaseList: Vec<SelectCase> = {
-    <cases:SelectCase+> => cases,
-};
-
-SelectCase: SelectCase = {
-    <sp_l:@L> // Timeout case: 情况 超时(毫秒): <body>  —— 超时 是关键字 token，先于通道 case 匹配
-    "情况" "超时" "(" <ms:Expr> ")" ":" <body:StatementList> <sp_r:@R> => SelectCase {
-        kind: SelectCaseKind::Timeout {
-            ms: Box::new(ms),
-        },
-        body,
+    <sp_l:@L> <name:FieldIdentifier> ":" <type_annotation:Type> <default:("=" <Expr>)?> <sp_r:@R> => StructField {
+        name,
+        type_annotation,
+        is_embedded: false,
+        is_weak: false,
+        visibility: Visibility::Private,
+        default: default.map(Box::new),
+        annotations: vec![],
         span: Span::new(sp_l, sp_r),
     },
-
-    <sp_l:@L> // Send case must come first: 情况 channel <- value:
-    // This has higher priority to avoid ambiguity
-    "情况" <channel:ChannelExpr> "<-" <value:Expr> ":" <body:StatementList> <sp_r:@R> => SelectCase {
-        kind: SelectCaseKind::ChannelSend {
-            channel: Box::new(channel),
-            value: Box::new(value),
-        },
-        body,
-        span: Span::new(sp_l, sp_r),
-    },
-    
-    <sp_l:@L> // Receive case with variable: 情况 variable := <-channel:
-    "情况" <var:Identifier> ":=" "<-" <channel:Expr> ":" <body:StatementList> <sp_r:@R> => SelectCase {
-        kind: SelectCaseKind::ChannelRecv {
-            channel: Box::new(channel),
-            variable: Some(var),
-        },
-        body,
-        span: Span::new(sp_l, sp_r),
-    },
-    
-    <sp_l:@L> // Receive case without variable: 情况 <-channel:
-    "情况" "<-" <channel:Expr> ":" <body:StatementList> <sp_r:@R> => SelectCase {
-        kind: SelectCaseKind::ChannelRecv {
-            channel: Box::new(channel),
-            variable: None,
-        },
-        body,
+    <sp_l:@L> "弱" <name:FieldIdentifier> ":" <type_annotation:Type> <default:("=" <Expr>)?> <sp_r:@R> => StructField {
+        name,
+        type_annotation,
+        is_embedded: false,
+        is_weak: true,
+        visibility: Visibility::Private,
+        default: default.map(Box::new),
+        annotations: vec![],
         span: Span::new(sp_l, sp_r),
     },
 };
 
-// Channel expression (no arrow operator to avoid conflicts)
+// ── 并发 `选择`：与 `匹配` 统一使用 `=>` 分支语法 ──
+SelectArmList: Vec<SelectCase> = {
+    <arms:SelectArm+> => arms,
+    <mut arms:SelectArm*> <last:SelectArmNoSep> => {
+        arms.push(last);
+        arms
+    },
+};
+
+SelectArmNoSep: SelectCase = {
+    <sp_l:@L> <kind:SelectCaseKind> "=>" <expr:Expr> <sp_r:@R> => SelectCase {
+        kind,
+        body: vec![AstNode::ExprStmt(ExpressionStatement {
+            expression: Box::new(expr),
+            span: Span::new(sp_l, sp_r),
+        })],
+        span: Span::new(sp_l, sp_r),
+    },
+};
+
+SelectArm: SelectCase = {
+    <sp_l:@L> <kind:SelectCaseKind> "=>" <body:Block> <sp_r:@R> => SelectCase {
+        kind,
+        body,
+        span: Span::new(sp_l, sp_r),
+    },
+    <sp_l:@L> <kind:SelectCaseKind> "=>" <body:Block> "," <sp_r:@R> => SelectCase {
+        kind,
+        body,
+        span: Span::new(sp_l, sp_r),
+    },
+    <sp_l:@L> <kind:SelectCaseKind> "=>" <expr:Expr> "," <sp_r:@R> => SelectCase {
+        kind,
+        body: vec![AstNode::ExprStmt(ExpressionStatement {
+            expression: Box::new(expr),
+            span: Span::new(sp_l, sp_r),
+        })],
+        span: Span::new(sp_l, sp_r),
+    },
+    <sp_l:@L> <kind:SelectCaseKind> "=>" <expr:Expr> ";" <sp_r:@R> => SelectCase {
+        kind,
+        body: vec![AstNode::ExprStmt(ExpressionStatement {
+            expression: Box::new(expr),
+            span: Span::new(sp_l, sp_r),
+        })],
+        span: Span::new(sp_l, sp_r),
+    },
+};
+
+SelectCaseKind: SelectCaseKind = {
+    "变量" <var:BindName> "=" "<-" <channel:Expr> => SelectCaseKind::ChannelRecv {
+        channel: Box::new(channel),
+        variable: Some(var),
+    },
+    "<-" <channel:Expr> => SelectCaseKind::ChannelRecv {
+        channel: Box::new(channel),
+        variable: None,
+    },
+    <channel:ChannelExpr> "<-" <value:Expr> => SelectCaseKind::ChannelSend {
+        channel: Box::new(channel),
+        value: Box::new(value),
+    },
+    "超时" "(" <ms:Expr> ")" => SelectCaseKind::Timeout {
+        ms: Box::new(ms),
+    },
+    "默认" => SelectCaseKind::Default,
+};
+
+// Channel expression (no trailing `(` to keep `"超时" "("` conflict-free in LR(1))
 ChannelExpr: AstNode = {
     Primary,
-};
-
-DefaultCase: SelectCase = {
-    <sp_l:@L> "默认" ":" <body:StatementList> <sp_r:@R> => SelectCase {
-        kind: SelectCaseKind::Default,
-        body,
+    <sp_l:@L> <base:ChannelExpr> "." <field:MemberFieldIdentifier> <sp_r:@R> => AstNode::FieldAccessExpr(FieldAccessExpression {
+        object: Box::new(base),
+        field,
         span: Span::new(sp_l, sp_r),
-    },
+    }),
+    <sp_l:@L> <array:ChannelExpr> "[" <index:Expr> "]" <sp_r:@R> => AstNode::IndexExpr(ArrayAccessExpression {
+        array: Box::new(array),
+        index: Box::new(index),
+        span: Span::new(sp_l, sp_r),
+    }),
 };
 
-StatementList: Vec<AstNode> = {
-    <stmts:Statement*> => stmts,
-};
-
-// Expression hierarchy using tiered approach like Solang
-// Each level handles operators of the same precedence
+// ── Expression precedence hierarchy ──
 pub Expr: AstNode = {
     Precedence1,
 };
 
-// Level 1: Assignment (lowest precedence, right-associative)
-// Only Precedence8 (postfix) expressions can be assigned to (identifiers, field access, array subscript)
+// Level 1: Assignment, channel send, match, if-else value, closure
 Precedence1: AstNode = {
-    <sp_l:@L> // Compound assignment operators (desugar to binary operation + assignment)
-    <left:Precedence8> "+=" <right:Precedence1> <sp_r:@R> =>?
+    <sp_l:@L> <left:Precedence8> "+=" <right:Precedence1> <sp_r:@R> =>?
         make_compound_assign_expr(left, BinaryOperator::Add, right, Span::new(sp_l, sp_r))
             .map_err(|error| lalrpop_util::ParseError::User { error }),
     <sp_l:@L> <left:Precedence8> "-=" <right:Precedence1> <sp_r:@R> =>?
@@ -1458,8 +960,7 @@ Precedence1: AstNode = {
     <sp_l:@L> <left:Precedence8> "%=" <right:Precedence1> <sp_r:@R> =>?
         make_compound_assign_expr(left, BinaryOperator::Mod, right, Span::new(sp_l, sp_r))
             .map_err(|error| lalrpop_util::ParseError::User { error }),
-    <sp_l:@L> // Regular assignment
-    <left:Precedence8> "=" <right:Precedence1> <sp_r:@R> =>?
+    <sp_l:@L> <left:Precedence8> "=" <right:Precedence1> <sp_r:@R> =>?
         make_assign_expr(left, right, Span::new(sp_l, sp_r))
             .map_err(|error| lalrpop_util::ParseError::User { error }),
     <sp_l:@L> <channel:Precedence8> "<-" <value:Precedence1> <sp_r:@R> => AstNode::ChannelSendExpr(ChannelSendExpression {
@@ -1483,11 +984,6 @@ Precedence1_2: AstNode = {
 // Level 1.5: Null-coalescing (right-associative): opt ?? fallback
 Precedence1_5: AstNode = {
     <sp_l:@L> <left:Precedence2> "??" <right:Precedence1_5> <sp_r:@R> => AstNode::NullCoalesceExpr(NullCoalesceExpression {
-        left: Box::new(left),
-        right: Box::new(right),
-        span: Span::new(sp_l, sp_r),
-    }),
-    <sp_l:@L> <left:Precedence2> "？？" <right:Precedence1_5> <sp_r:@R> => AstNode::NullCoalesceExpr(NullCoalesceExpression {
         left: Box::new(left),
         right: Box::new(right),
         span: Span::new(sp_l, sp_r),
@@ -1570,12 +1066,9 @@ Precedence4: AstNode = {
     Precedence5,
 };
 
-// Level 5: Type conversion (作为)
+// Level 5: Type conversion (`作为`)
 Precedence5: AstNode = {
-    <sp_l:@L> // 转换目标只允许基础类型关键字：TypeKeyworded 里的 函数(...):Type 尾随
-    // 完整 Type，`x 作为 函数():T < y` 会让 `<`（比较）与 `T<整数>`（泛型）
-    // 真歧义（Local ambiguity）。语义上 作为 也只支持标量转换。
-    <expr:Precedence5_5> "作为" <target_type:CastTargetType> <sp_r:@R> => AstNode::CastExpr(TypeCastExpression {
+    <sp_l:@L> <expr:Precedence5_5> "作为" <target_type:CastTargetType> <sp_r:@R> => AstNode::CastExpr(TypeCastExpression {
         expression: Box::new(expr),
         target_type,
         span: Span::new(sp_l, sp_r),
@@ -1583,20 +1076,15 @@ Precedence5: AstNode = {
     Precedence5_5,
 };
 
-// Level 5.5: Addition and subtraction
+// Level 5.5: Addition, subtraction, bitwise OR/XOR
 Precedence5_5: AstNode = {
     <sp_l:@L> <left:Precedence5_5> "+" <right:Precedence6> <sp_r:@R> => {
-        // Check if both operands are strings - if so, create StringConcatExpression
         let is_string_concat = match (&left, &right) {
-            (AstNode::LiteralExpr(lit_left), AstNode::LiteralExpr(lit_right)) => {
-                matches!(&lit_left.value, LiteralValue::String(_)) &&
-                matches!(&lit_right.value, LiteralValue::String(_))
-            },
-            (AstNode::LiteralExpr(lit), _) => matches!(&lit.value, LiteralValue::String(_)),
-            (_, AstNode::LiteralExpr(lit)) => matches!(&lit.value, LiteralValue::String(_)),
+            (AstNode::LiteralExpr(lit), _) | (_, AstNode::LiteralExpr(lit)) => {
+                matches!(&lit.value, LiteralValue::String(_))
+            }
             _ => false,
         };
-
         if is_string_concat {
             AstNode::StringConcatExpr(StringConcatExpression {
                 left: Box::new(left),
@@ -1618,8 +1106,7 @@ Precedence5_5: AstNode = {
         right: Box::new(right),
         span: Span::new(sp_l, sp_r),
     }),
-    <sp_l:@L> // 位或 / 位异或：Go 风格，与 + - 同层（低于 * / << >> &）
-    <left:Precedence5_5> "|" <right:Precedence6> <sp_r:@R> => AstNode::BinaryExpr(BinaryExpression {
+    <sp_l:@L> <left:Precedence5_5> "|" <right:Precedence6> <sp_r:@R> => AstNode::BinaryExpr(BinaryExpression {
         left: Box::new(left),
         operator: BinaryOperator::BitOr,
         right: Box::new(right),
@@ -1634,7 +1121,7 @@ Precedence5_5: AstNode = {
     Precedence6,
 };
 
-// Level 6: Multiplication, division, and modulo
+// Level 6: Multiplication, division, modulo, shifts, bitwise AND
 Precedence6: AstNode = {
     <sp_l:@L> <left:Precedence6> "*" <right:Precedence7> <sp_r:@R> => AstNode::BinaryExpr(BinaryExpression {
         left: Box::new(left),
@@ -1654,8 +1141,7 @@ Precedence6: AstNode = {
         right: Box::new(right),
         span: Span::new(sp_l, sp_r),
     }),
-    <sp_l:@L> // 位移 / 位与：Go 风格，与 * / % 同层（高于 + - | ^）
-    <left:Precedence6> "<<" <right:Precedence7> <sp_r:@R> => AstNode::BinaryExpr(BinaryExpression {
+    <sp_l:@L> <left:Precedence6> "<<" <right:Precedence7> <sp_r:@R> => AstNode::BinaryExpr(BinaryExpression {
         left: Box::new(left),
         operator: BinaryOperator::Shl,
         right: Box::new(right),
@@ -1713,41 +1199,22 @@ Precedence7: AstNode = {
     Precedence8,
 };
 
-// Level 8: Postfix operators (field access, array subscript, function call)
-//
-// 2.0 起这里没有 "字符串"::/"未来":: 的特判了 —— 那两条只因为它们曾是保留字
-// 才需要。现在它们是普通标识符，走下面通用的 `Precedence8 "::" 方法名`。
+// Level 8: Postfix operators (turbofish, member access, subscript, slice, `?`, calls)
 Precedence8: AstNode = {
-    // 显式泛型调用（turbofish）：最大::<整数>(3, 5) / 嵌套 最大::<盒装<整数>>(...)
-    // 纯 LR(1) 下 `最大<整数>(3,5)` 与比较 `a<b` 单 token 前瞻不可判定（Rust 同因取舍）。
-    <sp_l:@L> <callee:Precedence8> "::" "<" <targs:GenericArgsClosed> "(" <args:ExprList> ")" <sp_r:@R> =>? make_generic_call(callee, targs, args, sp_l, sp_r),
-    <sp_l:@L> <callee:Precedence8> "::" "<" <targs:GenericArgsClosed> "(" ")" <sp_r:@R> =>? make_generic_call(callee, targs, vec![], sp_l, sp_r),
-    <sp_l:@L> <callee:Precedence8> "::" "<" <targs:GenericArgsClosed> "（" <args:ExprList> "）" <sp_r:@R> =>? make_generic_call(callee, targs, args, sp_l, sp_r),
-    <sp_l:@L> <callee:Precedence8> "::" "<" <targs:GenericArgsClosed> "（" "）" <sp_r:@R> =>? make_generic_call(callee, targs, vec![], sp_l, sp_r),
-    <sp_l:@L> <base:Precedence8> "::" <method:MethodIdentifier> <sp_r:@R> => {
-        // Static method call: Type::method parsed as a field access for now
-        // The codegen layer will convert this to the appropriate static method call
-        AstNode::FieldAccessExpr(FieldAccessExpression {
-            object: Box::new(base),
-            field: format!("::{}",  method),  // Mark as static method with :: prefix
-            span: Span::new(sp_l, sp_r),
-        })
-    },
-    <sp_l:@L> <base:Precedence8> "." <field:MemberFieldIdentifier> <sp_r:@R> => {
-        AstNode::FieldAccessExpr(FieldAccessExpression {
-            object: Box::new(base),
-            field,
-            span: Span::new(sp_l, sp_r),
-        })
-    },
-    <sp_l:@L> <base:Precedence8> "." <idx:IntegerText> <sp_r:@R> => {
-        AstNode::FieldAccessExpr(FieldAccessExpression {
-            object: Box::new(base),
-            field: idx.to_string(),
-            span: Span::new(sp_l, sp_r),
-        })
-    },
-    <sp_l:@L> <base:Precedence8> "." <pair:FloatText> <sp_r:@R> =>? {
+    // Explicit generic turbofish call: `最大::<整数>(3, 5)`
+    <sp_l:@L> <callee:Precedence8> "::" "<" <targs:GenericArgsClosed> "(" <args:ExprList?> ")" <sp_r:@R> =>?
+        make_generic_call(callee, targs, args.unwrap_or_default(), sp_l, sp_r),
+    <sp_l:@L> <base:Precedence8> "." <field:MemberFieldIdentifier> <sp_r:@R> => AstNode::FieldAccessExpr(FieldAccessExpression {
+        object: Box::new(base),
+        field,
+        span: Span::new(sp_l, sp_r),
+    }),
+    <sp_l:@L> <base:Precedence8> "." <idx:IntLit> <sp_r:@R> => AstNode::FieldAccessExpr(FieldAccessExpression {
+        object: Box::new(base),
+        field: idx,
+        span: Span::new(sp_l, sp_r),
+    }),
+    <sp_l:@L> <base:Precedence8> "." <pair:FloatLit> <sp_r:@R> =>? {
         if let Some((a, b)) = pair.split_once('.') {
             if a.chars().all(|c| c.is_ascii_digit()) && b.chars().all(|c| c.is_ascii_digit()) {
                 let first = AstNode::FieldAccessExpr(FieldAccessExpression {
@@ -1766,14 +1233,12 @@ Precedence8: AstNode = {
             error: "元组下标访问必须是整数索引（例如 .0 或 .0.1）",
         })
     },
-    <sp_l:@L> <array:Precedence8> "[" <index:Expr> "]" <sp_r:@R> => {
-        AstNode::IndexExpr(ArrayAccessExpression {
-            array: Box::new(array),
-            index: Box::new(index),
-            span: Span::new(sp_l, sp_r),
-        })
-    },
-    // 数组切片：`arr[起..止]` / `arr[..止]` / `arr[起..]` / `arr[..]` / `arr[起 到 止]` / `arr[起 直到 止]`
+    <sp_l:@L> <array:Precedence8> "[" <index:Expr> "]" <sp_r:@R> => AstNode::IndexExpr(ArrayAccessExpression {
+        array: Box::new(array),
+        index: Box::new(index),
+        span: Span::new(sp_l, sp_r),
+    }),
+    // Array slicing
     <sp_l:@L> <array:Precedence8> "[" <start:Expr> ".." <end:Expr> "]" <sp_r:@R> => AstNode::SliceExpr(ArraySliceExpression {
         array: Box::new(array),
         start: Some(Box::new(start)),
@@ -1820,24 +1285,13 @@ Precedence8: AstNode = {
         expression: Box::new(expr),
         span: Span::new(sp_l, sp_r),
     }),
-    <sp_l:@L> <expr:Precedence8> "？" <sp_r:@R> => AstNode::TryPropagateExpr(TryPropagateExpression {
-        expression: Box::new(expr),
-        span: Span::new(sp_l, sp_r),
-    }),
-    <sp_l:@L> // 定长数组构造：数组<类型>(个数)。长度运行期才知道时用它，
-    // 字面量 [a,b,c] 只能写死元素。
-    <arr_type:ArrayTypeConstructor> "(" <length:Expr> ")" <sp_r:@R> => AstNode::ArrayNewExpr(ArrayCreateExpression {
+    // Array / channel constructor expressions: `数组<T>(n)`, `数组<T>()`, `通道<T>(cap)`, `通道<T>()`
+    <sp_l:@L> <arr_type:ArrayTypeConstructor> "(" <length:Expr> ")" <sp_r:@R> => AstNode::ArrayNewExpr(ArrayCreateExpression {
         element_type: arr_type,
         length: Box::new(length),
         span: Span::new(sp_l, sp_r),
     }),
-    <sp_l:@L> <arr_type:ArrayTypeConstructor> "（" <length:Expr> "）" <sp_r:@R> => AstNode::ArrayNewExpr(ArrayCreateExpression {
-        element_type: arr_type,
-        length: Box::new(length),
-        span: Span::new(sp_l, sp_r),
-    }),
-    <sp_l:@L> // 空数组：数组<类型>() —— 长度 0，配 `.添加(x)` / `.弹出()` 当动态序列用。
-    <arr_type:ArrayTypeConstructor> <lp:@L> "(" ")" <sp_r:@R> => AstNode::ArrayNewExpr(ArrayCreateExpression {
+    <sp_l:@L> <arr_type:ArrayTypeConstructor> <lp:@L> "(" ")" <sp_r:@R> => AstNode::ArrayNewExpr(ArrayCreateExpression {
         element_type: arr_type,
         length: Box::new(AstNode::LiteralExpr(LiteralExpression {
             value: LiteralValue::Int(0),
@@ -1845,16 +1299,7 @@ Precedence8: AstNode = {
         })),
         span: Span::new(sp_l, sp_r),
     }),
-    <sp_l:@L> <arr_type:ArrayTypeConstructor> <lp:@L> "（" "）" <sp_r:@R> => AstNode::ArrayNewExpr(ArrayCreateExpression {
-        element_type: arr_type,
-        length: Box::new(AstNode::LiteralExpr(LiteralExpression {
-            value: LiteralValue::Int(0),
-            span: Span::new(lp, sp_r),
-        })),
-        span: Span::new(sp_l, sp_r),
-    }),
-    <sp_l:@L> // 通道类型构造器：通道<类型>() or 通道<类型>(容量)
-    <channel_type:ChannelTypeConstructor> "(" ")" <sp_r:@R> => AstNode::ChannelNewExpr(ChannelCreateExpression {
+    <sp_l:@L> <channel_type:ChannelTypeConstructor> "(" ")" <sp_r:@R> => AstNode::ChannelNewExpr(ChannelCreateExpression {
         element_type: channel_type.unwrap_channel_element(),
         capacity: None,
         span: Span::new(sp_l, sp_r),
@@ -1864,17 +1309,9 @@ Precedence8: AstNode = {
         capacity: Some(Box::new(capacity)),
         span: Span::new(sp_l, sp_r),
     }),
-    <sp_l:@L> <channel_type:ChannelTypeConstructor> "（" "）" <sp_r:@R> => AstNode::ChannelNewExpr(ChannelCreateExpression {
-        element_type: channel_type.unwrap_channel_element(),
-        capacity: None,
-        span: Span::new(sp_l, sp_r),
-    }),
-    <sp_l:@L> <channel_type:ChannelTypeConstructor> "（" <capacity:Expr> "）" <sp_r:@R> => AstNode::ChannelNewExpr(ChannelCreateExpression {
-        element_type: channel_type.unwrap_channel_element(),
-        capacity: Some(Box::new(capacity)),
-        span: Span::new(sp_l, sp_r),
-    }),
-    <sp_l:@L> <callee:Precedence8> "(" <args:ExprList> ")" <sp_r:@R> => {
+    // Function / method / indirect calls
+    <sp_l:@L> <callee:Precedence8> "(" <args:ExprList?> ")" <sp_r:@R> => {
+        let args = args.unwrap_or_default();
         match callee {
             AstNode::IdentExpr(ident) => AstNode::CallExpr(FunctionCallExpression {
                 module_qualifier: None,
@@ -1883,94 +1320,15 @@ Precedence8: AstNode = {
                 arguments: args,
                 span: Span::new(sp_l, sp_r),
             }),
-            AstNode::FieldAccessExpr(field_access) => {
-                // 统一解析为方法调用，让 codegen 层根据上下文区分是模块调用还是方法调用
-                AstNode::MethodCallExpr(MethodCallExpression {
-                    object: field_access.object,
-                    method_name: field_access.field,
-                    arguments: args,
-                    span: Span::new(sp_l, sp_r),
-                })
-            },
-            _ => AstNode::IndirectCallExpr(IndirectCallExpression {
-                callee: Box::new(callee),
+            AstNode::FieldAccessExpr(field_access) => AstNode::MethodCallExpr(MethodCallExpression {
+                object: field_access.object,
+                method_name: field_access.field,
                 arguments: args,
                 span: Span::new(sp_l, sp_r),
             }),
-        }
-    },
-    <sp_l:@L> <callee:Precedence8> "(" ")" <sp_r:@R> => {
-        match callee {
-            AstNode::IdentExpr(ident) => AstNode::CallExpr(FunctionCallExpression {
-                module_qualifier: None,
-                callee: ident.name,
-                type_arguments: vec![],
-                arguments: vec![],
-                span: Span::new(sp_l, sp_r),
-            }),
-            AstNode::FieldAccessExpr(field_access) => {
-                // 统一解析为方法调用，让 codegen 层根据上下文区分是模块调用还是方法调用
-                AstNode::MethodCallExpr(MethodCallExpression {
-                    object: field_access.object,
-                    method_name: field_access.field,
-                    arguments: vec![],
-                    span: Span::new(sp_l, sp_r),
-                })
-            },
-            _ => AstNode::IndirectCallExpr(IndirectCallExpression {
-                callee: Box::new(callee),
-                arguments: vec![],
-                span: Span::new(sp_l, sp_r),
-            }),
-        }
-    },
-    <sp_l:@L> // 中文括号版本
-    <callee:Precedence8> "（" <args:ExprList> "）" <sp_r:@R> => {
-        match callee {
-            AstNode::IdentExpr(ident) => AstNode::CallExpr(FunctionCallExpression {
-                module_qualifier: None,
-                callee: ident.name,
-                type_arguments: vec![],
-                arguments: args,
-                span: Span::new(sp_l, sp_r),
-            }),
-            AstNode::FieldAccessExpr(field_access) => {
-                // 统一解析为方法调用，让 codegen 层根据上下文区分是模块调用还是方法调用
-                AstNode::MethodCallExpr(MethodCallExpression {
-                    object: field_access.object,
-                    method_name: field_access.field,
-                    arguments: args,
-                    span: Span::new(sp_l, sp_r),
-                })
-            },
             _ => AstNode::IndirectCallExpr(IndirectCallExpression {
                 callee: Box::new(callee),
                 arguments: args,
-                span: Span::new(sp_l, sp_r),
-            }),
-        }
-    },
-    <sp_l:@L> <callee:Precedence8> "（" "）" <sp_r:@R> => {
-        match callee {
-            AstNode::IdentExpr(ident) => AstNode::CallExpr(FunctionCallExpression {
-                module_qualifier: None,
-                callee: ident.name,
-                type_arguments: vec![],
-                arguments: vec![],
-                span: Span::new(sp_l, sp_r),
-            }),
-            AstNode::FieldAccessExpr(field_access) => {
-                // 统一解析为方法调用，让 codegen 层根据上下文区分是模块调用还是方法调用
-                AstNode::MethodCallExpr(MethodCallExpression {
-                    object: field_access.object,
-                    method_name: field_access.field,
-                    arguments: vec![],
-                    span: Span::new(sp_l, sp_r),
-                })
-            },
-            _ => AstNode::IndirectCallExpr(IndirectCallExpression {
-                callee: Box::new(callee),
-                arguments: vec![],
                 span: Span::new(sp_l, sp_r),
             }),
         }
@@ -1978,8 +1336,6 @@ Precedence8: AstNode = {
     UnaryPrefix,
 };
 
-// Unary prefix operators: & (address-of) and * (dereference)
-// 词形 取地址/解引用 2026-08 删除 —— 语料零使用，符号形保留
 UnaryPrefix: AstNode = {
     <sp_l:@L> "&" <expr:UnaryPrefix> <sp_r:@R> => AstNode::AddrOfExpr(AddressOfExpression {
         expression: Box::new(expr),
@@ -1992,11 +1348,6 @@ UnaryPrefix: AstNode = {
     Primary,
 };
 
-// Primary expressions (literals, identifiers, parenthesized expressions)
-// Note: Struct literals are parsed in Atom within parentheses to avoid ambiguity
-// with blocks in control flow statements. To use struct literals as expressions,
-// Struct literals require parentheses to avoid ambiguity with blocks
-// Syntax: (结构体名 { 字段: 值 }) or （结构体名 { 字段: 值 }）
 Primary: AstNode = {
     <sp_l:@L> <name:Identifier> <sp_r:@R> => AstNode::IdentExpr(IdentifierExpression {
         name,
@@ -2005,106 +1356,71 @@ Primary: AstNode = {
     Atom,
 };
 
-// Atomic expressions - the lowest level
-// Struct literals can use: 新建 结构体名 { 字段: 值 } or parentheses for backwards compatibility
 Atom: AstNode = {
     BooleanLiteral,
     IntegerLiteral,
     FloatLiteral,
     StringLiteral,
-    FormatStringLiteral,
+    InterpStringLiteral,
     CharLiteral,
     ArrayLiteral,
-    // Parenthesized expressions
     "(" <Expr> ")",
-    "（" <Expr> "）",
-    // Lightweight tuple literals (2+ elements): `(a, b)` / `(a, b, c)`
+    // Lightweight tuple literals (2+ elements): `(a, b)`
     <sp_l:@L> "(" <first:Expr> "," <rest:Comma<Expr>> ")" <sp_r:@R> => {
         let mut elements = vec![first];
         elements.extend(rest);
-        AstNode::TupleLiteralExpr(TupleLiteralExpression { elements, span: Span::new(sp_l, sp_r) })
+        AstNode::TupleLiteralExpr(TupleLiteralExpression {
+            elements,
+            span: Span::new(sp_l, sp_r),
+        })
     },
-    <sp_l:@L> "(" <first:Expr> "，" <rest:Comma<Expr>> ")" <sp_r:@R> => {
-        let mut elements = vec![first];
-        elements.extend(rest);
-        AstNode::TupleLiteralExpr(TupleLiteralExpression { elements, span: Span::new(sp_l, sp_r) })
-    },
-    <sp_l:@L> "（" <first:Expr> "," <rest:Comma<Expr>> "）" <sp_r:@R> => {
-        let mut elements = vec![first];
-        elements.extend(rest);
-        AstNode::TupleLiteralExpr(TupleLiteralExpression { elements, span: Span::new(sp_l, sp_r) })
-    },
-    <sp_l:@L> "（" <first:Expr> "，" <rest:Comma<Expr>> "）" <sp_r:@R> => {
-        let mut elements = vec![first];
-        elements.extend(rest);
-        AstNode::TupleLiteralExpr(TupleLiteralExpression { elements, span: Span::new(sp_l, sp_r) })
-    },
-    <sp_l:@L> // Struct literals with 新建 keyword (preferred syntax)
-    "新建" <name:Identifier> "{" <fields:StructFieldValueList> "}" <sp_r:@R> => AstNode::StructInitExpr(StructLiteralExpression {
+    // Struct / container construction with `新建`
+    // Uses `TypeName` (`Ident`, matching `Type` declarations) so contextual `"取"` cannot follow `"新建"`
+    // ambiguously inside `遍历 新建 取 x { ... }`.
+    <sp_l:@L> "新建" <name:TypeName> "{" <fields:StructFieldValueList?> "}" <sp_r:@R> => AstNode::StructInitExpr(StructLiteralExpression {
         struct_name: name,
         type_arguments: vec![],
-        fields,
+        fields: fields.unwrap_or_default(),
         spread_base: None,
         span: Span::new(sp_l, sp_r),
     }),
-    <sp_l:@L> "新建" <pkg:Identifier> "." <name:Identifier> "{" <fields:StructFieldValueList> "}" <sp_r:@R> => AstNode::StructInitExpr(StructLiteralExpression {
+    <sp_l:@L> "新建" <pkg:TypeName> "." <name:TypeName> "{" <fields:StructFieldValueList?> "}" <sp_r:@R> => AstNode::StructInitExpr(StructLiteralExpression {
         struct_name: format!("{}.{}", pkg, name),
         type_arguments: vec![],
-        fields,
+        fields: fields.unwrap_or_default(),
         spread_base: None,
         span: Span::new(sp_l, sp_r),
     }),
-    <sp_l:@L> "新建" <pkg:Identifier> "." <name:Identifier> "{" "}" <sp_r:@R> => AstNode::StructInitExpr(StructLiteralExpression {
-        struct_name: format!("{}.{}", pkg, name),
-        type_arguments: vec![],
-        fields: vec![],
-        spread_base: None,
-        span: Span::new(sp_l, sp_r),
-    }),
-    <sp_l:@L> "新建" <pkg:Identifier> "." <name:Identifier> "{" ".." <base:Expr> <fields:("," <StructFieldValue>)*> "}" <sp_r:@R> => AstNode::StructInitExpr(StructLiteralExpression {
+    <sp_l:@L> "新建" <pkg:TypeName> "." <name:TypeName> "{" ".." <base:Expr> <fields:("," <StructFieldValue>)*> "}" <sp_r:@R> => AstNode::StructInitExpr(StructLiteralExpression {
         struct_name: format!("{}.{}", pkg, name),
         type_arguments: vec![],
         fields,
         spread_base: Some(Box::new(base)),
         span: Span::new(sp_l, sp_r),
     }),
-    <sp_l:@L> // spread 更新：新建 名 { ..基, 字段: 值, … } —— 基后可选跟若干覆写字段。
-    // `..` 仅在 ForTarget 位构成区间，普通 Expr 不含 `..`，故此处 `{ ..` 无 LR 冲突。
-    "新建" <name:Identifier> "{" ".." <base:Expr> <fields:("," <StructFieldValue>)*> "}" <sp_r:@R> => AstNode::StructInitExpr(StructLiteralExpression {
+    <sp_l:@L> "新建" <name:TypeName> "{" ".." <base:Expr> <fields:("," <StructFieldValue>)*> "}" <sp_r:@R> => AstNode::StructInitExpr(StructLiteralExpression {
         struct_name: name,
         type_arguments: vec![],
         fields,
         spread_base: Some(Box::new(base)),
         span: Span::new(sp_l, sp_r),
     }),
-    <sp_l:@L> // 泛型结构体字面量（新建 形态）：新建 对<整数> { 左: 1, 右: 2 } / 新建 盒装<对<整数>> { ... }
-    "新建" <name:Identifier> "<" <targs:GenericArgsClosed> "{" <fields:StructFieldValueList> "}" <sp_r:@R> => AstNode::StructInitExpr(StructLiteralExpression {
+    <sp_l:@L> "新建" <name:TypeName> "<" <targs:GenericArgsClosed> "{" <fields:StructFieldValueList> "}" <sp_r:@R> => AstNode::StructInitExpr(StructLiteralExpression {
         struct_name: name,
         type_arguments: targs,
         fields,
         spread_base: None,
         span: Span::new(sp_l, sp_r),
     }),
-    <sp_l:@L> "新建" <name:Identifier> "<" <targs:GenericArgsClosed> "{" "}" <sp_r:@R> =>
+    <sp_l:@L> "新建" <name:TypeName> "<" <targs:GenericArgsClosed> "{" "}" <sp_r:@R> =>
         generic_empty_brace_expr(name, targs, Span::new(sp_l, sp_r)),
-    <sp_l:@L> // 泛型字典字面量：新建 字典<K, V> { 键 => 值, ... }
-    "新建" <name:Identifier> "<" <targs:GenericArgsClosed> "{" <entries:DictEntryList> "}" <sp_r:@R> =>?
+    <sp_l:@L> "新建" <name:TypeName> "<" <targs:GenericArgsClosed> "{" <entries:DictEntryList> "}" <sp_r:@R> =>?
         generic_dict_create_expr(name, targs, entries, Span::new(sp_l, sp_r))
             .map_err(|error| lalrpop_util::ParseError::User { error }),
-    <sp_l:@L> // 泛型字典空构造：新建 字典<K, V>() / 新建 字典<K, V>（）
-    "新建" <name:Identifier> "<" <targs:GenericArgsClosed> "(" ")" <sp_r:@R> =>?
+    <sp_l:@L> "新建" <name:TypeName> "<" <targs:GenericArgsClosed> "(" ")" <sp_r:@R> =>?
         generic_dict_create_expr(name, targs, vec![], Span::new(sp_l, sp_r))
             .map_err(|error| lalrpop_util::ParseError::User { error }),
-    <sp_l:@L> "新建" <name:Identifier> "<" <targs:GenericArgsClosed> "（" "）" <sp_r:@R> =>?
-        generic_dict_create_expr(name, targs, vec![], Span::new(sp_l, sp_r))
-            .map_err(|error| lalrpop_util::ParseError::User { error }),
-    <sp_l:@L> // 统一容器构造风格：新建 数组<T>() / 新建 数组<T>(个数)（与裸 数组<T>() 等价）
-    "新建" <arr_type:ArrayTypeConstructor> "(" <length:Expr> ")" <sp_r:@R> => AstNode::ArrayNewExpr(ArrayCreateExpression {
-        element_type: arr_type,
-        length: Box::new(length),
-        span: Span::new(sp_l, sp_r),
-    }),
-    <sp_l:@L> "新建" <arr_type:ArrayTypeConstructor> "（" <length:Expr> "）" <sp_r:@R> => AstNode::ArrayNewExpr(ArrayCreateExpression {
+    <sp_l:@L> "新建" <arr_type:ArrayTypeConstructor> "(" <length:Expr> ")" <sp_r:@R> => AstNode::ArrayNewExpr(ArrayCreateExpression {
         element_type: arr_type,
         length: Box::new(length),
         span: Span::new(sp_l, sp_r),
@@ -2117,16 +1433,7 @@ Atom: AstNode = {
         })),
         span: Span::new(sp_l, sp_r),
     }),
-    <sp_l:@L> "新建" <arr_type:ArrayTypeConstructor> <lp:@L> "（" "）" <sp_r:@R> => AstNode::ArrayNewExpr(ArrayCreateExpression {
-        element_type: arr_type,
-        length: Box::new(AstNode::LiteralExpr(LiteralExpression {
-            value: LiteralValue::Int(0),
-            span: Span::new(lp, sp_r),
-        })),
-        span: Span::new(sp_l, sp_r),
-    }),
-    <sp_l:@L> // 统一容器构造风格：新建 通道<T>() / 新建 通道<T>(容量)（与裸 通道<T>() 等价）
-    "新建" <channel_type:ChannelTypeConstructor> "(" ")" <sp_r:@R> => AstNode::ChannelNewExpr(ChannelCreateExpression {
+    <sp_l:@L> "新建" <channel_type:ChannelTypeConstructor> "(" ")" <sp_r:@R> => AstNode::ChannelNewExpr(ChannelCreateExpression {
         element_type: channel_type.unwrap_channel_element(),
         capacity: None,
         span: Span::new(sp_l, sp_r),
@@ -2136,106 +1443,48 @@ Atom: AstNode = {
         capacity: Some(Box::new(capacity)),
         span: Span::new(sp_l, sp_r),
     }),
-    <sp_l:@L> "新建" <channel_type:ChannelTypeConstructor> "（" "）" <sp_r:@R> => AstNode::ChannelNewExpr(ChannelCreateExpression {
-        element_type: channel_type.unwrap_channel_element(),
-        capacity: None,
-        span: Span::new(sp_l, sp_r),
-    }),
-    <sp_l:@L> "新建" <channel_type:ChannelTypeConstructor> "（" <capacity:Expr> "）" <sp_r:@R> => AstNode::ChannelNewExpr(ChannelCreateExpression {
-        element_type: channel_type.unwrap_channel_element(),
-        capacity: Some(Box::new(capacity)),
-        span: Span::new(sp_l, sp_r),
-    }),
-    <sp_l:@L> "新建" <name:Identifier> "{" "}" <sp_r:@R> => AstNode::StructInitExpr(StructLiteralExpression {
-        struct_name: name,
-        type_arguments: vec![],
-        fields: vec![],
-        spread_base: None,
-        span: Span::new(sp_l, sp_r),
-    }),
-    // 括号结构体字面量 (名 { ... }) 已删除 —— 统一用 新建 名 { ... }。
-    // 删除原因：括号形式语义不直观（看着像普通括号表达式）；新建 一词自带语义。
 };
 
-// 闭包表达式: 闭包 [捕获列表]? (参数列表) : 返回类型 { 函数体 }
-// 捕获列表用于弱捕获标注：`闭包 [弱 自身] {...}` —— 打破 self.回调=闭包{self} 引用环。
+// 闭包表达式
 ClosureBody: Vec<AstNode> = {
     <body:Block> => body,
     <sp_l:@L> "=>" <expr:Precedence1> <sp_r:@R> => make_arrow_body(expr, Span::new(sp_l, sp_r)),
 };
 
 ClosureExpression: AstNode = {
-    <sp_l:@L> "闭包" "(" <params:ParameterList> ")" ":" <return_type:Type> <body:ClosureBody> <sp_r:@R> => AstNode::ClosureExpr(ClosureExpression {
-        parameters: params,
+    <sp_l:@L> "闭包" "(" <params:ParameterList?> ")" ":" <return_type:Type> <body:ClosureBody> <sp_r:@R> => AstNode::ClosureExpr(ClosureExpression {
+        parameters: params.unwrap_or_default(),
         return_type: Some(return_type),
         body,
         captures: vec![],
         weak_captures: vec![],
         span: Span::new(sp_l, sp_r),
     }),
-    <sp_l:@L> "闭包" "(" <params:ParameterList> ")" <body:ClosureBody> <sp_r:@R> => AstNode::ClosureExpr(ClosureExpression {
-        parameters: params,
+    <sp_l:@L> "闭包" "(" <params:ParameterList?> ")" <body:ClosureBody> <sp_r:@R> => AstNode::ClosureExpr(ClosureExpression {
+        parameters: params.unwrap_or_default(),
         return_type: None,
         body,
         captures: vec![],
         weak_captures: vec![],
         span: Span::new(sp_l, sp_r),
     }),
-    <sp_l:@L> "闭包" "(" ")" ":" <return_type:Type> <body:ClosureBody> <sp_r:@R> => AstNode::ClosureExpr(ClosureExpression {
-        parameters: vec![],
-        return_type: Some(return_type),
-        body,
-        captures: vec![],
-        weak_captures: vec![],
-        span: Span::new(sp_l, sp_r),
-    }),
-    <sp_l:@L> "闭包" "(" ")" <body:ClosureBody> <sp_r:@R> => AstNode::ClosureExpr(ClosureExpression {
-        parameters: vec![],
-        return_type: None,
-        body,
-        captures: vec![],
-        weak_captures: vec![],
-        span: Span::new(sp_l, sp_r),
-    }),
-    <sp_l:@L> // ── 带捕获列表的形式（[弱 x, ...]）──
-    // 任务 B（函数字面量 函数(...){...} 作 闭包 同义词）已尝试但放弃：
-    // 在语句位 `函数` 既可开始函数/方法声明（需先把空 Visibility 归约），又会开始
-    // 闭包表达式（直接移进 `函数`），构成 LR(1) 无法消解的 shift/reduce 冲突
-    // （lalrpop 报 “reduce to a `Visibility` but we can also shift”）。故只交付任务 A。
-    "闭包" <caps:CaptureList> "(" <params:ParameterList> ")" ":" <return_type:Type> <body:ClosureBody> <sp_r:@R> => AstNode::ClosureExpr(ClosureExpression {
-        parameters: params,
+    <sp_l:@L> "闭包" <caps:CaptureList> "(" <params:ParameterList?> ")" ":" <return_type:Type> <body:ClosureBody> <sp_r:@R> => AstNode::ClosureExpr(ClosureExpression {
+        parameters: params.unwrap_or_default(),
         return_type: Some(return_type),
         body,
         captures: vec![],
         weak_captures: caps,
         span: Span::new(sp_l, sp_r),
     }),
-    <sp_l:@L> "闭包" <caps:CaptureList> "(" <params:ParameterList> ")" <body:ClosureBody> <sp_r:@R> => AstNode::ClosureExpr(ClosureExpression {
-        parameters: params,
+    <sp_l:@L> "闭包" <caps:CaptureList> "(" <params:ParameterList?> ")" <body:ClosureBody> <sp_r:@R> => AstNode::ClosureExpr(ClosureExpression {
+        parameters: params.unwrap_or_default(),
         return_type: None,
         body,
         captures: vec![],
         weak_captures: caps,
         span: Span::new(sp_l, sp_r),
     }),
-    <sp_l:@L> "闭包" <caps:CaptureList> "(" ")" ":" <return_type:Type> <body:ClosureBody> <sp_r:@R> => AstNode::ClosureExpr(ClosureExpression {
-        parameters: vec![],
-        return_type: Some(return_type),
-        body,
-        captures: vec![],
-        weak_captures: caps,
-        span: Span::new(sp_l, sp_r),
-    }),
-    <sp_l:@L> "闭包" <caps:CaptureList> "(" ")" <body:ClosureBody> <sp_r:@R> => AstNode::ClosureExpr(ClosureExpression {
-        parameters: vec![],
-        return_type: None,
-        body,
-        captures: vec![],
-        weak_captures: caps,
-        span: Span::new(sp_l, sp_r),
-    }),
-    <sp_l:@L> // 无参、仅捕获列表：闭包 [弱 按钮] { 按钮.响应(); }
-    "闭包" <caps:CaptureList> <body:Block> <sp_r:@R> => AstNode::ClosureExpr(ClosureExpression {
+    <sp_l:@L> "闭包" <caps:CaptureList> <body:Block> <sp_r:@R> => AstNode::ClosureExpr(ClosureExpression {
         parameters: vec![],
         return_type: None,
         body,
@@ -2245,8 +1494,6 @@ ClosureExpression: AstNode = {
     }),
 };
 
-// 闭包捕获列表：`[弱 x, y, 弱 z]` —— 只返回被标注 `弱` 的变量名（弱捕获名单）。
-// 未标注 `弱` 的条目允许写出（作显式捕获文档），但不影响自动捕获行为。
 CaptureList: Vec<String> = {
     "[" <es:Comma<CaptureEntry>> "]" => es.into_iter().flatten().collect(),
 };
@@ -2256,7 +1503,7 @@ CaptureEntry: Option<String> = {
     <name:FieldIdentifier> => None,
 };
 
-// 匹配表达式: 匹配 值 { 分支... }
+// 匹配表达式
 MatchExpression: AstNode = {
     <sp_l:@L> "匹配" <value:Expr> "{" <arms:MatchArmList> "}" <sp_r:@R> => AstNode::MatchExpr(MatchExpression {
         value: Box::new(value),
@@ -2274,8 +1521,7 @@ MatchArmList: Vec<MatchArm> = {
 };
 
 MatchArmNoSep: MatchArm = {
-    <sp_l:@L> // 末分支可省略尾部逗号/分号：`匹配 x { 1 => 10, _ => 20 }`
-    <pattern:MatchPattern> "=>" <expr:Expr> <sp_r:@R> => MatchArm {
+    <sp_l:@L> <pattern:MatchPattern> "=>" <expr:Expr> <sp_r:@R> => MatchArm {
         pattern,
         guard: None,
         body: vec![AstNode::ExprStmt(ExpressionStatement {
@@ -2296,8 +1542,7 @@ MatchArmNoSep: MatchArm = {
 };
 
 MatchArm: MatchArm = {
-    <sp_l:@L> // 模式 => { 语句块 }
-    <pattern:MatchPattern> "=>" <body:Block> <sp_r:@R> => MatchArm {
+    <sp_l:@L> <pattern:MatchPattern> "=>" <body:Block> <sp_r:@R> => MatchArm {
         pattern,
         guard: None,
         body,
@@ -2309,8 +1554,7 @@ MatchArm: MatchArm = {
         body,
         span: Span::new(sp_l, sp_r),
     },
-    <sp_l:@L> // 模式 如果 守卫条件 => { 语句块 }
-    <pattern:MatchPattern> "如果" <guard:Expr> "=>" <body:Block> <sp_r:@R> => MatchArm {
+    <sp_l:@L> <pattern:MatchPattern> "如果" <guard:Expr> "=>" <body:Block> <sp_r:@R> => MatchArm {
         pattern,
         guard: Some(Box::new(guard)),
         body,
@@ -2322,8 +1566,7 @@ MatchArm: MatchArm = {
         body,
         span: Span::new(sp_l, sp_r),
     },
-    <sp_l:@L> // 模式 => 表达式;
-    <pattern:MatchPattern> "=>" <expr:Expr> ";" <sp_r:@R> => MatchArm {
+    <sp_l:@L> <pattern:MatchPattern> "=>" <expr:Expr> ";" <sp_r:@R> => MatchArm {
         pattern,
         guard: None,
         body: vec![AstNode::ExprStmt(ExpressionStatement {
@@ -2332,8 +1575,7 @@ MatchArm: MatchArm = {
         })],
         span: Span::new(sp_l, sp_r),
     },
-    <sp_l:@L> // 模式 => 表达式；
-    <pattern:MatchPattern> "=>" <expr:Expr> "；" <sp_r:@R> => MatchArm {
+    <sp_l:@L> <pattern:MatchPattern> "=>" <expr:Expr> "," <sp_r:@R> => MatchArm {
         pattern,
         guard: None,
         body: vec![AstNode::ExprStmt(ExpressionStatement {
@@ -2342,27 +1584,7 @@ MatchArm: MatchArm = {
         })],
         span: Span::new(sp_l, sp_r),
     },
-    <sp_l:@L> // 模式 => 表达式,
-    <pattern:MatchPattern> "=>" <expr:Expr> "," <sp_r:@R> => MatchArm {
-        pattern,
-        guard: None,
-        body: vec![AstNode::ExprStmt(ExpressionStatement {
-            expression: Box::new(expr),
-            span: Span::new(sp_l, sp_r),
-        })],
-        span: Span::new(sp_l, sp_r),
-    },
-    <sp_l:@L> // 带守卫的单表达式分支
-    <pattern:MatchPattern> "如果" <guard:Expr> "=>" <expr:Expr> ";" <sp_r:@R> => MatchArm {
-        pattern,
-        guard: Some(Box::new(guard)),
-        body: vec![AstNode::ExprStmt(ExpressionStatement {
-            expression: Box::new(expr),
-            span: Span::new(sp_l, sp_r),
-        })],
-        span: Span::new(sp_l, sp_r),
-    },
-    <sp_l:@L> <pattern:MatchPattern> "如果" <guard:Expr> "=>" <expr:Expr> "；" <sp_r:@R> => MatchArm {
+    <sp_l:@L> <pattern:MatchPattern> "如果" <guard:Expr> "=>" <expr:Expr> ";" <sp_r:@R> => MatchArm {
         pattern,
         guard: Some(Box::new(guard)),
         body: vec![AstNode::ExprStmt(ExpressionStatement {
@@ -2383,9 +1605,7 @@ MatchArm: MatchArm = {
 };
 
 MatchPattern: MatchPattern = {
-    // 简单模式（通配符、字面量、变量绑定）
     MatchPatternAtom,
-    // 或模式: 模式1 | 模式2
     <first:MatchPatternAtom> "|" <rest:MatchPatternOrList> => {
         let mut patterns = vec![first];
         patterns.extend(rest);
@@ -2394,8 +1614,8 @@ MatchPattern: MatchPattern = {
 };
 
 SignedIntPattern: i64 = {
-    <n:IntegerText> =>? parse_int_literal(n).map_err(|error| lalrpop_util::ParseError::User { error }),
-    "-" <n:IntegerText> =>? parse_int_literal(n).map(|v| v.wrapping_neg()).map_err(|error| lalrpop_util::ParseError::User { error }),
+    <n:IntLit> =>? parse_int_literal(&n).map_err(|error| lalrpop_util::ParseError::User { error }),
+    "-" <n:IntLit> =>? parse_int_literal(&n).map(|v| v.wrapping_neg()).map_err(|error| lalrpop_util::ParseError::User { error }),
 };
 
 MatchPatternAtom: MatchPattern = {
@@ -2416,15 +1636,14 @@ MatchPatternAtom: MatchPattern = {
         inclusive: true,
     },
     <n:SignedIntPattern> => MatchPattern::Literal(LiteralValue::Int(n)),
-    <n:FloatText> =>? Ok(MatchPattern::Literal(LiteralValue::Float(
+    <n:FloatLit> =>? Ok(MatchPattern::Literal(LiteralValue::Float(
         n.replace('_', "").parse().map_err(|_| lalrpop_util::ParseError::User {
             error: "匹配模式里的浮点数字面量无法解析",
-        })?))),
-    <s:r#""([^"\\]|\\.)*""#> => MatchPattern::Literal(LiteralValue::String(unescape_string(&s[1..s.len()-1]))),
+        })?,
+    ))),
+    <s:StringLit> => MatchPattern::Literal(LiteralValue::String(s)),
     "真" => MatchPattern::Literal(LiteralValue::Bool(true)),
     "假" => MatchPattern::Literal(LiteralValue::Bool(false)),
-    // 枚举变体解构：`圆(半径)` / `矩形(宽, 高)`（无载荷变体 `点` 走下面的裸标识符，
-    // codegen 据 scrutinee 是枚举类型把裸名当变体名解析）。
     <name:Identifier> "(" <bindings:Comma<MatchPatternAtom>> ")" => MatchPattern::EnumVariantPattern {
         enum_name: None,
         variant_name: name,
@@ -2442,6 +1661,7 @@ MatchPatternOrList: Vec<MatchPattern> = {
     },
 };
 
+// ── Literals ──
 BooleanLiteral: AstNode = {
     <sp_l:@L> "真" <sp_r:@R> => AstNode::LiteralExpr(LiteralExpression {
         value: LiteralValue::Bool(true),
@@ -2454,39 +1674,16 @@ BooleanLiteral: AstNode = {
 };
 
 IntegerLiteral: AstNode = {
-    // `=>?` 而不是 `.unwrap()`：整数字面量超出 i64 时 unwrap 是**硬崩**
-    // （workspace 设了 panic = "abort"，不是可捕获的 unwind）。
-    // `qi check 99999999999999999999` 今天就会 abort，用户看到的是一段
-    // Rust backtrace 而不是错误信息。
-    <sp_l:@L> <n:IntegerText> <sp_r:@R> =>? Ok(AstNode::LiteralExpr(LiteralExpression {
+    <sp_l:@L> <n:IntLit> <sp_r:@R> =>? Ok(AstNode::LiteralExpr(LiteralExpression {
         value: LiteralValue::Int(
-            parse_int_literal(n).map_err(|error| lalrpop_util::ParseError::User { error })?,
+            parse_int_literal(&n).map_err(|error| lalrpop_util::ParseError::User { error })?,
         ),
         span: Span::new(sp_l, sp_r),
     })),
 };
 
-// 整数字面量的三种写法。下划线只能夹在两个数字之间（`1_000`），不能打头结尾、
-// 不能连写 —— `_1` 是标识符，`1_` / `1__0` 在这里不是数字。
-// 以前 `0xFF` 会被切成 `0` 加标识符 `xFF`、`1_000` 切成 `1` 加 `_000`，
-// 两个都只能得到一条莫名其妙的「意外的标记」，所以加这三条不改变任何合法程序。
-IntegerText: &'input str = {
-    <n:r"[0-9]+(_[0-9]+)*"> => n,
-    <n:r"0[xX][0-9a-fA-F]+(_[0-9a-fA-F]+)*"> => n,
-    <n:r"0[bB][01]+(_[01]+)*"> => n,
-};
-
-// 浮点：`1.5`，以及科学计数法 `1e3` / `1.5e-3` / `2E+10`（结果都是 浮点数，
-// `1e3` 也不例外）。下划线规则同整数：只能夹在数字之间，指数部分也一样。
-// 不跟十六进制打架：`0xE3` 由整数那条整串吃掉（最长匹配），这条要求 e 前面
-// 全是十进制数字。
-FloatText: &'input str = {
-    <n:r"[0-9]+(_[0-9]+)*\.[0-9]+(_[0-9]+)*"> => n,
-    <n:r"[0-9]+(_[0-9]+)*(\.[0-9]+(_[0-9]+)*)?[eE][+-]?[0-9]+(_[0-9]+)*"> => n,
-};
-
 FloatLiteral: AstNode = {
-    <sp_l:@L> <n:FloatText> <sp_r:@R> =>? Ok(AstNode::LiteralExpr(LiteralExpression {
+    <sp_l:@L> <n:FloatLit> <sp_r:@R> =>? Ok(AstNode::LiteralExpr(LiteralExpression {
         value: LiteralValue::Float(n.replace('_', "").parse().map_err(|_| lalrpop_util::ParseError::User {
             error: "浮点数字面量无法解析为 64 位浮点",
         })?),
@@ -2495,51 +1692,45 @@ FloatLiteral: AstNode = {
 };
 
 StringLiteral: AstNode = {
-    <sp_l:@L> <s:r#""([^"\\]|\\.)*""#> <sp_r:@R> => AstNode::LiteralExpr(LiteralExpression {
-        value: LiteralValue::String(unescape_string(&s[1..s.len()-1])),
+    <sp_l:@L> <s:StringLit> <sp_r:@R> => AstNode::LiteralExpr(LiteralExpression {
+        value: LiteralValue::String(s),
         span: Span::new(sp_l, sp_r),
     }),
-    <sp_l:@L> // 原始字符串字面量：反引号包裹，内部**不做转义**，" 直接写、可跨行。
-    // 用于内嵌 JSON / 正则 / Windows 路径 / 模板，免去满屏 \"。
-    <s:r#"`[^`]*`"#> <sp_r:@R> => AstNode::LiteralExpr(LiteralExpression {
-        value: LiteralValue::String(s[1..s.len()-1].to_string()),
+    <sp_l:@L> <s:RawStringLit> <sp_r:@R> => AstNode::LiteralExpr(LiteralExpression {
+        value: LiteralValue::String(s),
         span: Span::new(sp_l, sp_r),
     }),
 };
 
-// Format string literal: f"text {expression} more text"
-// The regex matches f"..." with escape sequences and interpolation expressions.
-// 洞里可以有字符串 / 反引号串 / 字符字面量，其中的 `}` 和 `"` 不结束洞也不结束串：
-// f"{取(表, "}")}"、f"{比(`{"a":1}`)}" 都是一个 token（洞里的串原样交给 ExprParser）。
-FormatStringLiteral: AstNode = {
-    <sp_l:@L> <s:r#"f"([^"\\]|\\.|\{([^}"`'\\]|\\.|"([^"\\]|\\.)*"|`[^`]*`|'([^'\\]|\\.)')*\})*""#> <sp_r:@R> => {
-        let mut node = parse_format_string(&s[2..s.len()-1]);
-        if let AstNode::FormatStringExpr(ref mut f) = node {
-            f.span = Span::new(sp_l, sp_r);
-        }
-        node
-    }
+// Native arbitrarily-nested string interpolation (`"${...}"`, `“...￥{...}...”`)
+InterpPart: FormatStringPart = {
+    <t:InterpText> => FormatStringPart::Text(t),
+    InterpExprStart <e:Expr> InterpExprEnd => FormatStringPart::Expr {
+        expr: Box::new(e),
+        format: None,
+    },
+};
+
+InterpStringLiteral: AstNode = {
+    <sp_l:@L> InterpStart <parts:InterpPart*> InterpEnd <sp_r:@R> => AstNode::FormatStringExpr(FormatStringExpression {
+        parts,
+        span: Span::new(sp_l, sp_r),
+    }),
 };
 
 CharLiteral: AstNode = {
-    <sp_l:@L> // 支持普通字符 'A' 与转义字符 '\n' '\t' '\r' '\\' '\'' '\"' '\0'
-    <c:r"'([^\\']|\\.)'"> <sp_r:@R> => AstNode::LiteralExpr(LiteralExpression {
-        value: LiteralValue::Char(unescape_string(&c[1..c.len()-1]).chars().next().unwrap_or('\0')),
+    <sp_l:@L> <c:CharLit> <sp_r:@R> => AstNode::LiteralExpr(LiteralExpression {
+        value: LiteralValue::Char(c),
         span: Span::new(sp_l, sp_r),
     }),
 };
 
 ArrayLiteral: AstNode = {
-    <sp_l:@L> "[" <elements:ExprList> "]" <sp_r:@R> => AstNode::ArrayLiteralExpr(ArrayLiteralExpression {
-        elements,
-        span: Span::new(sp_l, sp_r),
-    }),
-    <sp_l:@L> "[" "]" <sp_r:@R> => AstNode::ArrayLiteralExpr(ArrayLiteralExpression {
-        elements: vec![],
+    <sp_l:@L> "[" <elements:ExprList?> "]" <sp_r:@R> => AstNode::ArrayLiteralExpr(ArrayLiteralExpression {
+        elements: elements.unwrap_or_default(),
         span: Span::new(sp_l, sp_r),
     }),
 };
-
 
 StructFieldValueList: Vec<StructFieldValue> = {
     <fields:Comma<StructFieldValue>> => fields,
@@ -2551,12 +1742,6 @@ StructFieldValue: StructFieldValue = {
         value: Box::new(value),
         span: Span::new(sp_l, sp_r),
     },
-    <sp_l:@L> <name:FieldIdentifier> "：" <value:Expr> <sp_r:@R> => StructFieldValue {
-        name,
-        value: Box::new(value),
-        span: Span::new(sp_l, sp_r),
-    },
-    // 结构体字段同名简写：`新建 用户 { 姓名, 年龄 }` ≡ `新建 用户 { 姓名: 姓名, 年龄: 年龄 }`
     <sp_l:@L> <name:Identifier> <sp_r:@R> => StructFieldValue {
         name: name.clone(),
         value: Box::new(AstNode::IdentExpr(IdentifierExpression {
@@ -2575,54 +1760,20 @@ DictEntry: (AstNode, AstNode) = {
     <k:Expr> "=>" <v:Expr> => (k, v),
 };
 
-// ParameterList is an alias for Comma<Parameter>
 ParameterList: Vec<Parameter> = {
     <params:Comma<Parameter>> => params,
 };
 
 Parameter: Parameter = {
-    <sp_l:@L> // Fix syntax - use proper colon token
-    <attrs:Annotation*> <name:FieldIdentifier> ":" <type_annotation:Type> <sp_r:@R> => Parameter {
+    <sp_l:@L> <attrs:Annotation*> <name:FieldIdentifier> ":" <type_annotation:Type> <default_value:("=" <Expr>)?> <sp_r:@R> => Parameter {
         name,
         type_annotation: Some(type_annotation),
-        default_value: None,
-        is_variadic: false,
-        annotations: attrs,
-        span: Span::new(sp_l, sp_r),
-    },
-    <sp_l:@L> <attrs:Annotation*> <name:FieldIdentifier> ":" <type_annotation:Type> "=" <default_value:Expr> <sp_r:@R> => Parameter {
-        name,
-        type_annotation: Some(type_annotation),
-        default_value: Some(Box::new(default_value)),
-        is_variadic: false,
-        annotations: attrs,
-        span: Span::new(sp_l, sp_r),
-    },
-    <sp_l:@L> <attrs:Annotation*> <name:FieldIdentifier> "：" <type_annotation:Type> <sp_r:@R> => Parameter {
-        name,
-        type_annotation: Some(type_annotation),
-        default_value: None,
-        is_variadic: false,
-        annotations: attrs,
-        span: Span::new(sp_l, sp_r),
-    },
-    <sp_l:@L> <attrs:Annotation*> <name:FieldIdentifier> "：" <type_annotation:Type> "=" <default_value:Expr> <sp_r:@R> => Parameter {
-        name,
-        type_annotation: Some(type_annotation),
-        default_value: Some(Box::new(default_value)),
+        default_value: default_value.map(Box::new),
         is_variadic: false,
         annotations: attrs,
         span: Span::new(sp_l, sp_r),
     },
     <sp_l:@L> <attrs:Annotation*> <name:FieldIdentifier> "..." ":" <type_annotation:Type> <sp_r:@R> => Parameter {
-        name,
-        type_annotation: Some(type_annotation),
-        default_value: None,
-        is_variadic: true,
-        annotations: attrs,
-        span: Span::new(sp_l, sp_r),
-    },
-    <sp_l:@L> <attrs:Annotation*> <name:FieldIdentifier> "..." "：" <type_annotation:Type> <sp_r:@R> => Parameter {
         name,
         type_annotation: Some(type_annotation),
         default_value: None,
@@ -2640,101 +1791,55 @@ Parameter: Parameter = {
     },
 };
 
-// Helper macro for comma-separated lists
 Comma<T>: Vec<T> = {
     <first:T> => vec![first],
     <first:T> "," => vec![first],
-    <first:T> "," <rest:Comma<T>> => {
-        let mut rest = rest;
-        rest.insert(0, first);
-        rest
-    },
-    <first:T> "，" => vec![first],
-    <first:T> "，" <rest:Comma<T>> => {
-        let mut rest = rest;
+    <first:T> "," <mut rest:Comma<T>> => {
         rest.insert(0, first);
         rest
     },
 };
 
-// Helper macro for semicolon-separated lists
 SemiSeparated<T>: Vec<T> = {
     <first:T> ";" => vec![first],
-    <first:T> ";" <rest:SemiSeparated<T>> => {
-        let mut rest = rest;
+    <first:T> ";" <mut rest:SemiSeparated<T>> => {
         rest.insert(0, first);
         rest
     },
-    <first:T> "；" => vec![first],
-    <first:T> "；" <rest:SemiSeparated<T>> => {
-        let mut rest = rest;
-        rest.insert(0, first);
-        rest
-    }
 };
 
 ExprList: Vec<AstNode> = {
     <exprs:Comma<Expr>> => exprs,
 };
 
-// Type = 关键字类型 | 裸自定义类型名 | 泛型用户类型（对<整数> / 盒装<字符串> …）。
-// `作为` 的转换目标只允许关键字类型（TypeKeyworded）：若允许裸 TypeName，
-// `x 作为 T < y`（比较）会把 `<` 注入 TypeName 归约的 FOLLOW，与
-// GenericUserType 的 `TypeName . "<"` 移进在 LR 表里相撞。
-// （编译器本就只支持基础类型转换；自定义类型 cast 无语义。）
+// ── Types ──
 Type: TypeNode = {
     TypeKeyworded,
     <name:TypeName> => type_node_from_name(name),
-    // 模块限定类型名：`别名.类型` / `包.类型`（如 `Web.应用` / `命令行.应用`）。
-    // 保留限定前缀交由符号表按包/别名精确消歧（跨包同名结构体互不冲突）。
     <m:TypeName> "." <name:TypeName> => TypeNode::CustomType(format!("{}.{}", m, name)),
     GenericUserType,
-    // 轻量元组类型（2 个及以上元素）：`(整数, 字符串)` / `(整数, 整数, 布尔)`
     "(" <first:Type> "," <rest:Comma<Type>> ")" => {
         let mut elems = vec![first];
         elems.extend(rest);
         TypeNode::TupleType(elems)
     },
-    "(" <first:Type> "，" <rest:Comma<Type>> ")" => {
-        let mut elems = vec![first];
-        elems.extend(rest);
-        TypeNode::TupleType(elems)
-    },
-    "（" <first:Type> "," <rest:Comma<Type>> "）" => {
-        let mut elems = vec![first];
-        elems.extend(rest);
-        TypeNode::TupleType(elems)
-    },
-    "（" <first:Type> "，" <rest:Comma<Type>> "）" => {
-        let mut elems = vec![first];
-        elems.extend(rest);
-        TypeNode::TupleType(elems)
-    },
 };
 
-// 泛型用户类型：名字<类型实参, ...>（支持任意层嵌套免敲空格：`盒装<对<整数>>`、`字典<字符串, 数组<整数>>`）
 GenericUserType: TypeNode = {
     <name:TypeName> "<" <args:GenericArgsClosed> => generic_type_node_from_name(name, args),
 };
 
-// 泛型实参列表连同闭合的 `>`（普通）或 `>>`（末实参为未闭合嵌套泛型时由外层一并吞掉 `>>`）。
-// 数学归纳：任意 N 层嵌套 `A<B<C<D<T>>>>`（token 串 `>> >>` / `>> >`）都在 LR(1) 下零冲突闭合。
+// Nested generic closing without spaces (`数组<数组<整数>>` / `字典<字符串, 数组<整数>>`)
 GenericArgsClosed: Vec<TypeNode> = {
     <last:Type> ">" => vec![last],
     <last:Type> "," ">" => vec![last],
-    <last:Type> "，" ">" => vec![last],
     <last:OpenGenericType> ">>" => vec![last],
     <first:Type> "," <mut rest:GenericArgsClosed> => {
         rest.insert(0, first);
         rest
     },
-    <first:Type> "，" <mut rest:GenericArgsClosed> => {
-        rest.insert(0, first);
-        rest
-    },
 };
 
-// 未闭合尾部 `>` 的泛型类型（仅在 `>>` 前归约，由外层泛型消耗 `>>` 一起闭合）
 OpenGenericType: TypeNode = {
     "数组" "<" <element_type:Type> => TypeNode::ArrayType(ArrayType {
         element_type: Box::new(element_type),
@@ -2744,60 +1849,21 @@ OpenGenericType: TypeNode = {
         element_type: Box::new(element_type),
     }),
     <name:TypeName> "<" <args:Comma<Type>> => generic_type_node_from_name(name, args),
-    "函数" "(" ")" ":" <return_type:OpenGenericType> => TypeNode::FnType(FunctionType {
-        parameters: vec![],
-        return_type: Box::new(return_type),
-    }),
-    "函数" "(" ")" "：" <return_type:OpenGenericType> => TypeNode::FnType(FunctionType {
-        parameters: vec![],
-        return_type: Box::new(return_type),
-    }),
-    "函数" "(" <params:FunctionTypeParameterList> ")" ":" <return_type:OpenGenericType> => TypeNode::FnType(FunctionType {
-        parameters: params,
-        return_type: Box::new(return_type),
-    }),
-    "函数" "(" <params:FunctionTypeParameterList> ")" "：" <return_type:OpenGenericType> => TypeNode::FnType(FunctionType {
-        parameters: params,
+    "函数" "(" <params:FunctionTypeParameterList?> ")" ":" <return_type:OpenGenericType> => TypeNode::FnType(FunctionType {
+        parameters: params.unwrap_or_default(),
         return_type: Box::new(return_type),
     }),
 };
 
-// 关键字开头的类型（函数/容器/基础/内建泛型），供 Type 与 `作为` 共用
 TypeKeyworded: TypeNode = {
-    "函数" "(" ")" ":" <return_type:Type> => TypeNode::FnType(FunctionType {
-        parameters: vec![],
+    "函数" "(" <params:FunctionTypeParameterList?> ")" ":" <return_type:Type> => TypeNode::FnType(FunctionType {
+        parameters: params.unwrap_or_default(),
         return_type: Box::new(return_type),
     }),
-    "函数" "(" ")" "：" <return_type:Type> => TypeNode::FnType(FunctionType {
-        parameters: vec![],
-        return_type: Box::new(return_type),
-    }),
-    "函数" "(" <params:FunctionTypeParameterList> ")" ":" <return_type:Type> => TypeNode::FnType(FunctionType {
-        parameters: params,
-        return_type: Box::new(return_type),
-    }),
-    "函数" "(" <params:FunctionTypeParameterList> ")" "：" <return_type:Type> => TypeNode::FnType(FunctionType {
-        parameters: params,
-        return_type: Box::new(return_type),
-    }),
-    // 任务 A：函数类型返回类型可省略，缺省为 空。函数(字符串) ≡ 函数(字符串): 空。
-    // 与上面带 `:`/`：` 的规则靠一格前瞻区分（下一 token 是 `:`/`：` 走带返回类型，否则走此缺省）。
-    "函数" "(" ")" => TypeNode::FnType(FunctionType {
-        parameters: vec![],
+    "函数" "(" <params:FunctionTypeParameterList?> ")" => TypeNode::FnType(FunctionType {
+        parameters: params.unwrap_or_default(),
         return_type: Box::new(TypeNode::BasicType(BasicType::Void)),
     }),
-    "函数" "(" <params:FunctionTypeParameterList> ")" => TypeNode::FnType(FunctionType {
-        parameters: params,
-        return_type: Box::new(TypeNode::BasicType(BasicType::Void)),
-    }),
-    // 2.0 起 列表/未来/结果/选项/指针 与基础类型都不再是语法关键字：裸名走
-    // TypeName，带参走 GenericUserType，映射在 ast.rs 的 type_node_from_name /
-    // generic_type_node_from_name 里。
-    //
-    // 只有 数组 和 通道 仍是终结符 —— 它们在**表达式**位置也承重
-    // （`数组<整数>(3)` 建数组、`通道<整数>()` 建通道，见 ArrayTypeConstructor /
-    // ChannelTypeConstructor），放开要改表达式文法，冲突风险不值当。
-    // 既然还是终结符，类型位置就得为它们保留这两条。
     ArrayTypeConstructor,
     ChannelTypeConstructor,
 };
@@ -2806,69 +1872,47 @@ FunctionTypeParameterList: Vec<TypeNode> = {
     <params:Comma<Type>> => params,
 };
 
-// 用于类型名称的标识符，避免与其他Identifier冲突
 TypeName: String = {
-    <id:r"[a-zA-Z_][a-zA-Z0-9_\u4e00-\u9fff]*"> => id.to_string(),
-    <id:r"[\u4e00-\u9fff][a-zA-Z0-9_\u4e00-\u9fff]*"> => id.to_string(),
+    <id:Ident> => id,
 };
 
-// 保留字由**语法终结符**独占：LALRPOP 内建词法器里字面量优先于下面这条正则，
-// 所以真正的关键字根本走不到这儿。以前这里手写了一份拒绝名单，对终结符永远
-// 不触发（死代码），对**非**终结符却会误伤 —— `模块` 就是这么被白白占掉的，
-// 语法里压根没有它。名单删掉，词表见 parser/reserved.rs，由一致性测试双向对齐。
-// 类型转换目标：2.0 起基础类型名不是关键字了，按名字映射。
 CastTargetType: TypeNode = {
     <name:TypeName> => type_node_from_name(name),
 };
 
 Identifier: String = {
-    <id:r"[a-zA-Z_][a-zA-Z0-9_\u4e00-\u9fff]*"> => id.to_string(),
-    <id:r"[\u4e00-\u9fff][a-zA-Z0-9_\u4e00-\u9fff]*"> => id.to_string(),
-    // 上下文关键字（19 个）：只在各自固定搭配里起语法作用，其余位置皆为普通标识符。
-    "新建" => "新建".to_string(),
-    "延迟" => "延迟".to_string(),
+    <id:Ident> => id,
+    // 上下文关键字（19 个）：与 reserved::CONTEXTUAL_WORDS 双向对齐
     "为" => "为".to_string(),
     "公开" => "公开".to_string(),
-    "在" => "在".to_string(),
+    "取" => "取".to_string(),
     "外部" => "外部".to_string(),
     "实现" => "实现".to_string(),
     "导出" => "导出".to_string(),
     "尝试" => "尝试".to_string(),
+    "延迟" => "延迟".to_string(),
+    "循环" => "循环".to_string(),
     "异步" => "异步".to_string(),
     "弱" => "弱".to_string(),
+    "新建" => "新建".to_string(),
     "枚举" => "枚举".to_string(),
     "特性" => "特性".to_string(),
     "类型" => "类型".to_string(),
     "结构体" => "结构体".to_string(),
     "超时" => "超时".to_string(),
     "选择" => "选择".to_string(),
+    "默认" => "默认".to_string(),
 };
 
-// 方法接收者标识符：复用普通标识符（`自身`、`自己`、`自我` 等均为普通标识符）
-ReceiverIdentifier: String = {
-    <id:Identifier> => id,
-};
-
-// FieldIdentifier allows certain remaining hard keyword tokens to be used as struct field names
 FieldIdentifier: String = {
     <id:Identifier> => id,
     "通道" => "通道".to_string(),
     "继续" => "继续".to_string(),
     "匹配" => "匹配".to_string(),
     "数组" => "数组".to_string(),
-    "默认" => "默认".to_string(),
     "最终" => "最终".to_string(),
 };
 
-// MethodIdentifier: `::` 后的方法名位置。
-// 词运算符（等于/加/减…）2026-08 从语法里删掉后已是普通标识符，不再需要逃生舱。
-MethodIdentifier: String = {
-    <id:Identifier> => id,
-};
-
-// MemberFieldIdentifier: 用于 `对象.成员` 的成员名位置。
-// 曾经在这里给 文本.等于、向量.加 这类撞词运算符的函数开逃生舱；
-// 词运算符 2026-08 删掉后它们就是普通标识符，逃生舱一并拆除。
 MemberFieldIdentifier: String = {
     <id:FieldIdentifier> => id,
 };

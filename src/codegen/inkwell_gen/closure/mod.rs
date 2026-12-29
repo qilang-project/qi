@@ -134,22 +134,42 @@ impl<'ctx> CodegenBackend<'ctx> {
         &mut self,
         c: &ClosureExpression,
     ) -> Result<(BasicValueEnum<'ctx>, QiType), String> {
+        self.emit_closure_expr_with_expected(c, None, None)
+    }
+
+    /// 带上下文期望类型的闭包表达式生成：省略参数类型注解时按 `expected_params[i]` 定型，
+    /// 否则回退 `QiType::Int`；返回类型按注解 → `expected_ret` → 闭包体推导解析。
+    pub(super) fn emit_closure_expr_with_expected(
+        &mut self,
+        c: &ClosureExpression,
+        expected_params: Option<&[QiType]>,
+        expected_ret: Option<QiType>,
+    ) -> Result<(BasicValueEnum<'ctx>, QiType), String> {
         // 参数类型/名
         let param_types: Vec<QiType> = c
             .parameters
             .iter()
-            .map(|p| {
-                p.type_annotation
-                    .as_ref()
-                    .map(|t| self.symbol.resolve_type(t))
-                    .unwrap_or(QiType::Int)
+            .enumerate()
+            .map(|(i, p)| {
+                if let Some(t) = p.type_annotation.as_ref() {
+                    self.symbol.resolve_type(t)
+                } else if let Some(exp) = expected_params
+                    .and_then(|ps| ps.get(i).copied())
+                    .filter(|t| *t != QiType::Unknown)
+                {
+                    exp
+                } else {
+                    QiType::Int
+                }
             })
             .collect();
         let param_name: Vec<String> = c.parameters.iter().map(|p| p.name.clone()).collect();
         let ret_type = if let Some(t) = c.return_type.as_ref() {
             self.symbol.resolve_type(t)
+        } else if let Some(exp_ret) = expected_ret.filter(|t| *t != QiType::Unknown) {
+            exp_ret
         } else {
-            // 无返回类型注解时自动从闭包体中的 `返回 <值>` 推导返回类型
+            // 无返回类型注解且无期望返回类型时，用推断出的 param_types 自动从闭包体中的 `返回 <值>` 推导返回类型
             // （同时覆盖单表达式箭头闭包 `=> expr` 与多语句块闭包 `{ ... 返回 v; }`）；
             // 无带值返回语句时仍默认 空，完全兼容现有无返回值闭包。
             self.infer_closure_ret_type(&c.body, &param_name, &param_types)
@@ -974,7 +994,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                 self.collect_free_idents(&a.value, params, local, out, seen);
             }
             AstNode::CallExpr(c) => {
-                // callee 也可能是被捕获的函数值变量
+                // callee 也可能是被捕获的函数值变量，或是中文属格单层方法调用（如 `客人的简介()` → 捕获 `客人`）
                 if self.var_table.contains_key(&c.callee)
                     && !params.contains(&c.callee)
                     && !local.contains(&c.callee)
@@ -982,6 +1002,16 @@ impl<'ctx> CodegenBackend<'ctx> {
                 {
                     seen.insert(c.callee.clone());
                     out.push(c.callee.clone());
+                } else if c.module_qualifier.is_none()
+                    && c.callee.contains('的')
+                    && !self.symbol.has_fn(&c.callee)
+                {
+                    if let Some((obj, _, _)) =
+                        self.symbol
+                            .resolve_possessive_method(&c.callee, c.arguments.len(), c.span)
+                    {
+                        self.collect_free_idents(&obj, params, local, out, seen);
+                    }
                 }
                 for a in &c.arguments {
                     self.collect_free_idents(a, params, local, out, seen);

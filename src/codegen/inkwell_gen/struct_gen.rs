@@ -14,6 +14,20 @@ use inkwell::values::{BasicValueEnum, PointerValue};
 use inkwell::AddressSpace;
 
 impl<'ctx> CodegenBackend<'ctx> {
+    /// Pass 0：登记所有顶层类型别名（`类型 别名 = 目标类型`）。
+    pub(super) fn register_type_aliases(&mut self, program: &Program) -> Result<(), String> {
+        for stmt in &program.statements {
+            if let AstNode::TypeAliasDecl(ta) = stmt {
+                self.symbol.register_type_alias(
+                    self.current_pkg.clone(),
+                    ta.name.clone(),
+                    ta.target.clone(),
+                )?;
+            }
+        }
+        Ok(())
+    }
+
     /// 登记所有结构体：填符号表布局 + 建 LLVM 具名 struct 类型。
     /// 第一趟：只登记结构体名字（占索引），字段类型暂空。
     /// 必须先跑完所有模块的名字登记，字段里跨模块/前向引用的结构体才能解析成 结构体(idx)。
@@ -215,6 +229,15 @@ impl<'ctx> CodegenBackend<'ctx> {
                 .instantiate_param_struct(&lit.struct_name, &args)?
         } else if let Some(idx) = self.symbol.struct_index(&lit.struct_name) {
             idx
+        } else if let Some((_, crate::parser::ast::TypeNode::GenericType(g))) =
+            self.symbol.lookup_type_alias(&lit.struct_name)
+        {
+            let args: Vec<QiType> = g
+                .type_arguments
+                .iter()
+                .map(|t| self.symbol.resolve_type(t))
+                .collect();
+            self.symbol.instantiate_param_struct(&g.base_type, &args)?
         } else if self
             .symbol
             .generic_struct_templates
@@ -311,7 +334,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                 })
                 .ok_or_else(|| format!("结构体 {} 无字段 {}", lit.struct_name, fv.name))?;
             let (mut v, vt) = self
-                .emit_expr(&fv.value)?
+                .emit_with_expected(&fv.value, Some(ftype))?
                 .ok_or_else(|| format!("字段 {} 初值无值", fv.name))?;
             if ftype.is_float() && !vt.is_float() {
                 v = self.int_to_float_val(v)?;

@@ -5,6 +5,7 @@
 //! 编译器本身不需要任何运行时或 GUI 符号。
 
 fn main() {
+    println!("cargo:rerun-if-changed=src/lexer/");
     println!("cargo:rerun-if-changed=src/parser/");
     emit_qi_stdlib_table();
     emit_version();
@@ -12,7 +13,10 @@ fn main() {
     // Process LALRPOP grammar
     // Note: This may report shift/reduce conflicts which are benign
     // See grammar.lalrpop for documentation of expected conflicts
-    match lalrpop::process_root() {
+    match lalrpop::Configuration::new()
+        .use_cargo_dir_conventions()
+        .process()
+    {
         Ok(_) => eprintln!("✓ LALRPOP grammar processed successfully"),
         Err(e) => {
             eprintln!("✗ LALRPOP processing failed!");

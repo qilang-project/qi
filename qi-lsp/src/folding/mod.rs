@@ -255,4 +255,13 @@ mod tests {
             .iter()
             .all(|f| !matches!(f.kind, Some(FoldingRangeKind::Region))));
     }
+
+    #[test]
+    fn folds_v3_loops_select_and_trait_impl() {
+        let src = "为 客人 实现 可问候 {\n    函数 问候(): 字符串 {\n        遍历 列表 取 项 {\n            只要 真 {\n                选择 {\n                    默认 => {\n                        跳出\n                    }\n                }\n            }\n        }\n        返回 \"ok\"\n    }\n}\n";
+        let r = compute_folding_ranges(src);
+        assert!(r.iter().any(|f| f.start_line == 0 && f.end_line == 13));
+        assert!(r.iter().any(|f| f.start_line == 2 && f.end_line == 10));
+        assert!(r.iter().any(|f| f.start_line == 4 && f.end_line == 8));
+    }
 }

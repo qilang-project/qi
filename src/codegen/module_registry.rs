@@ -275,10 +275,10 @@ impl ModuleRegistry {
                 ("转小写", "to_lower"),
                 ("转小写", "轉小寫"),
                 ("包含", "contains"),
-                ("开始于", "starts_with"),
-                ("开始于", "開始於"),
-                ("结束于", "ends_with"),
-                ("结束于", "結束於"),
+                ("开头是", "starts_with"),
+                ("开头是", "開頭是"),
+                ("结尾是", "ends_with"),
+                ("结尾是", "結尾是"),
                 ("等于", "equals"),
                 ("等于", "等於"),
             ],
@@ -346,16 +346,6 @@ impl ModuleRegistry {
         self.add_module_aliases(
             "测试",
             &[
-                ("断言相等_整数", "assert_eq_int"),
-                ("断言相等_整数", "斷言相等_整數"),
-                ("断言相等_浮点", "assert_eq_float"),
-                ("断言相等_字符串", "assert_eq_str"),
-                ("断言相等_字符串", "斷言相等_字串"),
-                ("断言真", "assert_true"),
-                ("断言真", "斷言真"),
-                ("断言假", "assert_false"),
-                ("断言假", "斷言假"),
-                ("断言不等_整数", "assert_ne_int"),
                 ("测试通过", "pass"),
                 ("测试通过", "測試通過"),
                 ("测试失败", "fail"),
@@ -418,8 +408,8 @@ impl ModuleRegistry {
             &[
                 ("签发", "sign"),
                 ("签发", "簽發"),
-                ("签发算法", "sign_alg"),
-                ("签发算法", "簽發演算法"),
+                ("按算法签发", "sign_alg"),
+                ("按算法签发", "按演算法簽發"),
                 ("验证", "verify"),
                 ("验证", "驗證"),
                 ("仅解码", "decode_unverified"),
@@ -482,10 +472,13 @@ impl ModuleRegistry {
         self.add_module_aliases(
             "HTTP",
             &[
-                ("获取", "get"),
-                ("发送", "post"),
-                ("更新", "put"),
-                ("删除", "delete"),
+                ("GET", "get"),
+                ("POST", "post"),
+                ("PUT", "put"),
+                ("DELETE", "delete"),
+                ("HEAD", "head"),
+                ("PATCH", "patch"),
+                ("OPTIONS", "options"),
             ],
         );
 
@@ -1648,51 +1641,51 @@ impl ModuleRegistry {
     fn register_http_module(&mut self) {
         let mut http_module = Module::new("HTTP");
 
-        // 基本 HTTP 请求方法 (使用全中文函数名)
+        // 基本 HTTP 请求方法（行业协议动词原名）
         http_module.add_function(ModuleFunction::new(
-            "获取",
+            "GET",
             "qi_http_get",
             vec!["字符串".to_string()], // URL
             "字符串",                   // 返回响应体
         ));
 
         http_module.add_function(ModuleFunction::new(
-            "发送",
+            "POST",
             "qi_http_post",
             vec!["字符串".to_string(), "字符串".to_string()], // URL, 请求体
             "字符串",                                         // 返回响应体
         ));
 
         http_module.add_function(ModuleFunction::new(
-            "更新",
+            "PUT",
             "qi_http_put",
             vec!["字符串".to_string(), "字符串".to_string()], // URL, 请求体
             "字符串",                                         // 返回响应体
         ));
 
         http_module.add_function(ModuleFunction::new(
-            "删除",
+            "DELETE",
             "qi_http_delete",
             vec!["字符串".to_string()], // URL
             "字符串",                   // 返回响应体
         ));
 
         http_module.add_function(ModuleFunction::new(
-            "请求头",
+            "HEAD",
             "qi_http_head",
             vec!["字符串".to_string()], // URL
             "字符串",                   // 返回状态信息
         ));
 
         http_module.add_function(ModuleFunction::new(
-            "修补",
+            "PATCH",
             "qi_http_patch",
             vec!["字符串".to_string(), "字符串".to_string()], // URL, 请求体
             "字符串",                                         // 返回响应体
         ));
 
         http_module.add_function(ModuleFunction::new(
-            "选项",
+            "OPTIONS",
             "qi_http_options",
             vec!["字符串".to_string()], // URL
             "字符串",                   // 返回响应体
@@ -1868,7 +1861,7 @@ impl ModuleRegistry {
         // 设置请求体 攒出来的完整请求 —— 本地 TTS 那类「POST 一段 JSON 换回
         // 一段音频」的接口只能走这条。
         http_module.add_function(ModuleFunction::new(
-            "执行请求到文件",
+            "请求保存到文件",
             "qi_http_request_execute_to_file",
             vec!["整数".to_string(), "字符串".to_string()], // 请求句柄, 落盘路径
             "整数",                                         // 返回写入字节数；负数为错误
@@ -2403,21 +2396,21 @@ impl ModuleRegistry {
             "字符串",
         ));
         llm_module.add_function(ModuleFunction::new(
-            "记流错误",
+            "__内部_记流错误",
             "qi_llm_set_stream_error",
             vec!["整数".to_string(), "字符串".to_string()],
             "整数",
         ));
 
         llm_module.add_function(ModuleFunction::new(
-            "流式磁带查",
+            "__内部_流式磁带查",
             "qi_llm_stream_tape_get",
             vec!["字符串".to_string()],
             "字符串", // {"命中":0/1,"回放":0/1,"要录":0/1,"键":"...","块":[...]}
         ));
 
         llm_module.add_function(ModuleFunction::new(
-            "流式磁带存",
+            "__内部_流式磁带存",
             "qi_llm_stream_tape_put",
             vec![
                 "字符串".to_string(), // 请求体 JSON
@@ -2435,7 +2428,7 @@ impl ModuleRegistry {
         ));
 
         llm_module.add_function(ModuleFunction::new(
-            "落账",
+            "__内部_落账",
             "qi_llm_commit",
             vec![
                 "整数".to_string(),   // 会话句柄
@@ -2449,10 +2442,8 @@ impl ModuleRegistry {
         ));
 
         // 落账的缓存版：只记 cache read / cache write 两个数，不碰历史。
-        // **没有**把这两个参数加到 落账 上 —— 那个六参签名是 ABI，已经编出去的
-        // .qi 按六参调它，加参数就是让它们全崩。理由详见 qi_llm_record_cache。
         llm_module.add_function(ModuleFunction::new(
-            "落账缓存",
+            "__内部_落账缓存",
             "qi_llm_record_cache",
             vec![
                 "整数".to_string(), // 会话句柄
@@ -2774,7 +2765,7 @@ impl ModuleRegistry {
         ));
 
         os_module.add_function(ModuleFunction::new(
-            "系统家族",
+            "系统类别",
             "qi_os_family",
             vec![],   // 无参数
             "字符串", // 返回 unix/windows
@@ -3175,7 +3166,7 @@ impl ModuleRegistry {
 
         // 音频是否正在播放
         gui_module.add_function(ModuleFunction::new(
-            "音频是否播放",
+            "音频播放中",
             "qi_gui_audio_is_playing",
             vec!["整数".to_string()],
             "整数",
@@ -3201,23 +3192,23 @@ impl ModuleRegistry {
         let s = || "字符串".to_string();
         let i = || "整数".to_string();
 
-        // 应用创建(标题,宽,高) → 句柄
+        // 创建应用(标题,宽,高) → 句柄
         gui_module.add_function(ModuleFunction::new(
-            "应用创建",
+            "创建应用",
             "qi_gui_egui_app_create",
             vec![s(), i(), i()],
             "整数",
         ));
-        // 帧开始(句柄) → 整数（1=存活，0=已关闭）
+        // 开始帧(句柄) → 整数（1=存活，0=已关闭）
         gui_module.add_function(ModuleFunction::new(
-            "帧开始",
+            "开始帧",
             "qi_gui_egui_frame_begin",
             vec![i()],
             "整数",
         ));
-        // 帧结束(句柄)
+        // 结束帧(句柄)
         gui_module.add_function(ModuleFunction::new(
-            "帧结束",
+            "结束帧",
             "qi_gui_egui_frame_end",
             vec![i()],
             "void",
@@ -3306,30 +3297,30 @@ impl ModuleRegistry {
             vec![],
             "void",
         ));
-        // 水平开始()
+        // 开始水平布局()
         gui_module.add_function(ModuleFunction::new(
-            "水平开始",
+            "开始水平布局",
             "qi_gui_egui_horizontal_begin",
             vec![],
             "void",
         ));
-        // 水平结束()
+        // 结束水平布局()
         gui_module.add_function(ModuleFunction::new(
-            "水平结束",
+            "结束水平布局",
             "qi_gui_egui_horizontal_end",
             vec![],
             "void",
         ));
-        // 分组开始(标题)
+        // 开始分组(标题)
         gui_module.add_function(ModuleFunction::new(
-            "分组开始",
+            "开始分组",
             "qi_gui_egui_group_begin",
             vec![s()],
             "void",
         ));
-        // 分组结束()
+        // 结束分组()
         gui_module.add_function(ModuleFunction::new(
-            "分组结束",
+            "结束分组",
             "qi_gui_egui_group_end",
             vec![],
             "void",
@@ -3358,28 +3349,28 @@ impl ModuleRegistry {
 
         // ── egui 第二批：容器 / 数据展示 / 外观（2026-07-17）──
         let f = || "浮点数".to_string();
-        // 滚动开始(id, 高度pt) / 滚动结束()：固定高度垂直滚动视口
+        // 开始滚动(id, 高度pt) / 结束滚动()：固定高度垂直滚动视口
         gui_module.add_function(ModuleFunction::new(
-            "滚动开始",
+            "开始滚动",
             "qi_gui_egui_scroll_begin",
             vec![s(), i()],
             "void",
         ));
         gui_module.add_function(ModuleFunction::new(
-            "滚动结束",
+            "结束滚动",
             "qi_gui_egui_scroll_end",
             vec![],
             "void",
         ));
-        // 折叠开始(标题) → 1 展开 / 0 收起；与 折叠结束() 配对
+        // 开始折叠(标题) → 1 展开 / 0 收起；与 结束折叠() 配对
         gui_module.add_function(ModuleFunction::new(
-            "折叠开始",
+            "开始折叠",
             "qi_gui_egui_collapse_begin",
             vec![s()],
             "整数",
         ));
         gui_module.add_function(ModuleFunction::new(
-            "折叠结束",
+            "结束折叠",
             "qi_gui_egui_collapse_end",
             vec![],
             "void",
@@ -5971,7 +5962,7 @@ impl ModuleRegistry {
 
         // 从指定位置开始查找
         string_module.add_function(ModuleFunction::new(
-            "查找从位置",
+            "从位置查找",
             "qi_string_find_from",
             vec![
                 "字符串".to_string(),
@@ -5991,7 +5982,7 @@ impl ModuleRegistry {
 
         // 从位置提取到末尾
         string_module.add_function(ModuleFunction::new(
-            "子串从位置",
+            "从位置取子串",
             "qi_string_substring_from",
             vec!["字符串".to_string(), "整数".to_string()],
             "字符串",
@@ -6065,7 +6056,7 @@ impl ModuleRegistry {
 
         // 按字符从指定位置取到末尾
         string_module.add_function(ModuleFunction::new(
-            "字符从位置",
+            "从位置取字符",
             "qi_string_char_from",
             vec!["字符串".to_string(), "整数".to_string()],
             "字符串",
@@ -6125,7 +6116,7 @@ impl ModuleRegistry {
 
         // 是否以某字符串开始
         string_module.add_function(ModuleFunction::new(
-            "开始于",
+            "开头是",
             "qi_string_starts_with",
             vec!["字符串".to_string(), "字符串".to_string()],
             "整数",
@@ -6133,7 +6124,7 @@ impl ModuleRegistry {
 
         // 是否以某字符串结束
         string_module.add_function(ModuleFunction::new(
-            "结束于",
+            "结尾是",
             "qi_string_ends_with",
             vec!["字符串".to_string(), "字符串".to_string()],
             "整数",
@@ -6637,7 +6628,7 @@ impl ModuleRegistry {
             "字符串",
         ));
         m.add_function(ModuleFunction::new(
-            "签发算法",
+            "按算法签发",
             "qi_jwt_sign_alg",
             vec![
                 "字符串".to_string(),
@@ -6895,59 +6886,9 @@ impl ModuleRegistry {
             .insert("标准库.压缩".to_string(), compress_module);
     }
 
-    /// 注册测试框架模块
+    /// 注册测试框架模块（现代泛型/布尔断言由纯奇语 `stdlib/测试.qi` 提供）
     fn register_test_module(&mut self) {
         let mut test_module = Module::new("测试");
-
-        test_module.add_function(ModuleFunction::new(
-            "断言相等_整数",
-            "qi_test_assert_eq_int",
-            vec!["整数".to_string(), "整数".to_string(), "字符串".to_string()],
-            "i32",
-        ));
-
-        test_module.add_function(ModuleFunction::new(
-            "断言相等_浮点",
-            "qi_test_assert_eq_float",
-            vec![
-                "浮点数".to_string(),
-                "浮点数".to_string(),
-                "字符串".to_string(),
-            ],
-            "i32",
-        ));
-
-        test_module.add_function(ModuleFunction::new(
-            "断言相等_字符串",
-            "qi_test_assert_eq_string",
-            vec![
-                "字符串".to_string(),
-                "字符串".to_string(),
-                "字符串".to_string(),
-            ],
-            "i32",
-        ));
-
-        test_module.add_function(ModuleFunction::new(
-            "断言真",
-            "qi_test_assert_true",
-            vec!["i32".to_string(), "字符串".to_string()],
-            "i32",
-        ));
-
-        test_module.add_function(ModuleFunction::new(
-            "断言假",
-            "qi_test_assert_false",
-            vec!["i32".to_string(), "字符串".to_string()],
-            "i32",
-        ));
-
-        test_module.add_function(ModuleFunction::new(
-            "断言不等_整数",
-            "qi_test_assert_ne_int",
-            vec!["整数".to_string(), "整数".to_string(), "字符串".to_string()],
-            "i32",
-        ));
 
         test_module.add_function(ModuleFunction::new(
             "测试通过",

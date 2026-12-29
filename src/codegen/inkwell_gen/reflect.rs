@@ -217,6 +217,7 @@ fn node_mentions_reflection(node: &crate::parser::ast::AstNode) -> bool {
         AstNode::WhileStmt(w) => {
             node_mentions_reflection(&w.condition) || w.body.iter().any(node_mentions_reflection)
         }
+        AstNode::LoopStmt(l) => l.body.iter().any(node_mentions_reflection),
         AstNode::ForStmt(f) => {
             node_mentions_reflection(&f.range) || f.body.iter().any(node_mentions_reflection)
         }

@@ -460,6 +460,24 @@ impl<'ctx> CodegenBackend<'ctx> {
                         call.arguments.len()
                     ));
                 }
+                // 中文属格单层方法调用兜底：`客人的简介()` / `自身的介绍()` / `文本的去空白()`
+                // 仅在同名普通函数、局部/全局变量及无限定标准库函数均未命中时生效。
+                if call.module_qualifier.is_none() && call.type_arguments.is_empty() {
+                    if let Some((obj, method, _)) = self.symbol.resolve_possessive_method(
+                        &call.callee,
+                        call.arguments.len(),
+                        call.span,
+                    ) {
+                        let mc =
+                            AstNode::MethodCallExpr(crate::parser::ast::MethodCallExpression {
+                                object: Box::new(obj),
+                                method_name: method,
+                                arguments: call.arguments.clone(),
+                                span: call.span,
+                            });
+                        return self.emit_expr(&mc);
+                    }
+                }
                 return Err(format!("未定义的函数: {}", call.callee));
             }
         };

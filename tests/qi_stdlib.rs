@@ -130,9 +130,48 @@ fn time_qi_matches_ffi_byte_for_byte() {
     compare("时间");
 }
 
+/// 标准库.测试 已升级为现代纯奇语泛型断言（断言相等<T> / 断言不等<T> / 断言为真 / 断言为假），
+/// 不再对应旧 C FFI 的 断言相等_整数 等函数；这里直接端到端验证纯奇语版标准输出与错误输出。
 #[test]
-fn test_module_qi_matches_ffi_byte_for_byte() {
-    compare("测试");
+fn test_module_pure_qi_assertions_work() {
+    if !runtime_ready() {
+        eprintln!("跳过：未找到 qi-runtime 归档");
+        return;
+    }
+    let src_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/标准库qi语料/测试.qi");
+    let out = run_qi(&src_path, None);
+    for expected in [
+        "eq_i_ok=真",
+        "eq_i_no=假",
+        "eq_f_ok=真",
+        "eq_f_no=假",
+        "eq_s_ok=真",
+        "eq_s_no=假",
+        "eq_b_ok=真",
+        "eq_b_no=假",
+        "true_ok=真",
+        "true_no=假",
+        "false_ok=真",
+        "false_no=假",
+        "ne_i_ok=真",
+        "ne_i_no=假",
+        "✅ 测试通过: 语料通过",
+        "❌ 断言失败: 期望 8, 实际 7",
+        "   消息: 差1",
+        "❌ 断言失败: 期望 乙, 实际 甲",
+        "   消息: 串差",
+        "❌ 断言失败: 期望为真, 实际为假",
+        "❌ 断言失败: 期望为假, 实际为真",
+        "❌ 断言失败: 值不应该等于 9",
+        "❌ 测试失败: 语料失败 - 示例原因",
+    ] {
+        assert!(
+            out.contains(expected),
+            "标准库.测试 缺少 `{}`，实际输出：\n{}",
+            expected,
+            out
+        );
+    }
 }
 
 #[test]

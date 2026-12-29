@@ -106,8 +106,8 @@ impl<'ctx> CodegenBackend<'ctx> {
             .map_err(|e| e.to_string())?
             .into_int_value();
 
-        let ok_variant_name = if is_result { "成" } else { "有" };
-        let err_variant_name = if is_result { "败" } else { "无" };
+        let ok_variant_name = if is_result { "成功" } else { "有" };
+        let err_variant_name = if is_result { "失败" } else { "没有" };
         let ok_v = variants
             .iter()
             .find(|v| v.name == ok_variant_name)
@@ -166,16 +166,16 @@ impl<'ctx> CodegenBackend<'ctx> {
             if is_result {
                 let src_err_v = variants
                     .iter()
-                    .find(|v| v.name == "败")
-                    .ok_or_else(|| "结果枚举缺少 败 变体".to_string())?;
+                    .find(|v| v.name == "失败")
+                    .ok_or_else(|| "结果枚举缺少 失败 变体".to_string())?;
                 let src_err_ty = *src_err_v
                     .payload
                     .first()
-                    .ok_or_else(|| "结果.败 缺少错误载荷类型".to_string())?;
+                    .ok_or_else(|| "结果.失败 缺少错误载荷类型".to_string())?;
                 let dst_err_ty = *ret_err_v
                     .payload
                     .first()
-                    .ok_or_else(|| "返回结果.败 缺少错误载荷类型".to_string())?;
+                    .ok_or_else(|| "返回结果.失败 缺少错误载荷类型".to_string())?;
                 let src_err_llvm = self
                     .llvm_basic_type(src_err_ty)
                     .ok_or_else(|| "错误载荷类型无效".to_string())?;

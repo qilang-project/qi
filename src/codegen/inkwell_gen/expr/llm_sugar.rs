@@ -1165,7 +1165,7 @@ impl<'ctx> CodegenBackend<'ctx> {
             && ei.name.starts_with("选项$")
             && ei.variant.len() == 2
             && ei.variant[0].name == "有"
-            && ei.variant[1].name == "无"
+            && ei.variant[1].name == "没有"
         {
             ei.variant[0].payload.first().copied()
         } else {
@@ -1221,7 +1221,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                 span: Default::default(),
             })),
             then_branch: vec![AstNode::ReturnStmt(ReturnStatement {
-                value: Some(Box::new(ask_id_node("无"))),
+                value: Some(Box::new(ask_id_node("没有"))),
                 span: Default::default(),
             })],
             else_branch: None,
@@ -1723,16 +1723,16 @@ impl<'ctx> CodegenBackend<'ctx> {
                 span: Default::default(),
             })),
             then_branch: vec![AstNode::ReturnStmt(ReturnStatement {
-                value: Some(Box::new(ctor("败", ask_id_node("__r")))),
+                value: Some(Box::new(ctor("失败", ask_id_node("__r")))),
                 span: Default::default(),
             })],
             else_branch: None,
             span: Default::default(),
         });
-        // 返回 成(T{…递归反序列化…});
+        // 返回 成功(T{…递归反序列化…});
         let ok_ret = AstNode::ReturnStmt(ReturnStatement {
             value: Some(Box::new(ctor(
-                "成",
+                "成功",
                 AstNode::StructInitExpr(self.ask_build_struct(idx, ask_id_node("__j"))?),
             ))),
             span: Default::default(),

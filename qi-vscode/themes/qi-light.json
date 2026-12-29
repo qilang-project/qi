@@ -22,7 +22,8 @@
     {
       "name": "Qi Keywords - Control Flow",
       "scope": [
-        "keyword.control.qi"
+        "keyword.control.qi",
+        "keyword.concurrency.qi"
       ],
       "settings": {
         "foreground": "#AF00DB",
@@ -61,10 +62,24 @@
     {
       "name": "Qi Storage Types - Collection",
       "scope": [
-        "storage.type.collection.qi"
+        "storage.type.collection.qi",
+        "entity.name.type.qi",
+        "entity.name.type.alias.qi",
+        "entity.name.type.struct.qi",
+        "entity.name.type.enum.qi",
+        "entity.name.type.trait.qi"
       ],
       "settings": {
         "foreground": "#267F99"
+      }
+    },
+    {
+      "name": "Qi Annotations",
+      "scope": [
+        "storage.type.annotation.qi"
+      ],
+      "settings": {
+        "foreground": "#795E26"
       }
     },
     {
@@ -83,10 +98,33 @@
       "name": "Qi Functions",
       "scope": [
         "entity.name.function.qi",
-        "meta.function-call.qi"
+        "meta.function-call.qi",
+        "support.function.builtin.qi",
+        "support.function.method.qi"
       ],
       "settings": {
         "foreground": "#795E26"
+      }
+    },
+    {
+      "name": "Qi Constructors & Booleans",
+      "scope": [
+        "constant.language.boolean.qi",
+        "support.function.constructor.qi"
+      ],
+      "settings": {
+        "foreground": "#0000FF",
+        "fontStyle": "bold"
+      }
+    },
+    {
+      "name": "Qi Self Receiver",
+      "scope": [
+        "variable.language.self.qi"
+      ],
+      "settings": {
+        "foreground": "#0000FF",
+        "fontStyle": "italic"
       }
     },
     {
@@ -122,7 +160,10 @@
       "name": "Qi Strings",
       "scope": [
         "string.quoted.double.qi",
-        "string.quoted.single.qi"
+        "string.quoted.double.chinese.qi",
+        "string.quoted.single.qi",
+        "string.quoted.single.chinese.qi",
+        "string.quoted.other.raw.qi"
       ],
       "settings": {
         "foreground": "#A31515"

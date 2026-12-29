@@ -21,15 +21,15 @@ pub(super) fn enum_release_name(idx: u32) -> String {
 }
 
 /// 内建参数化枚举构造子 → (模板名, 变体名, 载荷个数, 能否从参数[0]反推 T)。
-///   有(x)→选项.有(T 来自参数)   无→选项.无
-///   成(x)→结果.成(T 来自参数)   败(msg)→结果.败(字符串，msg 非 T，不能反推)
+///   有(x)→选项.有(T 来自参数)   没有→选项.没有
+///   成功(x)→结果.成功(T 来自参数)   失败(msg)→结果.失败(字符串，msg 非 T，不能反推)
 /// 返回 None 表示不是构造子名。集中一处，未来用户泛型构造子登记进同款表即可。
 pub(super) fn ctor_template(nm: &str) -> Option<(&'static str, &'static str, usize, bool)> {
     match nm {
         "有" => Some(("选项", "有", 1, true)),
-        "无" => Some(("选项", "无", 0, false)),
-        "成" => Some(("结果", "成", 1, true)),
-        "败" => Some(("结果", "败", 1, false)),
+        "没有" => Some(("选项", "没有", 0, false)),
+        "成功" => Some(("结果", "成功", 1, true)),
+        "失败" => Some(("结果", "失败", 1, false)),
         _ => None,
     }
 }
@@ -249,21 +249,35 @@ impl<'ctx> CodegenBackend<'ctx> {
 
     // ───────────────── 参数化枚举构造子（选项/结果）codegen ─────────────────
 
-    /// 识别一个表达式节点是否为内建构造子调用（裸 有(x)/无/成(x)/败(msg)）。
-    /// 返回 (构造子名, 实参)。裸 `无` 是标识符且不能被局部/全局变量遮蔽时才算构造子。
+    /// 识别一个表达式节点是否为内建构造子调用（裸 有(x)/没有/成功(x)/失败(msg)）。
+    /// 返回 (构造子名, 实参)。
+    /// - 裸 `没有` 在无同名局部/全局变量遮蔽时解析为 `选项.没有`；
+    /// - `成功(x)`/`失败(e)`/`有(x)` 仅在带括号调用且无同名可调用（`QiType::FnValue(_)`）
+    ///   局部/全局变量遮蔽时生效；非函数类型的普通标量/对象变量绝不遮蔽构造子调用。
     pub(super) fn recognize_ctor_call(&self, node: &AstNode) -> Option<(String, Vec<AstNode>)> {
         match node {
             AstNode::CallExpr(call)
-                if call.module_qualifier.is_none() && ctor_template(&call.callee).is_some() =>
+                if call.module_qualifier.is_none()
+                    && matches!(call.callee.as_str(), "有" | "成功" | "失败") =>
             {
-                Some((call.callee.clone(), call.arguments.clone()))
+                let shadowed_by_callable = self
+                    .var_table
+                    .get(&call.callee)
+                    .map(|(_, t)| *t)
+                    .or_else(|| self.global_vars.get(&call.callee).map(|(_, t)| *t))
+                    .is_some_and(|t| matches!(t, QiType::FnValue(_)));
+                if shadowed_by_callable {
+                    None
+                } else {
+                    Some((call.callee.clone(), call.arguments.clone()))
+                }
             }
             AstNode::IdentExpr(id)
-                if id.name == "无"
+                if id.name == "没有"
                     && !self.var_table.contains_key(&id.name)
                     && !self.global_vars.contains_key(&id.name) =>
             {
-                Some(("无".to_string(), Vec::new()))
+                Some(("没有".to_string(), Vec::new()))
             }
             _ => None,
         }
@@ -321,6 +335,13 @@ impl<'ctx> CodegenBackend<'ctx> {
                 .emit_generic_enum_construct(&template, &variant, &params, expected)
                 .map(Some);
         }
+        if let (Some(QiType::FnValue(fidx)), AstNode::ClosureExpr(c)) = (expected, node) {
+            if let Some(sig) = self.symbol.fn_value_sig(fidx).cloned() {
+                return self
+                    .emit_closure_expr_with_expected(c, Some(&sig.params), Some(sig.ret))
+                    .map(Some);
+            }
+        }
         if let (Some(exp_ty), AstNode::CallExpr(call)) = (expected, node) {
             if call.module_qualifier.is_none() && call.type_arguments.is_empty() {
                 let target_ty: Option<QiType> = match call.callee.as_str() {
@@ -329,7 +350,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                     "尝试询问" | "尝试JSON解码" => match exp_ty {
                         QiType::BoxedEnum(eidx) => self.symbol.enum_info(eidx).and_then(|info| {
                             if info.name.starts_with("结果$") {
-                                info.lookup_variant("成")
+                                info.lookup_variant("成功")
                                     .and_then(|v| v.payload.first().copied())
                             } else {
                                 None
@@ -562,5 +583,98 @@ impl<'ctx> CodegenBackend<'ctx> {
         self.builder.position_at_end(ret_bb);
         self.builder.build_return(None).map_err(|e| e.to_string())?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::codegen::inkwell_gen::compile_to_object;
+    use crate::config::CompilationTarget;
+    use crate::parser::Parser;
+
+    fn compile_src(src: &str) -> Result<(), String> {
+        let program = Parser::new()
+            .parse_source(src)
+            .map_err(|e| format!("parse error: {e}"))?;
+        let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let obj = tmp.path().join("test.o");
+        compile_to_object(&program, &obj, CompilationTarget::default())
+    }
+
+    #[test]
+    fn scalar_global_var_does_not_shadow_result_or_option_ctor_call() {
+        let src = r#"
+包 主程序
+
+变量 失败: 整数 = 0
+变量 成功: 整数 = 0
+变量 有: 整数 = 0
+
+函数 检查(数: 整数): 结果<整数, 字符串> {
+    如果 数 < 0 {
+        失败 = 失败 + 1
+        返回 失败("出错")
+    }
+    成功 = 成功 + 1
+    返回 成功(数)
+}
+
+函数 取值(数: 整数): 选项<整数> {
+    如果 数 == 0 {
+        返回 没有
+    }
+    有 = 有 + 1
+    返回 有(数)
+}
+
+函数 入口() {
+    匹配 检查(-1) {
+        成功(值) => 打印行(值),
+        失败(错) => 打印行(错),
+    }
+    匹配 取值(7) {
+        有(值) => 打印行(值),
+        没有 => 打印行("空"),
+    }
+}
+"#;
+        compile_src(src).expect("scalar global named 失败/成功/有 must not shadow ctor calls");
+    }
+
+    #[test]
+    fn scalar_local_var_does_not_shadow_result_ctor_call() {
+        let src = r#"
+包 主程序
+
+函数 试一试(): 结果<整数, 字符串> {
+    变量 失败: 整数 = 1
+    如果 失败 > 0 {
+        返回 失败("局部标量不遮蔽")
+    }
+    返回 成功(0)
+}
+
+函数 入口() {
+    匹配 试一试() {
+        成功(值) => 打印行(值),
+        失败(错) => 打印行(错),
+    }
+}
+"#;
+        compile_src(src).expect("scalar local named 失败 must not shadow 失败(...) ctor call");
+    }
+
+    #[test]
+    fn callable_var_still_shadows_ctor_call() {
+        let src = r#"
+包 主程序
+
+函数 入口() {
+    变量 失败: 函数(整数): 整数 = 闭包(值: 整数): 整数 => 值 + 1
+    变量 数: 整数 = 失败(41)
+    打印行(数)
+}
+"#;
+        compile_src(src).expect("FnValue local named 失败 should still shadow ctor call");
     }
 }

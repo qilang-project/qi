@@ -80,50 +80,53 @@ impl<'ctx> CodegenBackend<'ctx> {
                 // 构造/泛型结构体字面量）：先据注解期望生成，用其真实类型定槽 ——
                 // 覆盖规则②（有注解）与规则④（无注解，按参数反推实例）。
                 // 推断表达式类型 认不出这些表达式（返回 未知），必须先生成拿真实类型。
-                let init_val: Option<(inkwell::values::BasicValueEnum<'ctx>, QiType)> = match &vd
-                    .initializer
-                {
-                    Some(init)
-                        if self.recognize_ctor_call(init).is_some()
-                            || self.is_generic_typed_expr(init)
-                            || matches!(&**init, AstNode::MatchExpr(_) | AstNode::IfStmt(_))
-                            || (annot_known.is_some()
-                                && matches!(
+                let init_val: Option<(inkwell::values::BasicValueEnum<'ctx>, QiType)> =
+                    match &vd.initializer {
+                        Some(init)
+                            if self.recognize_ctor_call(init).is_some()
+                                || self.is_generic_typed_expr(init)
+                                || matches!(
                                     &**init,
-                                    AstNode::CallExpr(c)
-                                        if c.module_qualifier.is_none()
-                                            && c.type_arguments.is_empty()
-                                            && matches!(
-                                                c.callee.as_str(),
-                                                "询问"
-                                                    | "尝试询问"
-                                                    | "异步询问"
-                                                    | "JSON解码"
-                                                    | "尝试JSON解码"
-                                                    | "解码为"
-                                            )
-                                ))
-                            || (annot_known.is_none()
-                                && matches!(
-                                    &**init,
-                                    AstNode::ArrayLiteralExpr(_)
-                                        | AstNode::ArrayNewExpr(_)
-                                        | AstNode::SliceExpr(_)
-                                        | AstNode::TupleLiteralExpr(_)
-                                        | AstNode::DictNewExpr(_)
+                                    AstNode::MatchExpr(_)
+                                        | AstNode::IfStmt(_)
                                         | AstNode::ClosureExpr(_)
-                                        | AstNode::IndirectCallExpr(_)
-                                        | AstNode::TryPropagateExpr(_)
-                                        | AstNode::NullCoalesceExpr(_)
-                                )) =>
-                    {
-                        Some(
-                            self.emit_with_expected(init, annot_known)?
-                                .ok_or_else(|| format!("变量 {} 初值无值", vd.name))?,
-                        )
-                    }
-                    _ => None,
-                };
+                                )
+                                || (annot_known.is_some()
+                                    && matches!(
+                                        &**init,
+                                        AstNode::CallExpr(c)
+                                            if c.module_qualifier.is_none()
+                                                && c.type_arguments.is_empty()
+                                                && matches!(
+                                                    c.callee.as_str(),
+                                                    "询问"
+                                                        | "尝试询问"
+                                                        | "异步询问"
+                                                        | "JSON解码"
+                                                        | "尝试JSON解码"
+                                                        | "解码为"
+                                                )
+                                    ))
+                                || (annot_known.is_none()
+                                    && matches!(
+                                        &**init,
+                                        AstNode::ArrayLiteralExpr(_)
+                                            | AstNode::ArrayNewExpr(_)
+                                            | AstNode::SliceExpr(_)
+                                            | AstNode::TupleLiteralExpr(_)
+                                            | AstNode::DictNewExpr(_)
+                                            | AstNode::IndirectCallExpr(_)
+                                            | AstNode::TryPropagateExpr(_)
+                                            | AstNode::NullCoalesceExpr(_)
+                                    )) =>
+                        {
+                            Some(
+                                self.emit_with_expected(init, annot_known)?
+                                    .ok_or_else(|| format!("变量 {} 初值无值", vd.name))?,
+                            )
+                        }
+                        _ => None,
+                    };
 
                 let init_type = match &init_val {
                     Some((_, vt)) => Some(*vt),
@@ -445,6 +448,26 @@ impl<'ctx> CodegenBackend<'ctx> {
                 Ok(())
             }
 
+            AstNode::LoopStmt(l) => {
+                let body_bb = self.ctx.append_basic_block(func, "loop.body");
+                let end_bb = self.ctx.append_basic_block(func, "loop.end");
+
+                self.builder
+                    .build_unconditional_branch(body_bb)
+                    .map_err(|e| e.to_string())?;
+
+                self.builder.position_at_end(body_bb);
+                // 继续 → 循环体起始；跳出 → 循环后
+                self.loop_stack.push((body_bb, end_bb));
+                let r = self.emit_block(&l.body, func);
+                self.loop_stack.pop();
+                r?;
+                self.branch_if_unterminated(body_bb)?;
+
+                self.builder.position_at_end(end_bb);
+                Ok(())
+            }
+
             AstNode::ForStmt(f) => self.emit_for(f, func),
 
             AstNode::BreakStmt(_) => {
@@ -455,7 +478,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                     .loop_stack
                     .last()
                     .copied()
-                    .ok_or_else(|| "跳出 只能出现在 当 / 对于 循环体内".to_string())?;
+                    .ok_or_else(|| "跳出 只能出现在 只要 / 循环 / 遍历 循环体内".to_string())?;
                 // RC 局部槽在函数出口统一释放（entry 块 alloca + null 初始化），
                 // 穿作用域跳转无需额外插释放。
                 self.builder
@@ -472,7 +495,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                     .loop_stack
                     .last()
                     .copied()
-                    .ok_or_else(|| "继续 只能出现在 当 / 对于 循环体内".to_string())?;
+                    .ok_or_else(|| "继续 只能出现在 只要 / 循环 / 遍历 循环体内".to_string())?;
                 self.builder
                     .build_unconditional_branch(cont_target)
                     .map_err(|e| e.to_string())?;
@@ -899,7 +922,7 @@ impl<'ctx> CodegenBackend<'ctx> {
         // 从模板一路查到 SQL 都找不出毛病。
         let Some((av, at)) = self.emit_expr(&f.range)? else {
             return Err(format!(
-                "`对于 {} 在 …` 的被遍历对象没有值（是个无返回值的表达式）",
+                "`遍历 … 取 {}` 的被遍历对象没有值（是个无返回值的表达式）",
                 f.variable
             ));
         };
@@ -932,12 +955,12 @@ impl<'ctx> CodegenBackend<'ctx> {
         let Some(elem) = at.array_elem() else {
             let hint = if at == QiType::Int {
                 "\n  整数多半是**列表句柄**（分割 / 数据库查询 / 列表库 返回的都是）。\
-                 \n  用 列表::转字符串数组(句柄) 先变成 数组<字符串> 再遍历。"
+                 \n  用 列表.转字符串数组(句柄) 先变成 数组<字符串> 再遍历。"
             } else {
                 ""
             };
             return Err(format!(
-                "`对于 {} 在 …` 只能遍历整数区间、数组、字典或字符串，这里是 {:?}{}",
+                "`遍历 … 取 {}` 只能遍历整数区间、数组、字典或字符串，这里是 {:?}{}",
                 f.variable, at, hint
             ));
         };
@@ -1474,6 +1497,17 @@ impl<'ctx> CodegenBackend<'ctx> {
                         Ok(self
                             .builder
                             .build_int_z_extend(iv, self.ctx.i64_type(), "zext")
+                            .map_err(|e| e.to_string())?
+                            .into())
+                    } else if expected == QiType::Bool {
+                        Ok(self
+                            .builder
+                            .build_int_compare(
+                                IntPredicate::NE,
+                                iv,
+                                iv.get_type().const_zero(),
+                                "tobool",
+                            )
                             .map_err(|e| e.to_string())?
                             .into())
                     } else {
