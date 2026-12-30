@@ -13,12 +13,11 @@
 //!
 //! 本文件同时被 wasm 运行时 `#[path]` 编入，两个目标一份实现。
 
-use std::ffi::CStr;
 use std::fmt::Write as _;
 use std::mem::MaybeUninit;
 use std::os::raw::c_char;
 
-use super::qi_str::{rc_cstr_build, rc_cstr_from_bytes, rc_str_bytes};
+use super::qi_str::{rc_cstr_as_str_opt, rc_cstr_build, rc_cstr_from_bytes, rc_str_bytes};
 
 /// 段类型：字符串（value = 指针）
 pub const FMT_PART_STR: i64 = 0;
@@ -155,15 +154,11 @@ pub fn rc_cstr_from_f64(v: f64) -> *mut c_char {
     rc_cstr_from_bytes(scratch.bytes())
 }
 
-/// 读一个 C 串参数：null 或非法 UTF-8 → None（与 `qi_runtime_string_concat`
-/// 的老口径一致：任一侧不合法，整个结果为 null）。
+/// 读一个 C 串参数：null 或非法 UTF-8 → None（任一侧不合法，整个结果为 null）。
+/// RC 串按 header 里的长度读，不再每次 strlen + UTF-8 复检。
 #[inline]
 unsafe fn cstr_utf8<'a>(p: *const c_char) -> Option<&'a [u8]> {
-    if p.is_null() {
-        return None;
-    }
-    let bytes = CStr::from_ptr(p).to_bytes();
-    std::str::from_utf8(bytes).ok().map(|s| s.as_bytes())
+    rc_cstr_as_str_opt(p).map(|s| s.as_bytes())
 }
 
 /// 两串拼接，一次分配。任一侧 null / 非法 UTF-8 → null（老语义不变）。
@@ -292,6 +287,7 @@ pub unsafe extern "C" fn qi_string_format_parts(parts: *const FmtPart, n: i64) -
 mod tests {
     use super::*;
     use crate::stdlib::qi_str::rc_cstr_release;
+    use std::ffi::CStr;
 
     unsafe fn text(p: *mut c_char) -> String {
         CStr::from_ptr(p).to_str().unwrap().to_string()

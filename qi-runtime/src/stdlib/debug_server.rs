@@ -7,6 +7,7 @@
 //! 端点清单：
 //! - `GET /debug/qi`              — 中文实时诊断仪表盘（自动刷新）
 //! - `GET /debug/qi/stats`        — 进程统计 JSON（CPU%、RSS、峰值、线程、FD、协程、句柄、对象池）
+//! - `GET /debug/qi/history`      — 最近的 CPU / 内存 / 对象 / 协程 / 线程曲线 JSON
 //! - `GET /debug/qi/heap`         — 按类型 RC 堆分布 JSON
 //! - `GET /debug/qi/heap/mark`    — 拍下当前堆基线快照
 //! - `GET /debug/qi/heap/diff`    — 对比当前堆与基线增量（慢泄漏定位）
@@ -47,6 +48,7 @@ pub fn start_debug_server(addr: &str) -> bool {
         .local_addr()
         .map(|a| a.to_string())
         .unwrap_or_else(|_| addr.to_string());
+    super::trace::start_live();
     eprintln!("[qi-debug] 运行时诊断服务已启动: http://{}/debug/qi", bound);
 
     std::thread::Builder::new()
@@ -89,16 +91,24 @@ fn handle_conn(mut stream: TcpStream) {
 
     match path {
         "/" | "/debug/qi" | "/debug/qi/" => {
-            let html = render_dashboard_html();
             write_http(
                 &mut stream,
                 "200 OK",
                 "text/html; charset=utf-8",
-                html.as_bytes(),
+                include_bytes!("debug_dashboard.html"),
             );
         }
         "/debug/qi/stats" => {
             let body = super::process_stats_ffi::stats_json_string();
+            write_http(
+                &mut stream,
+                "200 OK",
+                "application/json; charset=utf-8",
+                body.as_bytes(),
+            );
+        }
+        "/debug/qi/history" => {
+            let body = super::trace::history_json();
             write_http(
                 &mut stream,
                 "200 OK",
@@ -189,93 +199,8 @@ fn handle_conn(mut stream: TcpStream) {
     }
 }
 
-fn render_dashboard_html() -> String {
-    r#"<!doctype html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8">
-<title>Qi 运行时诊断面板 (/debug/qi)</title>
-<style>
-  body { font-family: "PingFang SC", system-ui, sans-serif; background:#0f172a; color:#e2e8f0; margin:0; padding:24px; }
-  h1 { margin:0 0 16px; font-size:20px; }
-  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:12px; margin-bottom:20px; }
-  .card { background:#1e293b; border-radius:10px; padding:14px; border:1px solid #334155; }
-  .k { font-size:12px; color:#94a3b8; }
-  .v { font-size:22px; font-weight:600; margin-top:4px; color:#38bdf8; }
-  .row { display:grid; grid-template-columns:1fr 1fr; gap:16px; }
-  @media (max-width:900px) { .row { grid-template-columns:1fr; } }
-  table { width:100%; border-collapse:collapse; font-size:13px; }
-  th, td { text-align:left; padding:6px 8px; border-bottom:1px solid #334155; }
-  th { color:#94a3b8; font-weight:500; }
-  .bar { display:flex; gap:10px; margin-bottom:16px; flex-wrap:wrap; }
-  a, button { background:#334155; color:#f8fafc; border:none; border-radius:6px; padding:6px 12px; font-size:13px; text-decoration:none; cursor:pointer; }
-  a:hover, button:hover { background:#475569; }
-  pre { background:#020617; padding:10px; border-radius:6px; overflow:auto; font-size:12px; max-height:220px; }
-</style>
-</head>
-<body>
-<h1>Qi 运行时诊断面板 <code>/debug/qi</code></h1>
-<div class="bar">
-  <button onclick="markBase()">拍下堆基线 (/heap/mark)</button>
-  <button onclick="loadDiff()">查看堆增量 (/heap/diff)</button>
-  <a href="/debug/qi/profile?format=svg" target="_blank">打开 CPU 火焰图 SVG</a>
-  <a href="/debug/qi/stats" target="_blank">原始 stats JSON</a>
-  <a href="/debug/qi/goroutines" target="_blank">协程转储 JSON</a>
-</div>
-<div class="grid" id="cards"></div>
-<div class="row">
-  <div class="card"><h3>按类型 RC 堆分布</h3><table id="heapTbl"></table></div>
-  <div class="card"><h3>CPU 热点 (QI_PROF=1)</h3><table id="profTbl"></table></div>
-</div>
-<div class="row" style="margin-top:16px;">
-  <div class="card"><h3>活跃协程转储</h3><table id="goTbl"></table></div>
-  <div class="card"><h3>堆快照增量 Diff</h3><pre id="diffOut">点击上方「拍下堆基线」后查看增量</pre></div>
-</div>
-<script>
-const fmtB = b => b >= 1048576 ? (b/1048576).toFixed(2)+' MB' : b >= 1024 ? (b/1024).toFixed(1)+' KB' : b+' B';
-async function refresh() {
-  const [st, hp, go, pr] = await Promise.all([
-    fetch('/debug/qi/stats').then(r=>r.json()),
-    fetch('/debug/qi/heap').then(r=>r.json()),
-    fetch('/debug/qi/goroutines').then(r=>r.json()),
-    fetch('/debug/qi/profile').then(r=>r.json()),
-  ]);
-  document.getElementById('cards').innerHTML = [
-    ['PID', st.pid],
-    ['瞬时 CPU%', st.cpu_percent.toFixed(1)+'%'],
-    ['常驻内存 RSS', fmtB(st.rss_bytes)],
-    ['峰值 RSS', fmtB(st.peak_rss_bytes)],
-    ['活跃协程', st.goroutines],
-    ['线程 / FD', st.thread_count + ' / ' + st.open_fd_count],
-    ['活跃 RC 对象', hp.live_objects + ' / 串 ' + hp.live_strings],
-    ['TLS 池命中率', hp.pool_hit_rate_pct.toFixed(1)+'%'],
-  ].map(([k,v])=>`<div class="card"><div class="k">${k}</div><div class="v">${v}</div></div>`).join('');
-
-  document.getElementById('heapTbl').innerHTML = '<tr><th>类型</th><th>活跃数</th><th>活跃字节</th><th>累计分配</th></tr>' +
-    (hp.types||[]).slice(0,12).map(t=>`<tr><td>${t.type}</td><td>${t.live_count}</td><td>${fmtB(t.live_bytes)}</td><td>${t.total_allocs}</td></tr>`).join('');
-
-  document.getElementById('profTbl').innerHTML = '<tr><th>函数</th><th>次数</th><th>总计(ms)</th><th>自身(ms)</th></tr>' +
-    (pr.functions||[]).slice(0,12).map(f=>`<tr><td>${f.name}</td><td>${f.calls}</td><td>${f.total_ms}</td><td>${f.self_ms}</td></tr>`).join('');
-
-  document.getElementById('goTbl').innerHTML = '<tr><th>协程ID</th><th>运行耗时(ms)</th><th>线程</th></tr>' +
-    (go.items||[]).slice(0,15).map(g=>`<tr><td>#${g.id}</td><td>${g.age_ms}</td><td>${g.thread}</td></tr>`).join('');
-}
-async function markBase() {
-  const r = await fetch('/debug/qi/heap/mark').then(r=>r.json());
-  document.getElementById('diffOut').textContent = '已拍下基线:\n' + JSON.stringify(r, null, 2);
-}
-async function loadDiff() {
-  const r = await fetch('/debug/qi/heap/diff').then(r=>r.json());
-  document.getElementById('diffOut').textContent = JSON.stringify(r, null, 2);
-}
-refresh();
-setInterval(refresh, 2000);
-</script>
-</body>
-</html>"#.to_string()
-}
-
 /// 程序入口统一诊断初始化（由生成的 `main` 序言调用一次，无环境变量时 <2µs 返回）：
+/// - `QI_TRACE` 非空 → 开始录制时间线（见 trace.rs）
 /// - `QI_DEBUG_ADDR` 非空 → 自动启动 `/debug/qi` 后台 HTTP 诊断服务
 /// - `QI_DEBUG_STACK=1` → 安装 Unix 崩溃信号处理器
 /// - `QI_RC_REPORT=1` / `QI_MEM_PROF=1` / `QI_DEBUG_MEMORY=1` → 立即注册 atexit 内存报告
@@ -283,6 +208,7 @@ setInterval(refresh, 2000);
 pub extern "C" fn qi_diag_init() {
     static ONCE: OnceLock<()> = OnceLock::new();
     ONCE.get_or_init(|| {
+        super::trace::init_from_env();
         if let Ok(addr) = std::env::var("QI_DEBUG_ADDR") {
             if !addr.trim().is_empty() {
                 start_debug_server(&addr);

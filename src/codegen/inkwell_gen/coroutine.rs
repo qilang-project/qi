@@ -333,7 +333,7 @@ impl<'ctx> CodegenBackend<'ctx> {
         // 克隆体各自继承（LLVM 自己复制）DISubprogram 和每条指令的 !dbg，
         // 所以 `等待` 之后那些行的断点最终落在 .resume 里 —— 照样命中，
         // backtrace 里的函数名也还是这个中文名。
-        self.dbg_enter_fn(func, &f.name, &mangled, f.span, &sig.params, sig.ret);
+        self.dbg_enter_fn(func, &f.name, f.span, &sig.params, sig.ret);
 
         // promise alloca（i64）—— 存标量返回值位模式；先清零（无显式返回时默认 0）。
         let i64t = self.ctx.i64_type();
@@ -478,7 +478,7 @@ impl<'ctx> CodegenBackend<'ctx> {
         let display_name = format!("{}.{}", m.receiver_type, m.method_name);
         let mut debug_param = vec![recv_type];
         debug_param.extend_from_slice(&sig.params);
-        self.dbg_enter_fn(func, &display_name, &sym, m.span, &debug_param, sig.ret);
+        self.dbg_enter_fn(func, &display_name, m.span, &debug_param, sig.ret);
 
         let i64t = self.ctx.i64_type();
         let promise = self

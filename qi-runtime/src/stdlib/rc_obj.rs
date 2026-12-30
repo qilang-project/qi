@@ -226,6 +226,12 @@ pub(crate) fn mem_prof_enabled() -> bool {
     }
 }
 
+/// Turns on the live object counters without the much slower per-type accounting.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn enable_rc_counts_runtime() {
+    RC_DIAG_STATE.store(2, Ordering::Relaxed);
+}
+
 /// 运行期动态开启按类型内存剖析（供 `/debug/qi` 诊断端使用）。
 pub(crate) fn enable_mem_prof_runtime() {
     RC_DIAG_STATE.store(2, Ordering::Relaxed);
@@ -236,7 +242,11 @@ pub(crate) fn enable_mem_prof_runtime() {
 fn record_typed_alloc(ptr: usize, type_name: &str, bytes: i64) {
     LIVE_BYTES.fetch_add(bytes, Ordering::Relaxed);
     if let Ok(mut t) = mem_tracker().lock() {
-        let e = t.types.entry(type_name.to_string()).or_default();
+        if !t.types.contains_key(type_name) {
+            t.types
+                .insert(type_name.to_string(), TypeMemStat::default());
+        }
+        let e = t.types.get_mut(type_name).expect("inserted above");
         e.live_count += 1;
         e.live_bytes += bytes;
         e.total_allocs += 1;
@@ -268,26 +278,28 @@ fn record_typed_free(ptr: usize, fallback_type: &str, fallback_bytes: i64) {
     }
 }
 
+/// Changes the size of an allocation tracked by address, which may have moved.
 #[inline]
-fn record_typed_realloc(old_ptr: usize, new_ptr: usize, new_bytes: i64) {
+pub(crate) fn record_typed_realloc(old_ptr: usize, new_ptr: usize, new_bytes: i64) {
     if !mem_prof_enabled() {
         return;
     }
     if let Ok(mut t) = mem_tracker().lock() {
         if let Some((nm, old_bytes)) = t.ptrs.remove(&old_ptr) {
-            let delta = new_bytes - old_bytes;
-            LIVE_BYTES.fetch_add(delta, Ordering::Relaxed);
             if let Some(e) = t.types.get_mut(&nm) {
-                e.live_bytes += delta;
-                if delta > 0 {
-                    e.total_bytes += delta as u64;
-                }
-                if e.live_bytes > e.peak_live_bytes {
-                    e.peak_live_bytes = e.live_bytes;
-                }
+                e.resize(new_bytes - old_bytes);
             }
             t.ptrs.insert(new_ptr, (nm, new_bytes));
         }
+    }
+}
+
+impl TypeMemStat {
+    fn resize(&mut self, delta: i64) {
+        LIVE_BYTES.fetch_add(delta, Ordering::Relaxed);
+        self.live_bytes += delta;
+        self.total_bytes += delta.max(0) as u64;
+        self.peak_live_bytes = self.peak_live_bytes.max(self.live_bytes);
     }
 }
 
@@ -303,40 +315,71 @@ pub(crate) fn diag_obj_free() {
         LIVE_OBJS.fetch_sub(1, Ordering::Relaxed);
     }
 }
+/// Bytes held by a string of `len` bytes: header, content and the trailing NUL.
+fn str_bytes(len: usize) -> i64 {
+    (HEADER_SIZE + len + 1) as i64
+}
 #[inline(always)]
-pub(crate) fn diag_str_alloc() {
+pub(crate) fn diag_str_alloc(len: usize) {
     if rc_diag_enabled() {
         LIVE_STRS.fetch_add(1, Ordering::Relaxed);
         if mem_prof_enabled() {
-            record_typed_alloc(0, "字符串", 48);
+            record_typed_alloc(0, "字符串", str_bytes(len));
         }
     }
 }
 #[inline(always)]
-pub(crate) fn diag_str_free() {
+pub(crate) fn diag_str_free(len: usize) {
     if rc_diag_enabled() {
         LIVE_STRS.fetch_sub(1, Ordering::Relaxed);
         if mem_prof_enabled() {
-            record_typed_free(0, "字符串", 48);
+            record_typed_free(0, "字符串", str_bytes(len));
         }
     }
 }
+/// A string grew in place from `old_len` to `new_len` bytes.
 #[inline(always)]
-pub(crate) fn diag_clo_alloc() {
+pub(crate) fn diag_str_grow(old_len: usize, new_len: usize) {
+    if mem_prof_enabled() {
+        if let Ok(mut t) = mem_tracker().lock() {
+            if let Some(e) = t.types.get_mut("字符串") {
+                e.resize((new_len - old_len) as i64);
+            }
+        }
+    }
+}
+/// `size` is the closure's data size, without the header.
+#[inline(always)]
+pub(crate) fn diag_clo_alloc(size: usize) {
     if rc_diag_enabled() {
         LIVE_CLOS.fetch_add(1, Ordering::Relaxed);
         if mem_prof_enabled() {
-            record_typed_alloc(0, "闭包", 48);
+            record_typed_alloc(0, "闭包", (HEADER_SIZE + size) as i64);
         }
     }
 }
 #[inline(always)]
-pub(crate) fn diag_clo_free() {
+pub(crate) fn diag_clo_free(size: usize) {
     if rc_diag_enabled() {
         LIVE_CLOS.fetch_sub(1, Ordering::Relaxed);
         if mem_prof_enabled() {
-            record_typed_free(0, "闭包", 48);
+            record_typed_free(0, "闭包", (HEADER_SIZE + size) as i64);
         }
+    }
+}
+/// A dictionary was created; its size is reported through [`record_typed_realloc`] as it grows.
+#[inline(always)]
+pub(crate) fn diag_dict_alloc(data: *const u8, bytes: usize) {
+    diag_obj_alloc();
+    if mem_prof_enabled() {
+        record_typed_alloc(data as usize, "字典", bytes as i64);
+    }
+}
+#[inline(always)]
+pub(crate) fn diag_dict_free(data: *const u8) {
+    diag_obj_free();
+    if mem_prof_enabled() {
+        record_typed_free(data as usize, "字典", 0);
     }
 }
 

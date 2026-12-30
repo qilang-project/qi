@@ -10,13 +10,12 @@
 //! - **自身耗时（self-time）**：本帧墙钟耗时减去直接子调用耗时，真实反映「谁在烧 CPU / 等 I/O」。
 //! - **调用树（folded stacks）**：按完整调用栈路径累计 self-time，可直接生成交互式 SVG 火焰图
 //!   （`QI_PROF_SVG=out.svg`）、Brendan Gregg folded 文本（`QI_PROF_FOLDED=out.folded`）
-//!   及 Perfetto / Chrome Trace JSON（`QI_PROF_TRACE=out.json`）。
+//!   及带真实时间轴的 Chrome Trace JSON（`QI_TRACE=out.json`，见 trace.rs）。
 //!
 //! ## 环境变量
 //! - `QI_PROF=1`（或 `QI_DEBUG_PROFILE=1`）：启用报告输出
 //! - `QI_PROF_SVG=<路径>`：退出时写出交互式 SVG 火焰图
 //! - `QI_PROF_FOLDED=<路径>`：退出时写出 folded 栈文本
-//! - `QI_PROF_TRACE=<路径>`：退出时写出 Chrome Trace / Perfetto JSON
 
 #![allow(non_snake_case)]
 
@@ -26,7 +25,7 @@ use std::ffi::CStr;
 use std::os::raw::c_char;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// 单个函数的累计统计。
 #[derive(Clone, Copy, Default)]
@@ -61,6 +60,9 @@ struct TlsProf {
     local_stats: HashMap<usize, Stat>,
     local_stacks: HashMap<Vec<usize>, u128>,
     pending_exits: u32,
+    last_flush_ns: i64,
+    /// Finished calls waiting to be handed to the timeline recorder.
+    spans: Vec<super::trace::Span>,
 }
 
 impl TlsProf {
@@ -71,10 +73,13 @@ impl TlsProf {
             local_stats: HashMap::new(),
             local_stacks: HashMap::new(),
             pending_exits: 0,
+            last_flush_ns: now_ns(),
+            spans: Vec::new(),
         }
     }
 
     fn flush_to_global(&mut self) {
+        super::trace::add_spans(&mut self.spans);
         if self.local_stats.is_empty() && self.local_stacks.is_empty() {
             self.pending_exits = 0;
             return;
@@ -110,14 +115,9 @@ fn global_prof() -> &'static Mutex<GlobalProf> {
     GLOBAL.get_or_init(|| Mutex::new(GlobalProf::default()))
 }
 
-fn start() -> &'static Instant {
-    static START: OnceLock<Instant> = OnceLock::new();
-    START.get_or_init(Instant::now)
-}
-
 #[inline]
 fn now_ns() -> i64 {
-    start().elapsed().as_nanos() as i64
+    super::trace::epoch().elapsed().as_nanos() as i64
 }
 
 thread_local! {
@@ -125,6 +125,10 @@ thread_local! {
 }
 
 const FLUSH_BATCH_EXITS: u32 = 4096;
+
+/// Results also leave the thread this often, so that a program ended by a signal, or one being
+/// watched live, is not missing the calls of a long-running caller.
+const FLUSH_INTERVAL_NS: i64 = 50_000_000;
 const MAX_STACK_PATH_DEPTH: usize = 64;
 
 /// 收到中断信号的标志（信号处理器里只做这一个 async-signal-safe 的原子写）。
@@ -137,7 +141,7 @@ extern "C" fn prof_signal_handler(_sig: libc::c_int) {
     SHUTDOWN.store(true, Ordering::SeqCst);
 }
 
-fn maybe_register_report() {
+pub(crate) fn maybe_register_report() {
     static REGISTERED: OnceLock<()> = OnceLock::new();
     REGISTERED.get_or_init(|| {
         if cfg!(test) {
@@ -173,7 +177,7 @@ fn maybe_register_report() {
 }
 
 #[inline]
-unsafe fn ptr_to_name(ptr: usize) -> String {
+pub(crate) unsafe fn ptr_to_name(ptr: usize) -> String {
     if ptr == 0 {
         return "<未知>".to_string();
     }
@@ -213,51 +217,31 @@ pub extern "C" fn qi_prof_enter(name: *const c_char) -> i64 {
     ts
 }
 
-/// 函数出口：线程本地弹栈、扣减子调用得 self-time、记录调用树路径；
-/// 顶层返回或攒够 4096 次退出时批量归并进全局表。
-///
-/// # Safety
-/// `name` 同 [`qi_prof_enter`]；`enter_ts` 必须是配对 enter 的返回值。
-#[no_mangle]
-pub extern "C" fn qi_prof_exit(name: *const c_char, enter_ts: i64) {
-    let now = now_ns();
-    if name.is_null() {
-        return;
-    }
-    let key = name as usize;
-    let _ = TLS_PROF.try_with(|cell| {
-        let tls = &mut *cell.borrow_mut();
-        // 找到栈顶匹配的帧（异常 longjmp 跳过内层帧时容错清理被跳过的帧）
-        let mut child_ns = 0u128;
-        let mut actual_enter = enter_ts;
-        if let Some(pos) = tls.stack.iter().rposition(|f| f.key == key) {
-            // 先把 pos 之上的异常遗留帧的 depth 修正掉
-            for orphan in tls.stack.drain(pos + 1..) {
-                if let Some(d) = tls.depth.get_mut(&orphan.key) {
-                    if *d > 0 {
-                        *d -= 1;
-                    }
-                }
-            }
-            if let Some(frame) = tls.stack.pop() {
-                child_ns = frame.child_ns;
-                actual_enter = frame.enter_ns;
-            }
+impl TlsProf {
+    /// Finishes the innermost call: books its total and self time and its stack path.
+    fn finish_top(&mut self, now: i64) {
+        let Some(frame) = self.stack.pop() else {
+            return;
+        };
+        let key = frame.key;
+        let delta = (now - frame.enter_ns).max(0) as u128;
+        let self_ns = delta.saturating_sub(frame.child_ns);
+        if super::trace::wants_span(delta as u64) {
+            self.spans.push(super::trace::Span {
+                name: key,
+                start_ns: frame.enter_ns as u64,
+                dur_ns: delta as u64,
+            });
         }
-
-        let delta = (now - actual_enter).max(0) as u128;
-        let self_ns = delta.saturating_sub(child_ns);
-
-        // 累加子调用时间给直接父帧
-        if let Some(parent) = tls.stack.last_mut() {
+        if let Some(parent) = self.stack.last_mut() {
             parent.child_ns = parent.child_ns.saturating_add(delta);
         }
 
-        // 记录调用栈路径（折叠相邻直接递归，限制深度防极端递归爆内存）
-        if self_ns > 0 || tls.local_stacks.len() < 8192 {
+        // Direct recursion collapses to one entry, and very deep stacks are cut off.
+        if self_ns > 0 || self.local_stacks.len() < 8192 {
             let mut path: Vec<usize> =
-                Vec::with_capacity((tls.stack.len() + 1).min(MAX_STACK_PATH_DEPTH));
-            for f in &tls.stack {
+                Vec::with_capacity((self.stack.len() + 1).min(MAX_STACK_PATH_DEPTH));
+            for f in &self.stack {
                 if path.last().copied() != Some(f.key) && path.len() + 1 < MAX_STACK_PATH_DEPTH {
                     path.push(f.key);
                 }
@@ -265,31 +249,71 @@ pub extern "C" fn qi_prof_exit(name: *const c_char, enter_ts: i64) {
             if path.last().copied() != Some(key) {
                 path.push(key);
             }
-            *tls.local_stacks.entry(path).or_insert(0) += self_ns;
+            *self.local_stacks.entry(path).or_insert(0) += self_ns;
         }
 
-        let zeroed = {
-            let d = tls.depth.entry(key).or_insert(0);
-            if *d > 0 {
-                *d -= 1;
-            }
-            *d == 0
-        };
-
-        let e = tls.local_stats.entry(key).or_insert(Stat {
+        let depth = self.depth.entry(key).or_insert(0);
+        *depth = depth.saturating_sub(1);
+        let outermost = *depth == 0;
+        let e = self.local_stats.entry(key).or_insert(Stat {
             name_ptr: key,
-            total_ns: 0,
-            self_ns: 0,
-            calls: 0,
+            ..Stat::default()
         });
-        if zeroed {
+        if outermost {
             e.total_ns += delta;
         }
         e.self_ns += self_ns;
+        self.pending_exits += 1;
+    }
 
-        tls.pending_exits += 1;
-        if tls.stack.is_empty() || tls.pending_exits >= FLUSH_BATCH_EXITS {
+    /// Position of the call that `qi_prof_enter` answered with `enter_ts`.
+    fn find(&self, key: usize, enter_ts: i64) -> Option<usize> {
+        self.stack
+            .iter()
+            .rposition(|f| f.key == key && f.enter_ns == enter_ts)
+    }
+}
+
+/// Function exit. Calls above this one on the stack ended through an exception that nobody
+/// reported, so they are finished here too.
+///
+/// # Safety
+/// `name` as for [`qi_prof_enter`]; `enter_ts` must be what the matching enter returned.
+#[no_mangle]
+pub extern "C" fn qi_prof_exit(name: *const c_char, enter_ts: i64) {
+    let now = now_ns();
+    let _ = TLS_PROF.try_with(|cell| {
+        let tls = &mut *cell.borrow_mut();
+        let Some(pos) = tls.find(name as usize, enter_ts) else {
+            return;
+        };
+        while tls.stack.len() > pos {
+            tls.finish_top(now);
+        }
+        if tls.stack.is_empty()
+            || tls.pending_exits >= FLUSH_BATCH_EXITS
+            || now - tls.last_flush_ns >= FLUSH_INTERVAL_NS
+        {
             tls.flush_to_global();
+            tls.last_flush_ns = now;
+        }
+    });
+}
+
+/// An exception landed in a `捕获` block of the call identified by `name` and `enter_ts`:
+/// everything it called has ended, so the time spent in the block is not booked to them.
+///
+/// # Safety
+/// As for [`qi_prof_exit`].
+#[no_mangle]
+pub extern "C" fn qi_prof_unwind(name: *const c_char, enter_ts: i64) {
+    let now = now_ns();
+    let _ = TLS_PROF.try_with(|cell| {
+        let tls = &mut *cell.borrow_mut();
+        if let Some(pos) = tls.find(name as usize, enter_ts) {
+            while tls.stack.len() > pos + 1 {
+                tls.finish_top(now);
+            }
         }
     });
 }
@@ -430,7 +454,7 @@ pub fn render_flamegraph_svg(folded: &str, title: &str) -> String {
     }
     if total_us == 0 {
         return format!(
-            r##"<svg xmlns="http://www.w3.org/2000/svg" width="900" height="120" viewBox="0 0 900 120"><rect width="100%" height="100%" fill="#18181b"/><text x="450" y="65" text-anchor="middle" fill="#a1a1aa" font-family="PingFang SC,system-ui,sans-serif" font-size="16">{} — 暂无有效采样数据（耗时过短或未启用 QI_PROF=1）</text></svg>"##,
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="900" height="120" viewBox="0 0 900 120"><rect width="100%" height="100%" fill="#fafafa"/><text x="450" y="65" text-anchor="middle" fill="#52525b" font-family="PingFang SC,system-ui,sans-serif" font-size="16">{} — 无数据</text></svg>"##,
             xml_escape(title)
         );
     }
@@ -514,7 +538,7 @@ pub fn render_flamegraph_svg(folded: &str, title: &str) -> String {
 </style>
 <rect width="100%" height="100%" fill="#fafafa"/>
 <text x="{cx}" y="28" text-anchor="middle" font-size="18" font-weight="600" fill="#18181b">{title}</text>
-<text x="{cx}" y="44" text-anchor="middle" font-size="12" fill="#52525b">总采样: {total_ms:.3} ms（悬停查看函数耗时与占比）</text>
+<text x="{cx}" y="44" text-anchor="middle" font-size="12" fill="#52525b">{total_ms:.3} ms</text>
 "##,
         w = width,
         h = height,
@@ -577,60 +601,21 @@ pub fn render_flamegraph_svg(folded: &str, title: &str) -> String {
     svg
 }
 
-/// 生成 Chrome Trace Event JSON（可直接拖入 Perfetto UI 或 chrome://tracing）。
-fn prof_chrome_trace_json() -> String {
-    flush_current_thread();
-    let g = match global_prof().lock() {
-        Ok(g) => g,
-        Err(_) => return r#"{"traceEvents":[]}"#.to_string(),
-    };
-    let mut events = Vec::new();
-    let mut cursor_us: u64 = 0;
-    let mut items: Vec<(Vec<String>, u64)> = g
-        .stacks
-        .iter()
-        .filter_map(|(path, &ns)| {
-            let us = ((ns + 500) / 1_000) as u64;
-            if us == 0 {
-                return None;
-            }
-            let names: Vec<String> = path.iter().map(|&p| unsafe { ptr_to_name(p) }).collect();
-            Some((names, us))
-        })
-        .collect();
-    items.sort_by(|a, b| a.0.cmp(&b.0));
-
-    for (frames, dur) in items {
-        for name in frames {
-            events.push(serde_json::json!({
-                "name": name,
-                "cat": "qi",
-                "ph": "X",
-                "ts": cursor_us,
-                "dur": dur,
-                "pid": std::process::id(),
-                "tid": 1,
-            }));
-        }
-        cursor_us += dur;
-    }
-    serde_json::json!({ "traceEvents": events }).to_string()
-}
-
 /// atexit 报告：按总耗时降序打印每函数的 调用次数 / 总耗时 / 自身耗时 / 均耗时 / 占比，
-/// 并按需写出 `QI_PROF_FOLDED` / `QI_PROF_SVG` / `QI_PROF_TRACE`。
+/// 并按需写出 `QI_PROF_FOLDED` / `QI_PROF_SVG`。时间线（`QI_TRACE`）见 trace.rs。
 #[no_mangle]
 pub extern "C" fn qi_prof_report() {
     if REPORTED.swap(true, Ordering::SeqCst) {
         return;
     }
+    flush_current_thread();
+    super::trace::finish();
     if std::env::var("QI_PROF")
         .map(|v| v == "0" || v.eq_ignore_ascii_case("false"))
         .unwrap_or(false)
     {
         return;
     }
-    flush_current_thread();
 
     let rows: Vec<Stat> = match global_prof().lock() {
         Ok(g) => {
@@ -680,14 +665,6 @@ pub extern "C" fn qi_prof_report() {
             let svg = prof_svg_string();
             if std::fs::write(&path, svg).is_ok() {
                 eprintln!("[qi-prof] 已写出火焰图 SVG: {}", path);
-            }
-        }
-    }
-    if let Ok(path) = std::env::var("QI_PROF_TRACE") {
-        if !path.is_empty() {
-            let trace = prof_chrome_trace_json();
-            if std::fs::write(&path, trace).is_ok() {
-                eprintln!("[qi-prof] 已写出 Perfetto/Chrome Trace: {}", path);
             }
         }
     }
@@ -775,6 +752,22 @@ mod tests {
     }
 
     #[test]
+    fn finished_calls_are_visible_while_the_caller_still_runs() {
+        let _session = test_session();
+        let caller = CString::new("常驻函数").unwrap();
+        let callee = CString::new("内层函数").unwrap();
+        let outer = qi_prof_enter(caller.as_ptr());
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        let inner = qi_prof_enter(callee.as_ptr());
+        qi_prof_exit(callee.as_ptr(), inner);
+        // Asked from another thread: `prof_stat` merges the calling thread's own results.
+        let name = callee.as_ptr() as usize;
+        let seen = std::thread::spawn(move || prof_stat(name as *const c_char));
+        assert_eq!(seen.join().unwrap().map(|s| s.0), Some(1));
+        qi_prof_exit(caller.as_ptr(), outer);
+    }
+
+    #[test]
     fn test_self_time_subtracts_child_and_builds_flamegraph() {
         let _session = test_session();
         let parent = CString::new("父函数").unwrap();
@@ -798,6 +791,43 @@ mod tests {
         );
         let svg = prof_svg_string();
         assert!(svg.contains("<svg") && svg.contains("父函数") && svg.contains("子函数"));
+    }
+
+    #[test]
+    fn exception_ends_the_callee_at_the_catch() {
+        let _session = test_session();
+        let sleep = |ms| std::thread::sleep(Duration::from_millis(ms));
+        let (outer, thrower) = (
+            CString::new("捕获者").unwrap(),
+            CString::new("抛出者").unwrap(),
+        );
+        let t = qi_prof_enter(outer.as_ptr());
+        qi_prof_enter(thrower.as_ptr());
+        sleep(3);
+        // longjmp skipped the exit of 抛出者
+        qi_prof_unwind(outer.as_ptr(), t);
+        sleep(30);
+        qi_prof_exit(outer.as_ptr(), t);
+
+        let (calls, thrown_ns) = prof_stat(thrower.as_ptr()).unwrap();
+        assert_eq!(calls, 1);
+        assert!(thrown_ns >= 3_000_000, "time before the throw is kept");
+        assert!(prof_self_stat(outer.as_ptr()).unwrap() >= 30_000_000);
+        assert!(prof_folded_string().contains("捕获者;抛出者 "));
+    }
+
+    /// `甲` calls itself, the inner call throws and the outer one catches.
+    #[test]
+    fn exception_through_recursion_unwinds_to_the_right_call() {
+        let _session = test_session();
+        let name = CString::new("递归抛出").unwrap();
+        let outer = qi_prof_enter(name.as_ptr());
+        std::thread::sleep(Duration::from_millis(1));
+        qi_prof_enter(name.as_ptr());
+        qi_prof_unwind(name.as_ptr(), outer);
+        TLS_PROF.with(|c| assert_eq!(c.borrow().stack.len(), 1));
+        qi_prof_exit(name.as_ptr(), outer);
+        assert_eq!(prof_stat(name.as_ptr()).unwrap().0, 2);
     }
 
     #[test]

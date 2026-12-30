@@ -29,8 +29,8 @@ Qi 编程语言的 Visual Studio Code 扩展，提供语法高亮、代码片段
 - **中文优化**: 针对中文字符优化的颜色方案
 
 ### 🐛 F5 一键断点调试（LLDB + 中文符号）
-- **开箱即用**：内置 `type: "qi"` 调试配置，按 `F5` 自动以 `-O none -d`（完整 DWARF）编译当前 `.qi` 文件并启动 CodeLLDB（未安装 CodeLLDB 时自动提供集成终端 `qi debug --lldb` 回退）。
-- **Qi LLDB 格式化脚本（`debugger/qi_lldb.py`）**：自动加载 5 条中文调试命令——`qi-bt`（自动把 `_Z_<HEX>` 还原为中文 `包名.函数名`）、`qi-demangle`、`qi-str`（查看 RC 字符串内容与引用计数）、`qi-arr`（查看数组长度与元素）、`qi-obj`（查看 RC 对象头）。
+- **开箱即用**：内置 `type: "qi"` 调试配置，按 `F5` 自动以 `-O none -d`（完整 DWARF）编译当前 `.qi` 文件并启动 CodeLLDB（未安装时使用 `qi dap`）；`"request": "attach"` 附加到进程。
+- **Qi LLDB 格式化脚本（`debugger/qi_lldb.py`）**：直接显示数组、字典、枚举、选项与字符串内容；中文调试命令——`qi-bt`（自动把 `_Z_<HEX>` 还原为中文 `包名.函数名`）、`qi-var`（`谁.标签[1]`、`表["二"]`）、`qi-demangle`、`qi-str`（查看 RC 字符串内容与引用计数）、`qi-arr`（查看数组长度与元素）、`qi-obj`（查看 RC 对象头）。
 - **联动剖析**：在 `launch.json` 中可直接打开 `memoryProfile: true`、`cpuProfile: true` 或 `debugAddr: "127.0.0.1:46060"` 同步采集内存/CPU 与 `/debug/qi` 诊断面板。
 
 ## 安装

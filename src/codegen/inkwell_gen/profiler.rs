@@ -10,8 +10,8 @@
 //! 门控：`self.剖析`（QI_PROF 环境变量，new() 里读，默认关）。关时两个方法都是
 //! 空操作，且 声明运行时 也不声明 qi_prof_ 原型 ⇒ 未开启时 IR 逐字节不变。
 //!
-//! 异常路径：setjmp/longjmp 跳过正常出口时 exit 不执行，被提前退出的函数计时不准
-//! （已在运行时文档注明），此处不为它加清理。
+//! Exceptions skip the exit of every function they leave, so each `捕获` block starts with
+//! `qi_prof_unwind`, which ends those calls at the moment of the catch.
 
 use super::CodegenBackend;
 
@@ -56,6 +56,16 @@ impl<'ctx> CodegenBackend<'ctx> {
     ///
     /// 关或未设名/槽（如剖析未开启的函数）时空操作。
     pub(super) fn prof_exit(&mut self) -> Result<(), String> {
+        self.prof_call("qi_prof_exit")
+    }
+
+    /// Start of a `捕获` block; does nothing when profiling is off.
+    pub(super) fn prof_unwind(&mut self) -> Result<(), String> {
+        self.prof_call("qi_prof_unwind")
+    }
+
+    /// Calls `runtime_fn(name, enter time)` for the function being generated.
+    fn prof_call(&mut self, runtime_fn: &str) -> Result<(), String> {
         if !self.profiler {
             return Ok(());
         }
@@ -70,8 +80,8 @@ impl<'ctx> CodegenBackend<'ctx> {
             .map_err(|e| e.to_string())?;
         let exit = self
             .module
-            .get_function("qi_prof_exit")
-            .ok_or_else(|| "qi_prof_exit 原型缺失（剖析未声明？）".to_string())?;
+            .get_function(runtime_fn)
+            .ok_or_else(|| format!("{runtime_fn} 原型缺失（剖析未声明？）"))?;
         self.builder
             .build_call(exit, &[name_ptr.into(), t.into()], "")
             .map_err(|e| e.to_string())?;

@@ -624,6 +624,23 @@ pub extern "C" fn qi_proc_uptime_ms() -> i64 {
     uptime_ms()
 }
 
+/// CPU time used by the whole process (user + system), in microseconds.
+#[cfg(unix)]
+pub(crate) fn process_cpu_us() -> i64 {
+    let us = |t: libc::timeval| t.tv_sec as i64 * 1_000_000 + t.tv_usec as i64;
+    rusage_self()
+        .map(|u| us(u.ru_utime) + us(u.ru_stime))
+        .unwrap_or(0)
+}
+
+/// CPU time used by the whole process (user + system), in microseconds.
+#[cfg(not(unix))]
+#[allow(dead_code)]
+pub(crate) fn process_cpu_us() -> i64 {
+    let (user, sys) = platform_cpu_ms();
+    (user + sys) * 1_000
+}
+
 /// 瞬时 CPU 使用率百分比（滑动采样窗口 `Δ(user+sys) / Δwall * 100.0`，多核可超 100%）。
 pub(crate) fn sample_cpu_percent() -> f64 {
     use std::sync::Mutex;

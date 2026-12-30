@@ -115,7 +115,7 @@ pub struct Cli {
     pub source_files: Vec<PathBuf>,
 
     /// 显示帮助信息 | Show help information
-    #[arg(short, long, action = clap::ArgAction::Help)]
+    #[arg(short, long, global = true, action = clap::ArgAction::Help)]
     help: Option<bool>,
 
     /// 显示版本信息 | Show version information
@@ -238,6 +238,41 @@ pub enum Commands {
         /// 以 LLDB 交互式调试器启动（自动加载 Qi 中文格式化脚本）| Launch under LLDB with Qi pretty-printers
         #[arg(long)]
         lldb: bool,
+
+        /// 用 LLDB 调试运行中的进程 | Attach LLDB to a running process
+        #[arg(long = "附加", alias = "attach", value_name = "PID", conflicts_with_all = ["file", "args"])]
+        attach: Option<u32>,
+    },
+
+    /// 编辑器调试适配器（stdio）| Debug adapter for editors (DAP over stdio)
+    #[command(visible_aliases = &["调试适配器"])]
+    Dap,
+
+    /// 录制 CPU、内存与函数调用时间线 | Record a CPU, memory and call timeline
+    #[command(visible_aliases = &["追踪"])]
+    Trace {
+        /// 源文件路径 | Source file path (defaults to qi.toml entry)
+        file: Option<PathBuf>,
+
+        /// 运行参数 | Runtime arguments
+        #[arg(trailing_var_arg = true)]
+        args: Vec<String>,
+
+        /// 记录文件（默认 <源文件名>.trace.json）| Recording to write
+        #[arg(short, long = "记录", alias = "output")]
+        output: Option<PathBuf>,
+
+        /// 采样间隔毫秒 | Sampling interval in milliseconds
+        #[arg(long = "间隔", alias = "interval", default_value_t = 10)]
+        interval: u64,
+
+        /// 运行秒数上限 | Stop after this many seconds
+        #[arg(long = "超时", alias = "timeout")]
+        timeout: Option<u64>,
+
+        /// 输出 JSON | Print JSON
+        #[arg(long)]
+        json: bool,
     },
 
     /// 先查语法再运行 | Check syntax, then run
@@ -664,7 +699,11 @@ impl Cli {
                 flamegraph,
                 debug_addr,
                 lldb,
+                attach,
             }) => {
+                if let Some(pid) = attach {
+                    return crate::cli::debugger::attach(pid);
+                }
                 let (file, args) = resolve_optional_file_and_args(file, args)?;
                 self.debug_file(
                     file,
@@ -679,6 +718,24 @@ impl Cli {
                     config,
                 )
                 .await
+            }
+            Some(Commands::Dap) => crate::cli::debugger::run_dap(),
+            Some(Commands::Trace {
+                file,
+                args,
+                output,
+                interval,
+                timeout,
+                json,
+            }) => {
+                let (file, args) = resolve_optional_file_and_args(file, args)?;
+                let options = crate::cli::trace::TraceOptions {
+                    output,
+                    interval_ms: interval,
+                    timeout,
+                    json,
+                };
+                crate::cli::trace::run_trace(file, args, options, config)
             }
             Some(Commands::CheckRun {
                 file,
@@ -1900,25 +1957,19 @@ impl Cli {
             println!("  ⚡ 优化级别: 无 (-O0)");
         }
 
-        // Step 2: Interactive LLDB mode (auto-load qi_lldb.py pretty-printer if present)
+        // Step 2: Interactive LLDB mode
         if lldb {
-            let mut cmd = std::process::Command::new("lldb");
-            if let Some(script) = find_qi_lldb_script() {
-                println!("  🐍 加载 Qi LLDB 格式化脚本: {}", script.display());
-                cmd.arg("-o")
-                    .arg(format!("command script import {}", script.display()));
+            let debugged = crate::cli::debugger::launch(&compile_result.executable_path, &args);
+            // On macOS the debug info stays in the object files, so they go only now.
+            for path in compile_result
+                .object_paths
+                .iter()
+                .chain(&compile_result.ir_paths)
+                .chain([&compile_result.executable_path])
+            {
+                let _ = std::fs::remove_file(path);
             }
-            cmd.arg(&compile_result.executable_path);
-            if !args.is_empty() {
-                cmd.arg("--").args(&args);
-            }
-            let status = cmd.status().map_err(CliError::Io)?;
-            if !status.success() {
-                return Err(CliError::Compilation(crate::CompilerError::Codegen(
-                    format!("lldb 退出码: {:?}", status.code()),
-                )));
-            }
-            return Ok(());
+            return debugged;
         }
 
         // Step 3: Setup debugging environment (now genuinely wired to qi-runtime!)
@@ -2724,41 +2775,6 @@ fn link_wasm_inner(
         );
     }
     Err(CliError::Compilation(crate::CompilerError::Codegen(msg)))
-}
-
-/// 定位 Qi 的 LLDB 中文格式化脚本（`qi_lldb.py`）：
-/// 依次查找 `QI_LLDB_SCRIPT` → `<prefix>/share/qi/qi_lldb.py` → `~/.local/share/qi/qi_lldb.py`
-/// → 工作区 `qi-vscode/debugger/qi_lldb.py`。
-fn find_qi_lldb_script() -> Option<PathBuf> {
-    if let Ok(p) = std::env::var("QI_LLDB_SCRIPT") {
-        let pb = PathBuf::from(p);
-        if pb.is_file() {
-            return Some(pb);
-        }
-    }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(prefix) = exe.parent().and_then(|p| p.parent()) {
-            let cand = prefix.join("share").join("qi").join("qi_lldb.py");
-            if cand.is_file() {
-                return Some(cand);
-            }
-        }
-    }
-    if let Ok(home) = std::env::var("HOME") {
-        let cand = PathBuf::from(home)
-            .join(".local")
-            .join("share")
-            .join("qi")
-            .join("qi_lldb.py");
-        if cand.is_file() {
-            return Some(cand);
-        }
-    }
-    let rel = PathBuf::from("qi-vscode/debugger/qi_lldb.py");
-    if rel.is_file() {
-        return Some(rel);
-    }
-    None
 }
 
 struct ProjectEntry {

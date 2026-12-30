@@ -15,8 +15,8 @@
 //!   走「未知语言」的降级路径。标 C99 的效果是调试器按 C 的惯例解释我们的
 //!   类型和调用约定 —— 而 qi 的 ABI 本来就是 C ABI，这是最贴近事实的谎。
 //!
-//! - **名字用中文原名，linkage name 用 mangled 符号**。DW_AT_name 是 UTF-8，
-//!   lldb 显示中文没问题；DW_AT_linkage_name 保证符号能对回 nm 看到的东西。
+//! - **名字用中文原名，不写 linkage name**。DW_AT_name 是 UTF-8，lldb 显示中文没
+//!   问题；有 DW_AT_linkage_name 时 lldb 会改用它，而我们的 `_Z_<HEX>` 它解不开。
 //!
 //! - **语句级位置，不做表达式级**。断点和单步只需要语句粒度；表达式级位置的
 //!   收益是「一行里多个调用能分开」，代价是每个表达式降级点都要插钩子 ——
@@ -56,8 +56,8 @@ use super::CodegenBackend;
 use crate::lexer::tokens::Span;
 use crate::parser::ast::AstNode;
 use inkwell::debug_info::{
-    AsDIScope, DIBasicType, DICompileUnit, DIFile, DIFlagsConstants, DILocation, DISubprogram,
-    DIType, DWARFEmissionKind, DWARFSourceLanguage, DebugInfoBuilder,
+    AsDIScope, DICompileUnit, DIFile, DIFlagsConstants, DILocation, DISubprogram, DIType,
+    DWARFEmissionKind, DWARFSourceLanguage, DebugInfoBuilder,
 };
 use inkwell::values::{FunctionValue, PointerValue};
 use std::cell::Cell;
@@ -125,14 +125,11 @@ pub(super) struct DebugContext<'ctx> {
     curr_pos: Cell<Option<DILocation<'ctx>>>,
     /// 当前函数所属文件（位置换算查 文件表 用）。
     current_file: Option<String>,
-    /// 基础 DIType 缓存。键是 DW_ATE 编码 + 位宽，够区分我们用到的那几个。
-    basic_type: HashMap<(u32, u64), DIBasicType<'ctx>>,
-    /// 指针类 DIType（字符串统一近似成 `char*`；深度耗尽的复合类型退回 `void*`）。
-    char_ptr: Option<DIType<'ctx>>,
+    /// Scalar types by Qi name.
+    scalar_ty: HashMap<String, DIType<'ctx>>,
     opaque_ptr: Option<DIType<'ctx>>,
-    /// 复合 DIType 缓存：(类型键, 剩余展开深度) → 引用类型。见 复合类型.rs。
-    /// 键里必须带深度 —— 同一结构体在不同深度是不同的条目（深层那份字段更浅）。
-    compound_ty: HashMap<(String, u8), DIType<'ctx>>,
+    /// Composite types by key; holds a placeholder while a type is being built.
+    compound_ty: HashMap<String, DIType<'ctx>>,
     /// 当前函数的中文显示名。闭包合成时拿它拼「外层·闭包N」，让 backtrace
     /// 里的闭包帧看得出是谁的闭包。
     curr_fn_display_name: Option<String>,
@@ -221,93 +218,71 @@ impl<'ctx> CodegenBackend<'ctx> {
             curr_scope: None,
             curr_pos: Cell::new(None),
             current_file: None,
-            basic_type: HashMap::new(),
-            char_ptr: None,
+            scalar_ty: HashMap::new(),
             opaque_ptr: None,
             compound_ty: HashMap::new(),
             curr_fn_display_name: None,
         });
     }
 
-    /// Qi 类型 → DIType 的统一入口。复合类型（结构体/数组/枚举）按
-    /// [`复合类型::最大展开深度`] 展开成可在 lldb 里点开字段的形状，见 复合类型.rs。
-    fn dbg_type(&mut self, t: QiType) -> Option<DIType<'ctx>> {
-        self.dbg_type_depth(t, composite::MAX_EXPAND_DEPTH)
-    }
-
-    /// 标量与指针近似类型：整数/浮点/布尔/字符串/裸指针/函数值/通道/未来。
-    /// 复合类型不走这里（走 调试_类型深度）。
+    /// Describes scalars and pointers whose layout is private to the runtime. Each one is a
+    /// typedef carrying the Qi name, so LLDB prints `(整数) 年龄` rather than `(long) 年龄`.
     fn dbg_scalar_type(&mut self, t: QiType) -> Option<DIType<'ctx>> {
-        // 闭包/通道/未来/裸指针：内部布局是运行时的私事（fat obj / 调度器句柄 /
-        // coro frame），展开出来的字段对写 qi 的人没有意义 —— 统一 void*，
-        // 与深度耗尽时的兜底共用同一份构造。
-        if matches!(
-            t,
-            QiType::Pointer | QiType::FnValue(_) | QiType::Channel(_) | QiType::Future(_)
-        ) {
-            return self.dbg_opaque_ptr();
+        if t == QiType::Void {
+            return None;
         }
-        let d = self.debug.as_mut()?;
-        let base = |d: &mut DebugContext<'ctx>,
-                    nm: &str,
-                    bit_width: u64,
-                    encoding: u32|
-         -> Option<DIType<'ctx>> {
-            if let Some(t) = d.basic_type.get(&(encoding, bit_width)) {
-                return Some(t.as_type());
+        let name = self.dbg_type_name(t);
+        if let Some(t) = self.debug.as_ref()?.scalar_ty.get(&name) {
+            return Some(*t);
+        }
+        let public = DIFlagsConstants::PUBLIC;
+        let base = match t {
+            QiType::Pointer | QiType::FnValue(_) | QiType::Channel(_) | QiType::Future(_) => {
+                self.dbg_opaque_ptr()?
             }
-            let t = d
-                .gen
-                .create_basic_type(nm, bit_width, encoding, DIFlagsConstants::PUBLIC)
-                .ok()?;
-            d.basic_type.insert((encoding, bit_width), t);
-            Some(t.as_type())
-        };
-        match t {
-            QiType::Void => None,
-            QiType::Float => base(d, "浮点数", 64, DW_ATE_FLOAT),
-            // LLVM 里布尔是 i1，但 DWARF 的最小可寻址单位是字节；标 8 位
-            // boolean，lldb 打印出 true/false 而不是 0/1。
-            QiType::Bool => base(d, "布尔", 8, DW_ATE_BOOLEAN),
             QiType::String => {
-                if d.char_ptr.is_none() {
-                    let c = d
-                        .gen
-                        // 基础类型名故意用英文 `char`：lldb 判断「这个指针要不要
-                        // 按 C 字符串打印」是**按 DW_AT_name 匹配内建类型名**的
-                        // （DWARFASTParserClang::GetBuiltinTypeForDWARFEncodingAndBitSize），
-                        // 叫「字符」它认不出来，`名字` 就只打一个地址。
-                        // 外层指针类型名仍是「字符串」，用户看到的是 (字符串) 名字 = "小明"。
-                        .create_basic_type("char", 8, DW_ATE_SIGNED_CHAR, DIFlagsConstants::PUBLIC)
-                        .ok()?;
-                    let p = d.gen.create_pointer_type(
-                        "字符串",
-                        c.as_type(),
-                        64,
-                        64,
-                        inkwell::AddressSpace::default(),
-                    );
-                    d.char_ptr = Some(p.as_type());
-                }
-                d.char_ptr
+                let gen = &self.debug.as_ref()?.gen;
+                // LLDB recognises C strings by the element type being named `char`.
+                let c = gen
+                    .create_basic_type("char", 8, DW_ATE_SIGNED_CHAR, public)
+                    .ok()?;
+                let space = inkwell::AddressSpace::default();
+                gen.create_pointer_type("", c.as_type(), 64, 64, space)
+                    .as_type()
             }
-            // 整数 / 未知 都是 i64（复合类型在 复合类型.rs 里真展开，不落到这里）
-            _ => base(d, "整数", 64, DW_ATE_SIGNED),
-        }
+            _ => {
+                let (name, bits, encoding) = match t {
+                    QiType::Float => ("double", 64, DW_ATE_FLOAT),
+                    // i1 in LLVM, but a byte is the smallest thing DWARF can address.
+                    QiType::Bool => ("bool", 8, DW_ATE_BOOLEAN),
+                    _ => ("long", 64, DW_ATE_SIGNED),
+                };
+                let gen = &self.debug.as_ref()?.gen;
+                gen.create_basic_type(name, bits, encoding, public)
+                    .ok()?
+                    .as_type()
+            }
+        };
+        let d = self.debug.as_mut()?;
+        let (file, scope) = (d.unit.get_file(), d.unit.as_debug_info_scope());
+        let named = d
+            .gen
+            .create_typedef(base, &name, file, 0, scope, 0)
+            .as_type();
+        d.scalar_ty.insert(name, named);
+        Some(named)
     }
 
     /// 给一个正在生成的函数建 DISubprogram 并挂上去，同时把 builder 的当前
     /// 位置设到声明行。
     ///
-    /// `显示名` 是中文原名（进 DW_AT_name），`符号名` 是 mangled（进
-    /// DW_AT_linkage_name）。`参数类型` 只用来填 DW_AT_type 的签名，缺了也不
+    /// `显示名` 是中文原名（进 DW_AT_name）。`参数类型` 只用来填 DW_AT_type 的签名，缺了也不
     /// 影响断点。span 落不到有效行时（合成节点）整条跳过 —— 宁可这个函数没有
     /// 调试条目，也不要给 lldb 一个 0 行。
     pub(super) fn dbg_enter_fn(
         &mut self,
         func: FunctionValue<'ctx>,
         display_name: &str,
-        sym_name: &str,
         span: Span,
         param_types: &[QiType],
         ret_type: QiType,
@@ -349,7 +324,9 @@ impl<'ctx> CodegenBackend<'ctx> {
         let sp = d.gen.create_function(
             d.unit.as_debug_info_scope(),
             display_name,
-            Some(sym_name),
+            // LLDB would show a linkage name instead of the Qi name, and cannot demangle ours.
+            // Empty rather than None, for which inkwell repeats the display name.
+            Some(""),
             file,
             line,
             subroutine_ty,
@@ -539,6 +516,27 @@ impl<'ctx> CodegenBackend<'ctx> {
     pub(super) fn dbg_finalize(&self) {
         if let Some(d) = self.debug.as_ref() {
             d.gen.finalize();
+        }
+    }
+}
+
+/// Removes the linkage names that CoroSplit gives to the parts of a coroutine, which LLDB
+/// would show instead of the Qi name. Call after the optimisation passes.
+pub(super) fn clear_linkage_names(module: &inkwell::module::Module) {
+    use inkwell::llvm_sys::{core, debuginfo::LLVMGetSubprogram};
+    use inkwell::values::AsValueRef;
+    /// Position of `linkageName` among the operands of a DISubprogram.
+    const LINKAGE_NAME: u32 = 3;
+    let context = module.get_context().raw();
+    for func in module.get_functions() {
+        // SAFETY: a function's subprogram is a live DISubprogram node of this context, and its
+        // linkage name may be null.
+        unsafe {
+            let subprogram = LLVMGetSubprogram(func.as_value_ref());
+            if !subprogram.is_null() {
+                let node = core::LLVMMetadataAsValue(context, subprogram);
+                core::LLVMReplaceMDNodeOperandWith(node, LINKAGE_NAME, std::ptr::null_mut());
+            }
         }
     }
 }

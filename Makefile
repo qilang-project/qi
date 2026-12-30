@@ -26,7 +26,8 @@
 #   make grpc             gRPC 全套互通验收（要 qi-grpc 仓）
 #   make gui-smoke        GUI 冒烟（要显示环境 + GUI 版运行时，不进 ci；CI 里是单独的 job）
 #   make gui-archive      运行时归档选择（CLI 程序链普通版、GUI 程序链 GUI 版，不开窗）
-#   make ci               CI 跑的全部（= check naming test integration typecheck rc run pkg stdlib regress build-cache ffi-link bindgen examples debuginfo fuzz grpc wasm）
+#   make diagnostics      qi trace、内存剖析与 /debug/qi 验收
+#   make ci               CI 跑的全部（= check naming test integration typecheck rc run pkg stdlib regress build-cache ffi-link bindgen examples debuginfo diagnostics fuzz grpc wasm）
 #   make install          装到 /usr/local（同步编译器 + 运行时归档）
 #   make release          给 origin/main 打 tag 并推送（触发 Release workflow）
 
@@ -108,7 +109,7 @@ check-llvm:
 	       exit 1 ;; \
 	  esac
 
-.PHONY: help build runtime runtime-gui test test-runtime integration typecheck rc run pkg stdlib regress build-cache ffi-link bindgen examples debuginfo fuzz grpc gui-smoke gui-archive check lint-strict ci install \
+.PHONY: help build runtime runtime-gui test test-runtime integration typecheck rc run pkg stdlib regress build-cache ffi-link bindgen examples debuginfo diagnostics fuzz grpc gui-smoke gui-archive check lint-strict ci install \
         release clean version check-llvm
 
 help:
@@ -217,6 +218,9 @@ examples: build $(RUNTIME_LIB)
 debuginfo: build $(RUNTIME_LIB)
 	QI_RUNTIME_LIB=$(RUNTIME_LIB) bash tests/调试信息/断言.sh $(QI)
 
+diagnostics: build $(RUNTIME_LIB)
+	QI_RUNTIME_LIB=$(RUNTIME_LIB) bash tests/诊断/断言.sh $(QI)
+
 # 差分模糊：随机生成良类型程序，比 参考求值器 / 无优化 / 最大优化 三份答案。
 # 单列一条并且 cargo test 里 #[ignore]，是因为每个程序要编译链接**两次**，
 # 12 个程序 ~20 秒，比整套单测（1.8 秒）还慢一个量级 —— 混进 `make test`
@@ -318,7 +322,7 @@ lint-strict:
 # 2026-09-03 试着加进来过，当场把 ubuntu/macOS 两个 Build+Test 干红：
 # 那两个 job 用浮动 @stable，装不到 1.92.0，fmt-check 的守卫直接 exit 1。
 # 本地提交前想全查一遍：make fmt-check ci
-ci: check-llvm check naming test test-runtime integration typecheck rc run pkg stdlib regress build-cache ffi-link bindgen examples debuginfo fuzz grpc wasm
+ci: check-llvm check naming test test-runtime integration typecheck rc run pkg stdlib regress build-cache ffi-link bindgen examples debuginfo diagnostics fuzz grpc wasm
 
 install: build $(RUNTIME_LIB)
 	QI_PREFIX=$(PREFIX) bash scripts/同步本地构建.sh --跳过构建

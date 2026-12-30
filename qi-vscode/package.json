@@ -245,6 +245,11 @@
         "category": "Qi"
       }
     ],
+    "breakpoints": [
+      {
+        "language": "qi"
+      }
+    ],
     "debuggers": [
       {
         "type": "qi",
@@ -297,6 +302,14 @@
                 "default": {}
               }
             }
+          },
+          "attach": {
+            "properties": {
+              "pid": {
+                "type": "number",
+                "description": "进程号"
+              }
+            }
           }
         },
         "initialConfigurations": [
@@ -322,6 +335,14 @@
               "program": "^\"\\${file}\"",
               "args": [],
               "cwd": "^\"\\${workspaceFolder}\""
+            }
+          },
+          {
+            "label": "Qi: 附加到进程",
+            "body": {
+              "type": "qi",
+              "request": "attach",
+              "name": "附加 Qi 进程"
             }
           }
         ]

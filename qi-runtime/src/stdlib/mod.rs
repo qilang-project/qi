@@ -75,6 +75,7 @@ pub mod task_local_ffi;
 pub mod tensor;
 pub mod tensor_ffi;
 pub mod test_ffi;
+pub mod trace;
 pub mod vector;
 pub mod vector_ffi;
 pub mod vindex_ffi;

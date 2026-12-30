@@ -96,6 +96,9 @@ pub fn run_top(
                 .map_err(|e| CliError::Compilation(crate::CompilerError::Codegen(e)))?;
             let heap =
                 http_get_json(&target_url, "/debug/qi/heap").unwrap_or(serde_json::json!({}));
+            // Absent from programs built with an older runtime.
+            let history =
+                http_get_json(&target_url, "/debug/qi/history").unwrap_or(serde_json::json!({}));
             let goros =
                 http_get_json(&target_url, "/debug/qi/goroutines").unwrap_or(serde_json::json!({}));
             let prof =
@@ -106,6 +109,7 @@ pub fn run_top(
                     "url": target_url,
                     "stats": stats,
                     "heap": heap,
+                    "history": history,
                     "goroutines": goros,
                     "profile": prof,
                 });
@@ -141,6 +145,17 @@ pub fn run_top(
                     thr,
                     fds
                 );
+                for (name, key) in [("CPU", "cpu_percent"), ("RSS", "rss_bytes")] {
+                    let values: Vec<f64> = history[key]
+                        .as_array()
+                        .map(|v| v.iter().filter_map(|x| x.as_f64()).collect())
+                        .unwrap_or_default();
+                    // One bar per second, for the last minute.
+                    let recent = &values[values.len().saturating_sub(60)..];
+                    if recent.len() > 1 {
+                        println!(" {name} {}", super::trace::sparkline(recent, 60));
+                    }
+                }
                 println!(
                     " 协程: {:<5}  |  RC对象: {}  串: {}  JSON句柄: {}  |  池命中: {:.1}%",
                     goro, objs, strs, jh, pool_hit

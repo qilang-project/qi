@@ -399,6 +399,7 @@ impl<'ctx> CodegenBackend<'ctx> {
         self.builder
             .build_call(pop_fn, &[], "")
             .map_err(|e| e.to_string())?;
+        self.prof_unwind()?;
         if let Some(clause) = t.catch_clauses.first() {
             self.symbol.enter_scope();
             // 错误变量自成一层作用域（同 对于 的循环变量）：出 catch 恢复外层同名

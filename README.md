@@ -118,6 +118,8 @@ git clone https://github.com/qilang-project/qi-skills.git && ./qi-skills/skills/
 | `qi doctor <文件>` | `qi 诊断` | 静态环检测、CPU 火焰图（`--火焰图`）与堆剖析（`--内存详情`） |
 | `qi debug --lldb <文件>` | `qi 调试` | 带 DWARF 调试信息编译并拉起 LLDB 断点调试 |
 | `qi top --地址 <url>` | — | 终端实时监控 CPU%、RSS、堆分布与协程数 |
+| `qi trace <文件>` | `qi 追踪` | CPU、内存与函数调用时间线 |
+| `qi dap` | `qi 调试适配器` | 编辑器调试适配器（DAP） |
 | `qi mcp` | — | 启动内置 stdio MCP 服务器供 AI 助手直连 |
 
 ## 性能基准

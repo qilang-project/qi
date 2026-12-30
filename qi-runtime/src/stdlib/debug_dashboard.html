@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Qi 诊断</title>
+<style>
+  :root {
+    color-scheme: light;
+    --page: #f6f7f8; --surface: #ffffff; --line: #e6e8eb;
+    --text: #191919; --muted: #666666; --series: #257de0; --grid: #eceef0;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 20px 24px 40px; background: var(--page); color: var(--text);
+    font: 14px/1.5 "PingFang SC", "Microsoft YaHei", system-ui, sans-serif; }
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin-bottom: 16px; }
+  h1 { margin: 0; font-size: 18px; }
+  h2 { margin: 0 0 8px; font-size: 14px; font-weight: 600; }
+  #process { color: var(--muted); flex: 1; }
+  a, button { font: inherit; font-size: 13px; color: var(--text); background: var(--surface);
+    border: 1px solid var(--line); border-radius: 6px; padding: 5px 12px; text-decoration: none; cursor: pointer; }
+  a:hover, button:hover { border-color: #b9bec4; }
+  .grid { display: grid; gap: 12px; margin-bottom: 12px; }
+  .charts { grid-template-columns: repeat(auto-fit, minmax(max(300px, 30%), 1fr)); }
+  .tables { grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); }
+  .card { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; min-width: 0; overflow-x: auto; }
+  .head { display: flex; justify-content: space-between; align-items: baseline; }
+  .now { font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .plot { position: relative; }
+  .plot svg { display: block; width: 100%; height: 120px; }
+  .tip { position: absolute; top: 0; pointer-events: none; background: var(--surface); border: 1px solid var(--line);
+    border-radius: 6px; padding: 2px 8px; font-size: 12px; white-space: nowrap; box-shadow: 0 2px 8px #0000001a; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { padding: 5px 8px; border-bottom: 1px solid var(--line); text-align: right; font-variant-numeric: tabular-nums; }
+  th { color: var(--muted); font-weight: 500; }
+  th:first-child, td:first-child { text-align: left; }
+  .empty { color: var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Qi 诊断</h1>
+  <span id="process"></span>
+  <button id="mark">标记堆基线</button>
+  <a href="/debug/qi/profile?format=svg" target="_blank">火焰图</a>
+</header>
+<section class="grid charts" id="charts"></section>
+<section class="grid tables">
+  <div class="card"><h2>内存</h2><table id="heap"></table></div>
+  <div class="card" id="diff-card" hidden><h2>堆增量</h2><table id="diff"></table></div>
+  <div class="card"><h2>CPU</h2><table id="profile"></table></div>
+  <div class="card"><h2>协程</h2><table id="goroutines"></table></div>
+</section>
+<script>
+const byId = id => document.getElementById(id);
+const get = path => fetch('/debug/qi/' + path).then(r => r.json());
+const count = v => Math.round(v).toLocaleString();
+const bytes = v => {
+  const n = Math.abs(v);
+  if (n >= 1073741824) return (v / 1073741824).toFixed(2) + ' GB';
+  if (n >= 1048576) return (v / 1048576).toFixed(1) + ' MB';
+  if (n >= 1024) return (v / 1024).toFixed(1) + ' KB';
+  return v + ' B';
+};
+const signed = format => v => (v > 0 ? '+' : '') + format(v);
+const make = (tag, text, cls) => {
+  const el = document.createElement(tag);
+  if (text !== undefined) el.textContent = text;
+  if (cls) el.className = cls;
+  return el;
+};
+
+function fillTable(id, heads, rows) {
+  const table = byId(id);
+  if (!rows.length) { table.replaceChildren(make('caption', '无', 'empty')); return; }
+  const line = (tag, cells) => { const tr = make('tr'); cells.forEach(c => tr.append(make(tag, c))); return tr; };
+  table.replaceChildren(line('th', heads), ...rows.map(r => line('td', r)));
+}
+
+const SVG = 'http://www.w3.org/2000/svg';
+const draw = (tag, attrs) => {
+  const el = document.createElementNS(SVG, tag);
+  for (const k in attrs) el.setAttribute(k, attrs[k]);
+  return el;
+};
+const charts = [
+  ['CPU', 'cpu_percent', v => v.toFixed(1) + '%'],
+  ['常驻内存', 'rss_bytes', bytes],
+  ['对象', 'live_objects', count],
+  ['字符串', 'live_strings', count],
+  ['协程', 'goroutines', count],
+  ['线程', 'threads', count],
+].map(([title, key, format]) => {
+  const card = make('div', undefined, 'card');
+  const head = make('div', undefined, 'head');
+  const now = make('span', '', 'now');
+  head.append(make('h2', title), now);
+  const plot = make('div', undefined, 'plot');
+  const svg = draw('svg', { role: 'img', 'aria-label': title });
+  const tip = make('div', '', 'tip');
+  tip.hidden = true;
+  plot.append(svg, tip);
+  card.append(head, plot);
+  byId('charts').append(card);
+  const chart = { key, format, now, svg, tip, hover: null, data: { at_ms: [] } };
+  svg.addEventListener('pointermove', e => { chart.hover = e.offsetX; render(chart); });
+  svg.addEventListener('pointerleave', () => { chart.hover = null; render(chart); });
+  return chart;
+});
+
+function render(chart) {
+  const at = chart.data.at_ms, values = chart.data[chart.key] || [];
+  if (!values.length) return;
+  const w = chart.svg.clientWidth, h = 120, top = 8, bottom = h - 4;
+  const last = at.length - 1, span = Math.max(at[last] - at[0], 1);
+  const max = Math.max(...values) * 1.1 || 1;
+  const x = i => 5 + (at[i] - at[0]) / span * (w - 10);
+  const y = i => bottom - values[i] / max * (bottom - top);
+  const line = values.map((_, i) => (i ? 'L' : 'M') + x(i).toFixed(1) + ' ' + y(i).toFixed(1)).join('');
+  const parts = [0, 0.5, 1].map(f => {
+    const gy = Math.round(bottom - f * (bottom - top)) + 0.5;
+    return draw('line', { x1: 0, x2: w, y1: gy, y2: gy, stroke: 'var(--grid)' });
+  });
+  parts.push(
+    draw('path', { d: `${line}L${x(last)} ${bottom}L${x(0)} ${bottom}Z`, fill: 'var(--series)', opacity: 0.1 }),
+    draw('path', { d: line, fill: 'none', stroke: 'var(--series)', 'stroke-width': 2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }));
+  let mark = last;
+  if (chart.hover !== null) {
+    mark = values.reduce((best, _, i) => Math.abs(x(i) - chart.hover) < Math.abs(x(best) - chart.hover) ? i : best, 0);
+    parts.push(draw('line', { x1: x(mark), x2: x(mark), y1: top, y2: bottom, stroke: 'var(--muted)' }));
+    chart.tip.textContent = `${chart.format(values[mark])} · ${Math.round((at[mark] - at[last]) / 1000)}s`;
+  }
+  chart.tip.hidden = chart.hover === null;
+  if (chart.hover !== null) {
+    chart.tip.style.left = Math.max(0, Math.min(x(mark) + 8, w - chart.tip.offsetWidth)) + 'px';
+  }
+  parts.push(draw('circle', { cx: x(mark), cy: y(mark), r: 4, fill: 'var(--series)', stroke: 'var(--surface)', 'stroke-width': 2 }));
+  chart.svg.replaceChildren(...parts);
+  chart.now.textContent = chart.format(values[last]);
+}
+
+async function refresh() {
+  const [stats, history, heap, diff, profile, goroutines] = await Promise.all(
+    ['stats', 'history', 'heap', 'heap/diff', 'profile', 'goroutines'].map(get));
+  byId('process').textContent =
+    `PID ${stats.pid} · ${Math.round(stats.uptime_ms / 1000)}s · 峰值 ${bytes(stats.peak_rss_bytes)} · FD ${stats.open_fd_count}`;
+  charts.forEach(c => { c.data = history; render(c); });
+  fillTable('heap', ['类型', '活跃', '占用', '峰值', '累计分配'], heap.types.slice(0, 15).map(t =>
+    [t.type, count(t.live_count), bytes(t.live_bytes), bytes(t.peak_live_bytes), count(t.total_allocs)]));
+  byId('diff-card').hidden = !diff.has_baseline;
+  if (diff.has_baseline) {
+    fillTable('diff', ['类型', '活跃', '占用', '分配'], [
+      ['常驻内存', '', signed(bytes)(diff.delta_rss_bytes), ''],
+      ...diff.types.slice(0, 15).map(t => [t.type, signed(count)(t.delta_live_count),
+        signed(bytes)(t.delta_live_bytes), signed(count)(t.delta_total_allocs)])]);
+  }
+  fillTable('profile', ['函数', '次数', '总计 ms', '自身 ms'], profile.functions.slice(0, 15).map(f =>
+    [f.name, count(f.calls), f.total_ms.toFixed(1), f.self_ms.toFixed(1)]));
+  fillTable('goroutines', ['协程', '已运行 ms', '线程'], (goroutines.items || []).slice(0, 15).map(g =>
+    ['#' + g.id, count(g.age_ms), g.thread]));
+}
+byId('mark').addEventListener('click', () => get('heap/mark').then(refresh));
+const loop = () => refresh().catch(() => {}).then(() => setTimeout(loop, 1000));
+loop();
+</script>
+</body>
+</html>
