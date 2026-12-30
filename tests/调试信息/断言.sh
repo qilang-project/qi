@@ -16,10 +16,11 @@
 #     - 无优化档（-O none）验收完整调试体验：文件行号断点 / backtrace / 单步 / 变量；
 #     - 默认优化档只验收较弱但稳定的性质：函数符号断点能命中、backtrace 有函数名。
 #
-# 三份样本各管一段：
+# 四份样本各管一段：
 #   斐波那契.qi —— 行号表 / 断点 / 单步 / 标量变量（第 1~4 节）
 #   复合类型.qi —— 结构体展开 / 嵌套 / 自引用 / 数组 / 枚举（第 5 节）
 #   协程闭包.qi —— 协程体与闭包体的 DISubprogram（第 6 节）
+#   数据查看.qi —— qi_lldb.py 对数组/字典/枚举/选项/函数值的显示（第 7 节）
 #
 # shell 变量一律 ASCII（macOS 自带 bash 3.2，中文变量名在它上面不可靠）。
 
@@ -103,8 +104,11 @@ for c in llvm-dwarfdump dwarfdump; do
 done
 # macOS 上 Homebrew 的 lldb 常年缺 debugserver 的签名，控制不了进程；
 # 系统自带那个（随 Xcode CLT）才是能用的。优先它。
+# QI_LLDB 指定另一个 lldb（系统自带的在比它新的 macOS 上会崩溃）。
 LLDB=""
-if [ -x /usr/bin/lldb ]; then
+if [ -n "${QI_LLDB:-}" ]; then
+  LLDB="$QI_LLDB"
+elif [ -x /usr/bin/lldb ]; then
   LLDB=/usr/bin/lldb
 elif command -v lldb >/dev/null 2>&1; then
   LLDB="$(command -v lldb)"
@@ -126,6 +130,7 @@ mkdir -p "$WORK_DIR"
 cp "$SCRIPT_DIR/$SRC_NAME" "$WORK_DIR/$SRC_NAME"
 cp "$SCRIPT_DIR/复合类型.qi" "$WORK_DIR/复合类型.qi"
 cp "$SCRIPT_DIR/协程闭包.qi" "$WORK_DIR/协程闭包.qi"
+cp "$SCRIPT_DIR/数据查看.qi" "$WORK_DIR/数据查看.qi"
 cd "$WORK_DIR" || exit 2
 
 # ---- 1. 无优化档编译（调试信息默认开，不用加任何开关）------------------
@@ -160,8 +165,8 @@ else
   # DW_AT_decl_file 指向 .qi 源文件（这一项 dwarfdump 原样打印）
   assert_contains "DW_AT_decl_file 指向 ${SRC_NAME}" dwarf.txt "DW_AT_decl_file"
   assert_contains "DW_AT_decl_file 路径含 ${SRC_NAME}" dwarf.txt "$SRC_NAME"
-  # linkage name = mangled 符号，能跟 nm 对上
-  assert_contains "DW_AT_linkage_name 是 mangled 符号" dwarf.txt "DW_AT_linkage_name"
+  # 有 linkage name 时 lldb 会显示 _Z_E587… 而不是中文名
+  assert_not_contains "函数没有 DW_AT_linkage_name" dwarf.txt "DW_AT_linkage_name"
   # 语言码
   assert_contains "编译单元语言标 DW_LANG_C99" dwarf.txt "DW_LANG_C99"
   # 局部变量 / 形参（P1）
@@ -221,8 +226,9 @@ else
 
   assert_contains "文件:行号 断点真的命中" lldb.log "stop reason = breakpoint"
   assert_contains "backtrace 里有 ${SRC_NAME}:16" lldb.log "$SRC_NAME:16"
-  assert_contains "backtrace 里有 qi 函数名（累加 的 mangled 符号）" lldb.log "_Z_"
-  assert_contains "backtrace 里有 main 帧且定位到 .qi" lldb.log "main at $SRC_NAME"
+  assert_contains "backtrace 显示中文函数名和实参" lldb.log "累加(上限=10) at $SRC_NAME"
+  assert_contains "backtrace 里有 入口 帧且定位到 .qi" lldb.log "入口 at $SRC_NAME"
+  assert_contains "变量类型显示成 Qi 类型名" lldb.log "(整数) 上限 = 10"
   # 形参 / 局部变量（P1）：中文名 + 值
   assert_contains "frame variable 看得到形参 上限" lldb.log "上限 = 10"
   assert_contains "frame variable 看得到局部变量 合计" lldb.log "合计 = 0"
@@ -411,7 +417,6 @@ else
 
   # 6.2 协程体断点（等待 之后的行）。CoroSplit 把协程拆成 ramp/.resume/
   #     .destroy/.cleanup，同一行会有多个 location —— 命中哪个克隆都算数。
-  SLOW_SYM="_Z_$(printf '%s' '主程序$慢加#1' | od -An -tx1 -v | tr -d ' \n' | tr 'a-f' 'A-F')"
   "$LLDB" -b \
     -o "breakpoint set -f $ASRC -l $ALINE_CORO" \
     -o "breakpoint list" \
@@ -420,7 +425,7 @@ else
     -o "frame variable" \
     -o quit ./"$AEXE" >lldb协程.log 2>&1
   assert_contains "协程体断点命中（等待 之后的行）" lldb协程.log "stop reason = breakpoint"
-  assert_contains "协程断点落在 慢加 的函数体（含其 mangled 符号）" lldb协程.log "$SLOW_SYM"
+  assert_contains "协程断点落在 慢加 的函数体" lldb协程.log "慢加"
   assert_contains "协程帧定位回 $ASRC" lldb协程.log "$ASRC:"
   assert_contains "协程跨挂起存活的局部变量可读（中途 = 8）" lldb协程.log "中途 = 8"
   # CoroSplit 后行号表没被丢：三个克隆各自都有这一行的 location
@@ -430,6 +435,64 @@ else
   else
     fail "CoroSplit 后行号表疑似丢失（$ASRC 位置只出现 $CORO_LOCS 次）"
   fi
+fi
+
+# ---- 7. qi_lldb.py：把 Qi 的值显示成 Qi 的样子 ----------------------------
+echo
+echo "-- 7. 数据查看（qi_lldb.py）--"
+DSRC="数据查看.qi"
+DEXE="数据查看$EXE_SUFFIX"
+FORMATTERS="$SCRIPT_DIR/../../qi-vscode/debugger/qi_lldb.py"
+if "$QI_BIN" -O none compile "$DSRC" >编译数据.log 2>&1; then
+  pass "数据查看样本编译成功"
+else
+  fail "数据查看样本编译失败"
+  cat 编译数据.log
+fi
+
+if [ -z "$LLDB" ] || [ "$LLDB_USABLE" -eq 0 ]; then
+  skip "lldb 不可用，跳过 qi_lldb.py 的断言"
+elif ! "$LLDB" -b -o "script print(6*7)" 2>/dev/null | grep -qx 42; then
+  skip "这个 lldb 没有 Python，跳过 qi_lldb.py 的断言"
+else
+  DLINE="$(grep -n '断点' "$DSRC" | tail -1 | cut -d: -f1)"
+  "$LLDB" -b \
+    -o "command script import $FORMATTERS" \
+    -o "breakpoint set -f $DSRC -l $DLINE" \
+    -o run \
+    -o "frame variable" \
+    -o "qi-bt" \
+    -o "qi-var 谁.标签[1]" \
+    -o 'qi-var 名册["二"]' \
+    -o "qi-str 谁.姓名" \
+    -o "qi-obj 谁" \
+    -o "qi-obj 名册" \
+    -o "qi-arr 空组" \
+    -o quit ./"$DEXE" >lldb数据.log 2>&1
+
+  # 下标元素逐个列出，不止 首元素
+  assert_contains "数组：长度" lldb数据.log "组 = 长度 = 4"
+  assert_contains "数组：最后一个元素" lldb数据.log "[3] = 58"
+  assert_contains "字符串数组：元素内容" lldb数据.log '[1] = "乙"'
+  assert_contains "布尔数组：元素步长正确" lldb数据.log "[2] = 真"
+  assert_contains "空数组" lldb数据.log "空组 = 长度 = 0"
+  assert_contains "字典：字符串键" lldb数据.log '["二"] = 2'
+  assert_contains "字典：整数键、浮点值" lldb数据.log "[-3] = 0.25"
+  assert_contains "字典：键数超过一页仍数得对" lldb数据.log "大表 = 长度 = 1000"
+  assert_contains "枚举：浮点载荷按真类型显示" lldb数据.log "形 = 圆(2.5)"
+  assert_contains "枚举：多载荷" lldb数据.log '框 = 盒(3, "木")'
+  assert_contains "选项：有" lldb数据.log "选 = 有(7)"
+  assert_contains "选项：没有" lldb数据.log "缺 = 没有"
+  assert_contains "布尔显示 真" lldb数据.log "可 = 真"
+  assert_contains "函数值显示名字和位置" lldb数据.log "处理·闭包0 $DSRC:"
+  assert_contains "qi-bt 显示中文栈" lldb数据.log "#0  处理 $DSRC:$DLINE"
+  assert_contains "qi-var 走字段和下标" lldb数据.log '(字符串) [1] = "新"'
+  assert_contains "qi-var 走字典键" lldb数据.log '(整数) ["二"] = 2'
+  assert_contains "qi-str 识别 RC 字符串头" lldb数据.log '字节 = 6) "陈默"'
+  assert_contains "qi-obj 识别结构体" lldb数据.log "对象 (rc = "
+  assert_contains "qi-obj 识别字典" lldb数据.log "字典 (rc = 1)"
+  assert_not_contains "没有值被当成未初始化" lldb数据.log "未初始化"
+  assert_not_contains "脚本没有抛异常" lldb数据.log "Traceback"
 fi
 
 # ---- 收尾 --------------------------------------------------------------

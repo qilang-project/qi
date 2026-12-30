@@ -177,14 +177,7 @@ impl<'ctx> CodegenBackend<'ctx> {
         // 参数序号才跟 create_parameter_variable 的 1-based 对得上。
         let mut debug_param = vec![recv_type];
         debug_param.extend_from_slice(&sig.params);
-        self.dbg_enter_fn(
-            func,
-            &prof_display_name,
-            &sym,
-            m.span,
-            &debug_param,
-            sig.ret,
-        );
+        self.dbg_enter_fn(func, &prof_display_name, m.span, &debug_param, sig.ret);
         self.prof_enter(&prof_display_name)?;
 
         // 接收者 自身：alloca 存指针

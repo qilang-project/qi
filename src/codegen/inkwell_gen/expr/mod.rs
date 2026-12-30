@@ -527,6 +527,9 @@ impl<'ctx> CodegenBackend<'ctx> {
                                     .map(Some);
                             }
                         }
+                        if let Some(r) = self.try_append_to_variable(&id.name, &a.value)? {
+                            return Ok(Some(r));
+                        }
                         let (mut v, vt) = self
                             .emit_expr(&a.value)?
                             .ok_or_else(|| "赋值右值无值".to_string())?;
@@ -1631,7 +1634,7 @@ impl<'ctx> CodegenBackend<'ctx> {
     /// 安全前提（调用点必须保证）：`l新建`/`r新建` 仅当该指针是本次刚 alloc、
     /// 只作为这次拼接输入、绝不逃逸也绝不被再引用的临时值时才为 true。
     /// concat 内部先把两侧字节完整拷进新 buffer 再返回，所以返回后释放操作数安全。
-    fn concat_strings_with_release(
+    pub(super) fn concat_strings_with_release(
         &mut self,
         l: inkwell::values::PointerValue<'ctx>,
         lhs_created: bool,

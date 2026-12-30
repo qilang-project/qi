@@ -194,6 +194,22 @@ fn tool_definitions() -> Value {
             }
         },
         {
+            "name": "qi_trace",
+            "description": "Run a Qi program while recording CPU, memory, live objects, coroutines, threads and function calls over time. Returns a JSON summary; trace_file keeps the full timeline (Chrome trace JSON, opens in Perfetto).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "code": { "type": "string", "description": "Inline Qi source code to trace (mutually exclusive with file)." },
+                    "file": { "type": "string", "description": "Path to a .qi file to trace." },
+                    "args": { "type": "array", "items": { "type": "string" }, "description": "Optional CLI arguments passed to the program." },
+                    "trace_file": { "type": "string", "description": "Optional path to keep the timeline at." },
+                    "interval_ms": { "type": "integer", "description": "Sampling interval in milliseconds (default 10)." },
+                    "timeout_secs": { "type": "integer", "description": "Stop the program after this many seconds (for long-running servers, max 90)." },
+                    "cwd": { "type": "string", "description": "Optional working directory." }
+                }
+            }
+        },
+        {
             "name": "qi_fmt",
             "description": "Format Qi (.qi) source code or a file using the official whitespace-preserving formatter.",
             "inputSchema": {
@@ -251,6 +267,7 @@ fn dispatch_tool(name: &str, args: &Value) -> (String, bool) {
         "qi_check" => tool_check(args),
         "qi_run" => tool_run(args),
         "qi_doctor" => tool_doctor(args),
+        "qi_trace" => tool_trace(args),
         "qi_fmt" => tool_fmt(args),
         "qi_stdlib_list" => tool_stdlib_list(),
         "qi_stdlib_search" => tool_stdlib_search(args),
@@ -561,6 +578,58 @@ fn tool_doctor(args: &Value) -> Result<Value, String> {
         "report": report,
         "stdout": if report.is_none() { Value::String(stdout) } else { Value::Null },
         "stderr": stderr,
+    }))
+}
+
+fn tool_trace(args: &Value) -> Result<Value, String> {
+    let (file_path, _tmp) = resolve_input_file(args)?;
+    let mut cmd = Command::new(current_qi_exe()?);
+    cmd.arg("trace").arg(&file_path).arg("--json");
+
+    let scratch = TempWorkspace::from_code("")?;
+    let kept = args
+        .get("trace_file")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty());
+    match kept {
+        Some(path) => cmd.arg("-o").arg(path),
+        None => cmd.arg("-o").arg(scratch.dir.join("trace.json")),
+    };
+    if let Some(ms) = args.get("interval_ms").and_then(Value::as_u64) {
+        cmd.arg("--间隔").arg(ms.max(1).to_string());
+    }
+    let run_limit = args
+        .get("timeout_secs")
+        .and_then(Value::as_u64)
+        .map(|s| s.clamp(1, 90));
+    if let Some(secs) = run_limit {
+        cmd.arg("--超时").arg(secs.to_string());
+    }
+    if let Some(program_args) = args.get("args").and_then(Value::as_array) {
+        cmd.arg("--")
+            .args(program_args.iter().filter_map(Value::as_str));
+    }
+    apply_cwd(&mut cmd, args, &file_path);
+    let wall_limit = run_limit.map_or(60, |s| s + 30);
+    let (exit_code, stdout, stderr, timed_out) =
+        run_command_with_timeout(cmd, Duration::from_secs(wall_limit))?;
+
+    let mut summary: Option<Value> = serde_json::from_str(stdout.trim()).ok();
+    // Reported below, and only if the caller asked to keep it.
+    if let Some(summary) = summary.as_mut().and_then(Value::as_object_mut) {
+        summary.remove("trace");
+    }
+    Ok(json!({
+        "ok": exit_code == 0 && !timed_out,
+        "exit_code": exit_code,
+        "timed_out": timed_out,
+        "trace_file": kept,
+        "summary": summary,
+        "stderr": stderr
+            .lines()
+            .filter(|l| !l.starts_with("[qi-trace]"))
+            .collect::<Vec<_>>()
+            .join("\n")
     }))
 }
 
@@ -1312,11 +1381,13 @@ fn tool_examples(args: &Value) -> Result<Value, String> {
         ),
         (
             "diagnostics",
-            "Runtime process stats (CPU%, RSS, heap snapshot/diff, goroutine dump, demangled backtrace, /debug/qi) & qi doctor / qi top",
+            "Runtime process stats (CPU%, RSS, heap snapshot/diff, goroutine dump, demangled backtrace, /debug/qi) & qi doctor / qi trace / qi top",
             r#"// CLI 诊断：
 //   qi doctor 程序.qi --火焰图 out.svg --内存详情
 //   QI_DEBUG_ADDR=127.0.0.1:46060 QI_MEM_PROF=1 qi run 程序.qi
 //   qi top --地址 http://127.0.0.1:46060
+//   qi trace 程序.qi -o out.json
+//   qi debug --lldb 程序.qi / qi debug --附加 PID / qi dap
 包 主程序
 
 导入 标准库.进程统计
@@ -1479,7 +1550,7 @@ mod tests {
         }))
         .unwrap();
         let tools = list["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 8);
+        assert_eq!(tools.len(), 9);
     }
 
     #[test]

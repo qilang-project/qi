@@ -88,10 +88,13 @@ export function activate(context: vscode.ExtensionContext) {
     });
     context.subscriptions.push(debugCommand);
 
-    // 注册 Qi 调试配置提供器（自动以 -O none -d 编译并加载 qi_lldb.py 交给 CodeLLDB，或回退至终端 qi debug --lldb）
+    // Compiles the .qi file and debugs it with CodeLLDB if installed, otherwise with `qi dap`
     const debugProvider = new QiDebugConfigurationProvider(context.extensionPath);
     context.subscriptions.push(
-        vscode.debug.registerDebugConfigurationProvider('qi', debugProvider)
+        vscode.debug.registerDebugConfigurationProvider('qi', debugProvider),
+        vscode.debug.registerDebugAdapterDescriptorFactory('qi', {
+            createDebugAdapterDescriptor: () => new vscode.DebugAdapterExecutable('qi', ['dap']),
+        })
     );
 
     // 监听 Qi 文件打开事件，确保 LSP 启动
@@ -468,6 +471,21 @@ class QiDebugConfigurationProvider implements vscode.DebugConfigurationProvider 
         folder: vscode.WorkspaceFolder | undefined,
         config: vscode.DebugConfiguration
     ): Promise<vscode.DebugConfiguration | undefined> {
+        const lldbScript = path.join(this.extensionPath, 'debugger', 'qi_lldb.py');
+        const initCommands = [`command script import ${JSON.stringify(lldbScript)}`];
+        const hasCodeLLDB = !!vscode.extensions.getExtension('vadimcn.vscode-lldb');
+
+        if (config.request === 'attach') {
+            const pid = Number(config.pid || await vscode.window.showInputBox({
+                prompt: '进程号',
+                validateInput: value => /^\d+$/.test(value) ? undefined : '请输入数字',
+            }));
+            if (!pid) {
+                return undefined;
+            }
+            return { type: hasCodeLLDB ? 'lldb' : 'qi', request: 'attach', name: config.name || 'Qi 附加', pid, initCommands };
+        }
+
         const activeFile = vscode.window.activeTextEditor?.document.uri.fsPath;
         const qiFile: string | undefined = config.program || activeFile;
         if (!qiFile || !qiFile.endsWith('.qi')) {
@@ -479,42 +497,24 @@ class QiDebugConfigurationProvider implements vscode.DebugConfigurationProvider 
         const os = require('os');
         const cwd = config.cwd || folder?.uri.fsPath || path.dirname(qiFile);
         const outBin = path.join(os.tmpdir(), `qi_debug_${path.basename(qiFile, '.qi')}`);
-        const env: Record<string, string> = {
-            ...process.env as Record<string, string>,
+        const programEnv: Record<string, string> = {
             ...(config.env || {}),
             QI_DEBUG_STACK: '1',
         };
         if (config.memoryProfile) {
-            env.QI_MEM_PROF = '1';
-            env.QI_RC_REPORT = '1';
-            env.QI_DEBUG_MEMORY = '1';
+            programEnv.QI_MEM_PROF = '1';
+            programEnv.QI_RC_REPORT = '1';
+            programEnv.QI_DEBUG_MEMORY = '1';
         }
         if (config.cpuProfile) {
-            env.QI_PROF = '1';
-            env.QI_DEBUG_PROFILE = '1';
+            programEnv.QI_PROF = '1';
+            programEnv.QI_DEBUG_PROFILE = '1';
         }
         if (config.debugAddr) {
-            env.QI_DEBUG_ADDR = String(config.debugAddr);
+            programEnv.QI_DEBUG_ADDR = String(config.debugAddr);
         }
 
-        // 检查是否安装了 CodeLLDB（vadimcn.vscode-lldb）
-        const hasCodeLLDB = !!vscode.extensions.getExtension('vadimcn.vscode-lldb');
-        if (!hasCodeLLDB) {
-            const choice = await vscode.window.showInformationMessage(
-                '未检测到 CodeLLDB 扩展，将在集成终端中用 `qi debug --lldb` 启动交互式调试。',
-                '终端启动 LLDB',
-                '取消'
-            );
-            if (choice === '终端启动 LLDB') {
-                const term = vscode.window.createTerminal({ name: 'Qi LLDB 调试', cwd, env });
-                term.show();
-                const extraArgs = Array.isArray(config.args) && config.args.length > 0
-                    ? ' -- ' + config.args.map((a: string) => JSON.stringify(a)).join(' ')
-                    : '';
-                term.sendText(`qi debug --lldb ${JSON.stringify(qiFile)}${extraArgs}`);
-            }
-            return undefined;
-        }
+        const env = { ...process.env as Record<string, string>, ...programEnv };
 
         // 先编译带 DWARF 调试信息的 -O0 可执行文件
         const compileRes = cp.spawnSync(
@@ -529,18 +529,16 @@ class QiDebugConfigurationProvider implements vscode.DebugConfigurationProvider 
             return undefined;
         }
 
-        const lldbScript = path.join(this.extensionPath, 'debugger', 'qi_lldb.py');
         return {
-            type: 'lldb',
+            type: hasCodeLLDB ? 'lldb' : 'qi',
             request: 'launch',
             name: config.name || 'Qi 调试',
             program: outBin,
             args: config.args || [],
             cwd,
-            env,
-            initCommands: [
-                `command script import ${JSON.stringify(lldbScript)}`,
-            ],
+            // lldb-dap takes KEY=VALUE strings and adds them to its own environment
+            env: hasCodeLLDB ? env : Object.entries(programEnv).map(([key, value]) => `${key}=${value}`),
+            initCommands,
         };
     }
 }

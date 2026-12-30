@@ -53,6 +53,7 @@ mod reflect;
 mod runtime_checks;
 mod select;
 mod stmt;
+mod string_append;
 mod struct_gen;
 mod trait_gen;
 mod type_check;
@@ -585,6 +586,9 @@ impl<'ctx> CodegenBackend<'ctx> {
             .module
             .add_function("qi_runtime_string_concat", joined, None);
         self.mark_nounwind_willreturn(f_concat);
+        // Consumes the first argument's reference (string_append.rs)
+        let f_append = self.module.add_function("qi_string_append", joined, None);
+        self.mark_nounwind_willreturn(f_append);
         // 字符串插值：段数组（[N x {kind, value}]）+ 段数 → 一次分配拼完（format_string.rs）
         let f_fmt = self.module.add_function(
             "qi_string_format_parts",
@@ -878,6 +882,13 @@ impl<'ctx> CodegenBackend<'ctx> {
                 None,
             );
             self.module.add_function(
+                "qi_prof_unwind",
+                self.ctx
+                    .void_type()
+                    .fn_type(&[ptrt.into(), i64t.into()], false),
+                None,
+            );
+            self.module.add_function(
                 "qi_prof_report",
                 self.ctx.void_type().fn_type(&[], false),
                 None,
@@ -935,7 +946,7 @@ impl<'ctx> CodegenBackend<'ctx> {
         // 调试信息：main 的 DISubprogram 用 入口 的中文名 + 声明行，backtrace
         // 里显示成「入口」而不是「main」，跟源码对得上。设当前程序 之后调 ——
         // 它要靠 当前文件 定位源码。
-        self.dbg_enter_fn(main_fn, "入口", "main", entry_fn.span, &[], QiType::Void);
+        self.dbg_enter_fn(main_fn, "入口", entry_fn.span, &[], QiType::Void);
         self.var_table.clear();
         self.scope_shadow_stack.clear();
         self.arc_hidden_rc_slots.clear();
@@ -1600,6 +1611,7 @@ fn compile_to_objects_inner(
             .run_passes(pipeline, &tm, inkwell::passes::PassBuilderOptions::create())
             .map_err(|e| format!("优化管线失败({}): {}", pipeline, e))?;
     }
+    debug_info::clear_linkage_names(&backend_val.module);
     let t = crate::phase_timer::mark("优化", t);
     if let Ok(p) = std::env::var("QI_EMIT_LL_POST") {
         let _ = backend_val.module.print_to_file(Path::new(&p));

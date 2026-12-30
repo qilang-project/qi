@@ -118,6 +118,8 @@ git clone https://github.com/qilang-project/qi-skills.git && ./qi-skills/skills/
 | `qi doctor <file>` | `qi 诊断` | Cycle check, CPU flamegraph (`--火焰图`), heap breakdown (`--内存详情`) |
 | `qi debug --lldb <file>` | `qi 调试` | Build with DWARF symbols and launch LLDB |
 | `qi top --地址 <url>` | — | Live terminal monitor for CPU, RSS, heap, and coroutines |
+| `qi trace <file>` | `qi 追踪` | CPU, memory and call timeline |
+| `qi dap` | `qi 调试适配器` | Debug adapter for editors (DAP) |
 | `qi mcp` | — | Start built-in Model Context Protocol server over stdio |
 
 ## Benchmarks

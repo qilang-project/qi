@@ -151,6 +151,7 @@ impl<'ctx> CodegenBackend<'ctx> {
         let arr_ptr = arr_val.into_pointer_value();
         let recv_owned = self.arc_enabled() && self.expr_owns_rc(recv, arr_ty);
 
+        let closure_id = self.closure_count;
         let (fn_val, fn_ty) = match fn_arg {
             AstNode::ClosureExpr(cl) => {
                 self.emit_closure_expr_with_expected(cl, Some(&[elem.scalar()]), None)?
@@ -177,6 +178,7 @@ impl<'ctx> CodegenBackend<'ctx> {
             ));
         }
         let fn_ptr = fn_val.into_pointer_value();
+        let code_ptr = self.callback_code_ptr(fn_arg, fn_ptr, closure_id)?;
         let fn_owned = self.arc_enabled() && self.expr_owns_rc(fn_arg, fn_ty);
 
         let out_elem = super::super::types::ElemType::from_scalar(sig.ret);
@@ -196,10 +198,7 @@ impl<'ctx> CodegenBackend<'ctx> {
             .get_insert_block()
             .and_then(|bb| bb.get_parent())
             .ok_or_else(|| "emit_array_map 不在函数体内".to_string())?;
-        let i_slot = self
-            .builder
-            .build_alloca(i64t, "map.i")
-            .map_err(|e| e.to_string())?;
+        let i_slot = self.entry_block_alloca(i64t.into(), "map.i")?;
         self.builder
             .build_store(i_slot, i64t.const_zero())
             .map_err(|e| e.to_string())?;
@@ -233,7 +232,7 @@ impl<'ctx> CodegenBackend<'ctx> {
             .build_load(self.elem_llvm_type(elem), in_slot, "map.el")
             .map_err(|e| e.to_string())?;
         let (mut res_val, res_ty) = self
-            .emit_fat_call_values(fn_ptr, &sig, &[(in_val, elem.scalar())])?
+            .emit_fat_call_values(fn_ptr, code_ptr, &sig, &[(in_val, elem.scalar())])?
             .ok_or_else(|| "映射 回调未返回值".to_string())?;
         res_val = self.coerce_to_type(res_val, res_ty, out_elem.scalar())?;
         // 回调返回值本身已是 OWNED(+1)，直接移交进输出数组槽
@@ -284,6 +283,7 @@ impl<'ctx> CodegenBackend<'ctx> {
         let arr_ptr = arr_val.into_pointer_value();
         let recv_owned = self.arc_enabled() && self.expr_owns_rc(recv, arr_ty);
 
+        let closure_id = self.closure_count;
         let (fn_val, fn_ty) = match fn_arg {
             AstNode::ClosureExpr(cl) => self.emit_closure_expr_with_expected(
                 cl,
@@ -312,6 +312,7 @@ impl<'ctx> CodegenBackend<'ctx> {
             ));
         }
         let fn_ptr = fn_val.into_pointer_value();
+        let code_ptr = self.callback_code_ptr(fn_arg, fn_ptr, closure_id)?;
         let fn_owned = self.arc_enabled() && self.expr_owns_rc(fn_arg, fn_ty);
 
         let i64t = self.ctx.i64_type();
@@ -328,14 +329,8 @@ impl<'ctx> CodegenBackend<'ctx> {
             .get_insert_block()
             .and_then(|bb| bb.get_parent())
             .ok_or_else(|| "emit_array_filter 不在函数体内".to_string())?;
-        let i_slot = self
-            .builder
-            .build_alloca(i64t, "flt.i")
-            .map_err(|e| e.to_string())?;
-        let out_len_slot = self
-            .builder
-            .build_alloca(i64t, "flt.olen")
-            .map_err(|e| e.to_string())?;
+        let i_slot = self.entry_block_alloca(i64t.into(), "flt.i")?;
+        let out_len_slot = self.entry_block_alloca(i64t.into(), "flt.olen")?;
         self.builder
             .build_store(i_slot, i64t.const_zero())
             .map_err(|e| e.to_string())?;
@@ -374,7 +369,7 @@ impl<'ctx> CodegenBackend<'ctx> {
             .build_load(self.elem_llvm_type(elem), in_slot, "flt.el")
             .map_err(|e| e.to_string())?;
         let (pred_val, _) = self
-            .emit_fat_call_values(fn_ptr, &sig, &[(in_val, elem.scalar())])?
+            .emit_fat_call_values(fn_ptr, code_ptr, &sig, &[(in_val, elem.scalar())])?
             .ok_or_else(|| "过滤 谓词未返回值".to_string())?;
         let pv = pred_val.into_int_value();
         let pred_bool = if pv.get_type().get_bit_width() == 1 {
@@ -466,6 +461,7 @@ impl<'ctx> CodegenBackend<'ctx> {
             .emit_expr(init_arg)?
             .ok_or_else(|| "归约 的初始值无值".to_string())?;
 
+        let closure_id = self.closure_count;
         let (fn_val, fn_ty) = match fn_arg {
             AstNode::ClosureExpr(cl) => self.emit_closure_expr_with_expected(
                 cl,
@@ -494,6 +490,7 @@ impl<'ctx> CodegenBackend<'ctx> {
             ));
         }
         let fn_ptr = fn_val.into_pointer_value();
+        let code_ptr = self.callback_code_ptr(fn_arg, fn_ptr, closure_id)?;
         let fn_owned = self.arc_enabled() && self.expr_owns_rc(fn_arg, fn_ty);
 
         let acc_ty = if sig.ret != QiType::Unknown {
@@ -528,14 +525,8 @@ impl<'ctx> CodegenBackend<'ctx> {
             .get_insert_block()
             .and_then(|bb| bb.get_parent())
             .ok_or_else(|| "emit_array_fold 不在函数体内".to_string())?;
-        let i_slot = self
-            .builder
-            .build_alloca(i64t, "fld.i")
-            .map_err(|e| e.to_string())?;
-        let acc_slot = self
-            .builder
-            .build_alloca(acc_llvm, "fld.acc")
-            .map_err(|e| e.to_string())?;
+        let i_slot = self.entry_block_alloca(i64t.into(), "fld.i")?;
+        let acc_slot = self.entry_block_alloca(acc_llvm, "fld.acc")?;
         self.builder
             .build_store(i_slot, i64t.const_zero())
             .map_err(|e| e.to_string())?;
@@ -576,7 +567,12 @@ impl<'ctx> CodegenBackend<'ctx> {
             .build_load(self.elem_llvm_type(elem), in_slot, "fld.el")
             .map_err(|e| e.to_string())?;
         let (mut new_acc, new_ty) = self
-            .emit_fat_call_values(fn_ptr, &sig, &[(old_acc, acc_ty), (in_val, elem.scalar())])?
+            .emit_fat_call_values(
+                fn_ptr,
+                code_ptr,
+                &sig,
+                &[(old_acc, acc_ty), (in_val, elem.scalar())],
+            )?
             .ok_or_else(|| "归约 回调未返回值".to_string())?;
         new_acc = self.coerce_to_type(new_acc, new_ty, acc_ty)?;
         self.builder
@@ -608,6 +604,24 @@ impl<'ctx> CodegenBackend<'ctx> {
             self.arc_release_any(arr_val, arr_ty);
         }
         Ok((final_acc, acc_ty))
+    }
+
+    /// Code address of a callback, resolved once before the loop. A closure literal names its
+    /// function directly, which lets LLVM inline the body. `closure_id` is `closure_count` as it
+    /// was before the callback was emitted, i.e. the id a literal received.
+    fn callback_code_ptr(
+        &mut self,
+        fn_arg: &AstNode,
+        fn_ptr: PointerValue<'ctx>,
+        closure_id: u32,
+    ) -> Result<PointerValue<'ctx>, String> {
+        if matches!(fn_arg, AstNode::ClosureExpr(_)) {
+            let name = format!("__closure_{closure_id}");
+            if let Some(f) = self.module.get_function(&name) {
+                return Ok(f.as_global_value().as_pointer_value());
+            }
+        }
+        self.closure_fn_ptr(fn_ptr)
     }
 
     /// 接收者存放数组指针的那个位置（alloca / 全局 / 结构体字段）。

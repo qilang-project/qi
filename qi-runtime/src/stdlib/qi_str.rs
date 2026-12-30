@@ -161,8 +161,17 @@ fn buffer_layout(capacity: usize) -> Layout {
     } else {
         // +1 尾部 NUL：让 QiStr.ptr 永远是合法 C 字符串，可直接传给 c_char FFI
         // （strlen/CStr::from_ptr 安全，不越界）。capacity（header 内）仍是真实字节数。
-        Layout::from_size_align(HEADER_SIZE + capacity + 1, 8).expect("invalid layout")
+        Layout::from_size_align(size_class(HEADER_SIZE + capacity + 1), 8).expect("invalid layout")
     }
+}
+
+/// Rounds a buffer size (> 256) up to one of 8 classes per power of two. The slack (at most
+/// 12.5%) is what `qi_string_append` grows into; because it follows from the length alone,
+/// the header does not have to record it.
+#[inline(always)]
+fn size_class(size: usize) -> usize {
+    let step = 1usize << (usize::BITS - 1 - (size - 1).leading_zeros() - 3);
+    size.saturating_add(step - 1) & !(step - 1)
 }
 
 #[inline(always)]
@@ -339,7 +348,7 @@ pub fn alloc_owned(data: &[u8]) -> QiStr {
         std::ptr::copy_nonoverlapping(data.as_ptr(), data_ptr, data.len());
         // 写尾部 NUL（buffer_layout 已多分配 1 字节），使 QiStr.ptr 是合法 C 字符串
         *data_ptr.add(data.len()) = 0;
-        super::rc_obj::diag_str_alloc();
+        super::rc_obj::diag_str_alloc(data.len());
         QiStr {
             ptr: data_ptr,
             len: data.len() as i64,
@@ -425,7 +434,7 @@ unsafe fn release_base(base: *const u8) {
     if super::rc_obj::weak_try_begin_destroy(base, &(*header).refcount) {
         let cap = (*header).capacity as usize;
         dealloc_str_raw(header as *mut u8, cap);
-        super::rc_obj::diag_str_free();
+        super::rc_obj::diag_str_free(cap);
     }
 }
 
@@ -442,7 +451,63 @@ pub unsafe extern "C" fn qi_string_free_unique(s: *mut c_char) {
     }
     let cap = (*header).capacity as usize;
     dealloc_str_raw(header as *mut u8, cap);
-    super::rc_obj::diag_str_free();
+    super::rc_obj::diag_str_free(cap);
+}
+
+/// `old + add`, consuming the caller's reference to `old`; `add` is only borrowed.
+///
+/// When that reference is the only one the buffer is extended in place (or `realloc`ed), so
+/// repeated appends cost amortized O(added bytes). Shared, immortal, weakly referenced and
+/// small strings fall back to concat + release. Either side null / invalid → null, as concat.
+///
+/// # Safety
+/// Both arguments must be null or valid NUL-terminated strings, and the caller must own a
+/// reference to `old`.
+#[no_mangle]
+pub unsafe extern "C" fn qi_string_append(old: *mut c_char, add: *const c_char) -> *mut c_char {
+    if let Some(p) = append_in_place(old, add) {
+        return p;
+    }
+    let joined = super::str_format::concat2(old, add);
+    rc_cstr_release(old);
+    joined
+}
+
+#[inline]
+unsafe fn append_in_place(old: *mut c_char, add: *const c_char) -> Option<*mut c_char> {
+    if old.is_null() || !can_probe_rc_header(old) {
+        return None;
+    }
+    let header = header_of_mut(old as *const u8);
+    // rc == 1 exactly: also rules out immortal literals and strings with a weak reference
+    if (*header).magic != QI_STR_MAGIC || (*header).refcount.load(Ordering::Acquire) != 1 {
+        return None;
+    }
+    let add = rc_cstr_as_str_opt(add)?.as_bytes();
+    let len = (*header).capacity as usize;
+    let old_range = old as usize..=old as usize + len;
+    if old_range.contains(&(add.as_ptr() as usize)) {
+        return None;
+    }
+    let new_len = len + add.len();
+    let layout = buffer_layout(len);
+    let new_size = buffer_layout(new_len).size();
+    let mut raw = header as *mut u8;
+    if new_size != layout.size() {
+        if len <= POOL_MED_MAX_CAP {
+            return None; // leaves a pooled slot
+        }
+        raw = std::alloc::realloc(raw, layout, new_size);
+        if raw.is_null() {
+            std::alloc::handle_alloc_error(Layout::from_size_align_unchecked(new_size, 8));
+        }
+    }
+    let data = raw.add(HEADER_SIZE);
+    std::ptr::copy_nonoverlapping(add.as_ptr(), data.add(len), add.len());
+    *data.add(new_len) = 0;
+    (*(raw as *mut BufHeader)).capacity = new_len as i64;
+    super::rc_obj::diag_str_grow(len, new_len);
+    Some(data as *mut c_char)
 }
 
 /// 借引用：refcount++（如果 owned 且非 immortal），返回新的 QiStr 实例（共享同一 buffer）
@@ -525,7 +590,7 @@ pub unsafe fn rc_cstr_build(len: usize, fill: impl FnOnce(*mut u8)) -> *mut c_ch
     let data_ptr = raw.add(HEADER_SIZE);
     fill(data_ptr);
     *data_ptr.add(len) = 0;
-    super::rc_obj::diag_str_alloc();
+    super::rc_obj::diag_str_alloc(len);
     data_ptr as *mut c_char
 }
 
@@ -746,6 +811,77 @@ mod tests {
             assert_eq!(std::ffi::CStr::from_ptr(p).to_bytes(), b"hello rc");
         }
         rc_cstr_release(p); // 1 → 0，释放，不崩
+    }
+
+    #[test]
+    fn size_classes_are_monotonic_and_tight() {
+        for size in 257..70_000usize {
+            let c = size_class(size);
+            assert!(c >= size && c <= size + size / 8, "{size} -> {c}");
+            assert_eq!(size_class(c), c);
+            assert!(size_class(size + 1) >= c);
+        }
+    }
+
+    #[test]
+    fn append_grows_across_every_size_class() {
+        unsafe {
+            let mut p = rc_cstr_from_bytes(b"x");
+            let mut want = String::from("x");
+            let piece = rc_cstr_from_str("中a");
+            for _ in 0..5000 {
+                p = qi_string_append(p, piece);
+                want.push_str("中a");
+                assert_eq!(rc_str_bytes(p).len(), want.len());
+            }
+            assert_eq!(CStr::from_ptr(p).to_str().unwrap(), want);
+            assert_eq!(CStr::from_ptr(piece).to_str().unwrap(), "中a");
+            rc_cstr_release(p);
+            rc_cstr_release(piece);
+        }
+    }
+
+    #[test]
+    fn append_never_changes_a_shared_or_immortal_string() {
+        unsafe {
+            let s = "y".repeat(300);
+            let p = rc_cstr_from_str(&s);
+            qi_string_retain(p); // second owner
+            let q = qi_string_append(p, c"!".as_ptr());
+            assert_ne!(p, q);
+            assert_eq!(CStr::from_ptr(p).to_str().unwrap(), s);
+            assert_eq!(CStr::from_ptr(q).to_str().unwrap(), format!("{s}!"));
+            assert_eq!(
+                (*header_of(p as *const u8))
+                    .refcount
+                    .load(Ordering::Relaxed),
+                1
+            );
+            rc_cstr_release(p);
+            rc_cstr_release(q);
+
+            let e = rc_cstr_from_bytes(b"");
+            let q = qi_string_append(e, c"z".as_ptr());
+            assert_eq!(CStr::from_ptr(q).to_bytes(), b"z");
+            assert_eq!(CStr::from_ptr(rc_cstr_from_bytes(b"")).to_bytes(), b"");
+            rc_cstr_release(q);
+        }
+    }
+
+    #[test]
+    fn append_self_and_null() {
+        unsafe {
+            for n in [3usize, 100, 1000] {
+                let s = "ab".repeat(n);
+                let p = rc_cstr_from_str(&s);
+                let q = qi_string_append(p, p);
+                assert_eq!(CStr::from_ptr(q).to_str().unwrap(), format!("{s}{s}"));
+                rc_cstr_release(q);
+            }
+            let p = rc_cstr_from_bytes(b"abc");
+            assert!(qi_string_append(p, std::ptr::null()).is_null());
+            assert!(qi_string_append(std::ptr::null_mut(), c"x".as_ptr()).is_null());
+        }
     }
 
     #[test]

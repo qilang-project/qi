@@ -21,7 +21,8 @@ use std::sync::atomic::{fence, AtomicI64, AtomicU64, Ordering};
 
 use super::qi_str::{rc_cstr_as_str, rc_cstr_from_str, IMMORTAL_RC, QI_STR_MAGIC};
 use super::rc_obj::{
-    diag_obj_alloc, diag_obj_free, qi_obj_alloc, qi_obj_retain, qi_rc_release_any,
+    diag_dict_alloc, diag_dict_free, mem_prof_enabled, qi_obj_alloc, qi_obj_retain,
+    qi_rc_release_any, record_typed_realloc,
 };
 
 /// 字典 RC 对象识别 magic —— "QIDICT1"（≠ STR/OBJ/CLO magic）。
@@ -225,7 +226,13 @@ unsafe fn with_write<R>(p: *mut u8, f: impl FnOnce(&mut QiDict) -> R) -> R {
         fatal_concurrent_access("多个任务同时修改同一个字典");
     };
     let _guard = WriteGuard { version, begun };
-    f(&mut *(p as *mut QiDict))
+    let dict = &mut *(p as *mut QiDict);
+    let bytes_before = mem_prof_enabled().then(|| dict.bytes());
+    let result = f(dict);
+    if bytes_before.is_some_and(|before| before != dict.bytes()) {
+        record_typed_realloc(p as usize, p as usize, dict.bytes() as i64);
+    }
+    result
 }
 
 /// Runs the read `f`, aborting if a write overlapped it.
@@ -247,6 +254,16 @@ unsafe fn with_read<R>(p: *const u8, f: impl FnOnce(&QiDict) -> R) -> R {
 }
 
 impl QiDict {
+    /// Memory held by the dictionary and its table, for the memory profiler. String keys
+    /// longer than [`INLINE_KEY_CAP`] live in separate allocations that are not counted.
+    fn bytes(&self) -> usize {
+        std::mem::size_of::<QiDictAlloc>()
+            + match &self.storage {
+                DictStorage::Str(map) => map.allocation_size(),
+                DictStorage::Int(map) => map.allocation_size(),
+            }
+    }
+
     #[inline]
     fn retain_val(&self, v: i64) {
         if self.val_is_rc && v != 0 {
@@ -378,8 +395,8 @@ pub(crate) unsafe fn dict_release_raw(data: *const u8) {
     let raw = alloc_of_mut(data as *mut u8);
     let h = &(*raw).header;
     if super::rc_obj::weak_try_begin_destroy(data, &h.refcount) {
+        diag_dict_free(data);
         drop(Box::from_raw(raw));
-        diag_obj_free();
     }
 }
 
@@ -412,9 +429,65 @@ pub extern "C" fn qi_dict_new(key_is_str: i64, val_is_rc: i64, val_dtor: *const 
             version: AccessVersion::new(),
         },
     });
-    diag_obj_alloc();
+    // Nothing in the program calls the debugger hook; this keeps the linker from dropping it.
+    std::hint::black_box(qi_dbg_dict_entries as unsafe extern "C" fn(*const u8, u64) -> *const u64);
     let raw = Box::into_raw(boxed);
-    unsafe { &mut (*raw).inner as *mut QiDict as *mut u8 }
+    let data = unsafe { &mut (*raw).inner as *mut QiDict as *mut u8 };
+    diag_dict_alloc(data, std::mem::size_of::<QiDictAlloc>());
+    data
+}
+
+/// How many entries one [`qi_dbg_dict_entries`] call can describe.
+const DBG_DICT_ENTRIES: usize = 256;
+
+/// `[total, described, (key, key_len, value_addr) * described]`.
+static DBG_DICT_BUF: [AtomicU64; 2 + 3 * DBG_DICT_ENTRIES] =
+    [const { AtomicU64::new(0) }; 2 + 3 * DBG_DICT_ENTRIES];
+
+/// Debugger hook: describes up to 256 entries starting at `skip` without allocating, and
+/// returns the buffer. `key` is a pointer to `key_len` UTF-8 bytes, or the 64-bit key itself
+/// with `key_len = u64::MAX`. Returns null if `data` is not a dictionary or a write to it
+/// was interrupted.
+///
+/// # Safety
+/// `data` must be null or readable 24 bytes before and at the dictionary. Only a debugger
+/// that has stopped the process may call this: the buffer is shared.
+#[no_mangle]
+pub unsafe extern "C" fn qi_dbg_dict_entries(data: *const u8, skip: u64) -> *const u64 {
+    if data.is_null() || (*alloc_of(data)).header.magic != QI_DICT_MAGIC {
+        return std::ptr::null();
+    }
+    let dict = &(*alloc_of(data)).inner;
+    if dict.version.0.load(Ordering::Relaxed) & 1 != 0 {
+        return std::ptr::null();
+    }
+    let put = |i: usize, v: u64| DBG_DICT_BUF[i].store(v, Ordering::Relaxed);
+    let mut described = 0;
+    let mut describe = |key: u64, key_len: u64, value: &i64| {
+        let at = 2 + 3 * described;
+        put(at, key);
+        put(at + 1, key_len);
+        put(at + 2, value as *const i64 as u64);
+        described += 1;
+    };
+    let total = match &dict.storage {
+        DictStorage::Str(map) => {
+            for (k, v) in map.iter().skip(skip as usize).take(DBG_DICT_ENTRIES) {
+                let k = k.as_str();
+                describe(k.as_ptr() as u64, k.len() as u64, v);
+            }
+            map.len()
+        }
+        DictStorage::Int(map) => {
+            for (k, v) in map.iter().skip(skip as usize).take(DBG_DICT_ENTRIES) {
+                describe(*k as u64, u64::MAX, v);
+            }
+            map.len()
+        }
+    };
+    put(0, total as u64);
+    put(1, described as u64);
+    DBG_DICT_BUF.as_ptr() as *const u64
 }
 
 /// 增引用（null 安全；跨 magic 委托）。
@@ -723,6 +796,40 @@ mod tests {
 
     extern "C" fn test_str_dtor(p: *mut u8) {
         rc_cstr_release(p as *mut c_char);
+    }
+
+    #[test]
+    fn debugger_hook_lists_entries() {
+        unsafe {
+            let read = |p: *const u64, i: usize| *p.add(i);
+            let ints = qi_dict_new(0, 0, std::ptr::null());
+            for k in 0..300 {
+                qi_dict_set(ints, k, k * 2);
+            }
+            let mut seen = std::collections::BTreeMap::new();
+            for (skip, expected) in [(0, 256), (256, 44), (300, 0)] {
+                let buf = qi_dbg_dict_entries(ints, skip);
+                assert_eq!((read(buf, 0), read(buf, 1)), (300, expected));
+                for i in 0..expected as usize {
+                    assert_eq!(read(buf, 3 + 3 * i), u64::MAX);
+                    let value = *(read(buf, 4 + 3 * i) as usize as *const i64);
+                    seen.insert(read(buf, 2 + 3 * i) as i64, value);
+                }
+            }
+            assert!(seen.into_iter().eq((0..300).map(|k| (k, k * 2))));
+            dict_release_raw(ints);
+
+            let strs = qi_dict_new(1, 0, std::ptr::null());
+            let key = CString::new("键").unwrap();
+            qi_dict_set(strs, key.as_ptr() as i64, 7);
+            let buf = qi_dbg_dict_entries(strs, 0);
+            let text = std::slice::from_raw_parts(read(buf, 2) as *const u8, read(buf, 3) as usize);
+            assert_eq!(text, "键".as_bytes());
+            assert_eq!(*(read(buf, 4) as *const i64), 7);
+            dict_release_raw(strs);
+
+            assert!(qi_dbg_dict_entries(std::ptr::null(), 0).is_null());
+        }
     }
 
     #[test]

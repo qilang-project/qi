@@ -438,7 +438,7 @@ impl<'ctx> CodegenBackend<'ctx> {
 
         // 调试信息：DW_AT_name 用中文原名（lldb 显示 / backtrace 可读），
         // DW_AT_linkage_name 用 mangled 符号（对得回 nm 看到的东西）。
-        self.dbg_enter_fn(func, &f.name, &mangled, f.span, &sig.params, sig.ret);
+        self.dbg_enter_fn(func, &f.name, f.span, &sig.params, sig.ret);
 
         // 剖析：序言计时（QI_PROF 关时空操作），用中文原名当显示名
         self.prof_enter(&f.name)?;

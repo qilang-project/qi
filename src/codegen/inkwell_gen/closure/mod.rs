@@ -496,15 +496,7 @@ impl<'ctx> CodegenBackend<'ctx> {
         sig: &FnSignature,
         arguments: &[AstNode],
     ) -> Result<Option<(BasicValueEnum<'ctx>, QiType)>, String> {
-        let getfn = self.module.get_function("qi_closure_get_fn").unwrap();
-        let fptr = self
-            .builder
-            .build_call(getfn, &[obj.into()], "getfn")
-            .map_err(|e| e.to_string())?
-            .try_as_basic_value()
-            .basic()
-            .ok_or_else(|| "get_fn 未返回".to_string())?
-            .into_pointer_value();
+        let fptr = self.closure_fn_ptr(obj)?;
 
         // fn 类型：ret (ptr env, 参数...)
         let ptrt = self.ctx.ptr_type(inkwell::AddressSpace::default());
@@ -577,19 +569,10 @@ impl<'ctx> CodegenBackend<'ctx> {
     pub(super) fn emit_fat_call_values(
         &mut self,
         obj: PointerValue<'ctx>,
+        fptr: PointerValue<'ctx>,
         sig: &FnSignature,
         arg_vals: &[(BasicValueEnum<'ctx>, QiType)],
     ) -> Result<Option<(BasicValueEnum<'ctx>, QiType)>, String> {
-        let getfn = self.module.get_function("qi_closure_get_fn").unwrap();
-        let fptr = self
-            .builder
-            .build_call(getfn, &[obj.into()], "getfn")
-            .map_err(|e| e.to_string())?
-            .try_as_basic_value()
-            .basic()
-            .ok_or_else(|| "get_fn 未返回".to_string())?
-            .into_pointer_value();
-
         let ptrt = self.ctx.ptr_type(inkwell::AddressSpace::default());
         let mut param_llvm: Vec<BasicMetadataTypeEnum> = vec![ptrt.into()];
         for t in &sig.params {
@@ -764,7 +747,6 @@ impl<'ctx> CodegenBackend<'ctx> {
         self.dbg_enter_fn(
             func,
             &cl.display_name,
-            &cl.sym_name,
             cl.span,
             &cl.param_types,
             cl.ret_type,
@@ -949,30 +931,49 @@ impl<'ctx> CodegenBackend<'ctx> {
         idx: u64,
         t: QiType,
     ) -> Result<BasicValueEnum<'ctx>, String> {
-        let idxv = self.ctx.i64_type().const_int(idx, false);
-        if is_ptr_semantics(t) {
-            let get = self.module.get_function("qi_closure_get_ptr").unwrap();
-            let cs = self
+        let v = self.closure_load_raw(env, idx + 1, is_ptr_semantics(t))?;
+        // 布尔捕获：截回 i1
+        if t == QiType::Bool {
+            return self
                 .builder
-                .build_call(get, &[env.into(), idxv.into()], "getp")
-                .map_err(|e| e.to_string())?;
-            Ok(cs.try_as_basic_value().basic().unwrap())
-        } else {
-            let get = self.module.get_function("qi_closure_get_int").unwrap();
-            let cs = self
-                .builder
-                .build_call(get, &[env.into(), idxv.into()], "geti")
-                .map_err(|e| e.to_string())?;
-            let mut v = cs.try_as_basic_value().basic().unwrap().into_int_value();
-            // 布尔捕获：截回 i1
-            if t == QiType::Bool {
-                v = self
-                    .builder
-                    .build_int_truncate(v, self.ctx.bool_type(), "trunc")
-                    .map_err(|e| e.to_string())?;
-            }
-            Ok(v.into())
+                .build_int_truncate(v.into_int_value(), self.ctx.bool_type(), "trunc")
+                .map(|v| v.into())
+                .map_err(|e| e.to_string());
         }
+        Ok(v)
+    }
+
+    /// Function pointer of a closure object (slot 0).
+    pub(super) fn closure_fn_ptr(
+        &mut self,
+        obj: PointerValue<'ctx>,
+    ) -> Result<PointerValue<'ctx>, String> {
+        Ok(self.closure_load_raw(obj, 0, true)?.into_pointer_value())
+    }
+
+    /// Loads one 8-byte slot of a closure object (layout: closure_ffi.rs). Inline rather than
+    /// through `qi_closure_get_*` so LLVM can hoist it out of loops. Slots hold a zero-extended
+    /// pointer on wasm32, and every target is little-endian, so a pointer load reads it back.
+    fn closure_load_raw(
+        &mut self,
+        obj: PointerValue<'ctx>,
+        slot: u64,
+        as_ptr: bool,
+    ) -> Result<BasicValueEnum<'ctx>, String> {
+        let i64t = self.ctx.i64_type();
+        let p = unsafe {
+            self.builder
+                .build_in_bounds_gep(i64t, obj, &[i64t.const_int(slot, false)], "clo.slot")
+                .map_err(|e| e.to_string())?
+        };
+        let ty: inkwell::types::BasicTypeEnum = if as_ptr {
+            self.ctx.ptr_type(inkwell::AddressSpace::default()).into()
+        } else {
+            i64t.into()
+        };
+        self.builder
+            .build_load(ty, p, "clo.val")
+            .map_err(|e| e.to_string())
     }
 
     // ───────── 自由变量扫描 ─────────

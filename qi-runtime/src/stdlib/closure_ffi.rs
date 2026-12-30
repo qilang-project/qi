@@ -131,7 +131,7 @@ pub extern "C" fn qi_closure_create(fn_ptr: *const c_void, num_caps: i64) -> *mu
         // 写 fn_ptr 到 slot 0
         // 槽一律按 8 字节 i64 存取（wasm32 上指针 4 字节，按指针类型下标会踩错槽）
         *(data as *mut i64) = fn_ptr as usize as i64;
-        super::rc_obj::diag_clo_alloc();
+        super::rc_obj::diag_clo_alloc(size);
         data as *mut c_void
     }
 }
@@ -242,7 +242,7 @@ pub(crate) unsafe fn clo_release_raw(data: *const u8) {
             }
         }
         dealloc(h as *mut u8, clo_layout(size));
-        super::rc_obj::diag_clo_free();
+        super::rc_obj::diag_clo_free(size);
     }
 }
 

@@ -547,6 +547,9 @@ impl<'ctx> CodegenBackend<'ctx> {
         field: &str,
         value: &AstNode,
     ) -> Result<(BasicValueEnum<'ctx>, QiType), String> {
+        if let Some(r) = self.try_append_to_field(object, field, value)? {
+            return Ok(r);
+        }
         let (base, idx) = self.eval_struct_ptr(object)?;
         let st = self.get_struct_llvm(idx)?;
         let (fidx, ftype, is_weak) = self

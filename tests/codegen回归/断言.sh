@@ -132,7 +132,8 @@ for f in "$HERE"/0[1-68]_*.qi "$HERE"/11_*.qi "$HERE"/22_*.qi "$HERE"/27_*.qi "$
         || [ "$name" = "108_JSON字典编解码.qi" ] || [ "$name" = "110_数组高阶与现代文件.qi" ] \
         || [ "$name" = "111_包命名空间与限定类型.qi" ] \
         || [ "$name" = "123_容器类型实参各用各的.qi" ] || [ "$name" = "124_JSON布尔认数字.qi" ] \
-        || [ "$name" = "125_泛型调用直接运算.qi" ] || [ "$name" = "126_匹配临时值提前离开.qi" ]; then
+        || [ "$name" = "125_泛型调用直接运算.qi" ] || [ "$name" = "126_匹配临时值提前离开.qi" ] \
+        || [ "$name" = "127_字符串原地追加.qi" ] || [ "$name" = "128_数组高阶在长循环里.qi" ]; then
         rc_line=$(QI_RC_REPORT=1 run_limited "$QI" run "$f" 2>&1 | grep '\[qi-rc\]')
         if ! echo "$rc_line" | grep -q '活跃对象=0 活跃字符串=0 活跃闭包=0'; then
             echo "FAIL $name (RC 泄漏: $rc_line)"

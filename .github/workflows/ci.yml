@@ -83,7 +83,7 @@ jobs:
       - run: make -j2 build runtime
       - run: >-
           make -j4 --output-sync=target QI_STDLIB_REQUIRE=1
-          regress typecheck rc run pkg stdlib build-cache ffi-link bindgen examples debuginfo
+          regress typecheck rc run pkg stdlib build-cache ffi-link bindgen examples debuginfo diagnostics
       - run: scripts/trim-target.sh
 
   wasm-grpc:
