@@ -1,0 +1,1 @@
+fn main(){ let a: Vec<i64>=(0..1000).collect(); let mut tot=0i64; for r in 0..20_000i64 { tot+=std::hint::black_box(&a).iter().map(|x| x*3+r).filter(|x| x%2==0).fold(0,|p,x| p+x); } println!("{}",tot); }
