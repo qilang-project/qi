@@ -36,7 +36,7 @@ pub(super) fn prune_unreachable(module: &Module<'_>, tm: &TargetMachine) -> Resu
             continue;
         }
         let name = func.get_name().to_bytes();
-        if name == b"main" {
+        if name == b"main" || name == b"__main_argc_argv" || name == b"qi_wasm_try_call" {
             continue;
         }
         func.set_linkage(Linkage::Internal);

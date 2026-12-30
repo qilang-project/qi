@@ -89,9 +89,24 @@ fn strip_quotes(s: &str) -> &str {
     }
 }
 
+const MAX_BOUNDARY_BYTES: usize = 256;
+const MAX_MULTIPART_PARTS: usize = 1024;
+const MAX_PART_HEADER_BYTES: usize = 64 * 1024;
+
+fn valid_boundary(boundary: &str) -> bool {
+    !boundary.is_empty()
+        && boundary.len() <= MAX_BOUNDARY_BYTES
+        && !boundary.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0)
+}
+
 fn parse_multipart(body: &[u8], boundary: &str) -> Vec<Part> {
+    if !valid_boundary(boundary) {
+        return Vec::new();
+    }
     let delim = format!("--{}", boundary);
     let delim_bytes = delim.as_bytes();
+    let next_delim = format!("\r\n--{}", boundary);
+    let next_delim_bytes = next_delim.as_bytes();
     let mut parts = Vec::new();
 
     let mut pos = match find(body, delim_bytes, 0) {
@@ -100,7 +115,10 @@ fn parse_multipart(body: &[u8], boundary: &str) -> Vec<Part> {
     };
 
     loop {
-        // 跳过开始的 \r\n（或最后的 --）
+        if parts.len() >= MAX_MULTIPART_PARTS {
+            break;
+        }
+        // Skip leading \r\n (or closing --).
         if body.len() >= pos + 2 && &body[pos..pos + 2] == b"--" {
             // closing delimiter
             break;
@@ -108,10 +126,10 @@ fn parse_multipart(body: &[u8], boundary: &str) -> Vec<Part> {
         if body.len() >= pos + 2 && &body[pos..pos + 2] == b"\r\n" {
             pos += 2;
         }
-        // 找 \r\n\r\n 分隔 headers / body
+        // Find \r\n\r\n separating headers and body (bounded to avoid header DoS).
         let header_end = match find(body, b"\r\n\r\n", pos) {
-            Some(p) => p,
-            None => break,
+            Some(p) if p.saturating_sub(pos) <= MAX_PART_HEADER_BYTES => p,
+            _ => break,
         };
         let headers_str = match std::str::from_utf8(&body[pos..header_end]) {
             Ok(s) => s.to_string(),
@@ -119,9 +137,8 @@ fn parse_multipart(body: &[u8], boundary: &str) -> Vec<Part> {
         };
         let body_start = header_end + 4;
 
-        // 找下一个 boundary
-        let next_delim = format!("\r\n--{}", boundary);
-        let body_end = match find(body, next_delim.as_bytes(), body_start) {
+        // Find next boundary.
+        let body_end = match find(body, next_delim_bytes, body_start) {
             Some(p) => p,
             None => break,
         };
@@ -138,7 +155,7 @@ fn parse_multipart(body: &[u8], boundary: &str) -> Vec<Part> {
         part.body = body[body_start..body_end].to_vec();
         parts.push(part);
 
-        pos = body_end + next_delim.len();
+        pos = body_end + next_delim_bytes.len();
     }
 
     parts
@@ -152,8 +169,8 @@ pub extern "C" fn qi_multipart_parse(body_handle: i64, boundary: *const c_char) 
         None => return -1,
     };
     let boundary = match cstr(boundary) {
-        Some(s) => s,
-        None => return -1,
+        Some(s) if valid_boundary(&s) => s,
+        _ => return -1,
     };
     let parts = parse_multipart(&body, &boundary);
     let h = next_handle();
@@ -183,7 +200,7 @@ pub extern "C" fn qi_multipart_extract_boundary(content_type: *const c_char) -> 
 pub extern "C" fn qi_multipart_count(handle: i64) -> i64 {
     pool()
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .get(&handle)
         .map(|v| v.len() as i64)
         .unwrap_or(0)

@@ -265,11 +265,23 @@ impl<'ctx> CodegenBackend<'ctx> {
                 .map_err(|e| e.to_string())?;
             // ARC：RC 值（字符串/结构体/数组/闭包）捕获进闭包 env（借用 load）
             // → retain（env 持有一份；env 归零时由下面挂的 dtor 级联归还）。
-            // 弱捕获（unowned）：不 retain —— env 不顶住对象计数，环被打破。
-            if !weak_set.contains(nm) {
+            // 弱捕获（RC）：包装为受活检的 WeakCell 句柄，打破循环且杜绝悬垂 UAF。
+            let mut stored_v = v;
+            if weak_set.contains(nm) {
+                if super::ownership::is_rc_type(*t) && self.arc_enabled() && v.is_pointer_value() {
+                    let wcreate = self.weak_runtime_fn("qi_weak_create");
+                    stored_v = self
+                        .builder
+                        .build_call(wcreate, &[v.into()], "cap.wcell")
+                        .map_err(|e| e.to_string())?
+                        .try_as_basic_value()
+                        .basic()
+                        .ok_or_else(|| "qi_weak_create 未返回值".to_string())?;
+                }
+            } else {
                 self.arc_retain_any(v, *t);
             }
-            self.closure_store_slot(obj, i as u64, v, *t)?;
+            self.closure_store_slot(obj, i as u64, stored_v, *t)?;
         }
         // ARC（E1）：有 强 RC 捕获 → 合成 env dtor 并挂到 fat obj（refcount 归零
         // 时 runtime 调 dtor 释放捕获，再 free env 本体）。弱捕获不入 dtor（未 retain）。
@@ -365,12 +377,12 @@ impl<'ctx> CodegenBackend<'ctx> {
         if !self.arc_enabled() {
             return Ok(());
         }
-        // 弱捕获（unowned）不入 dtor —— 填槽时未 retain，dtor 释放会 over-release。
-        let rc_captures: Vec<(usize, QiType)> = captures
+        // Strong RC captures release the target; weak RC captures release the WeakCell handle.
+        let rc_captures: Vec<(usize, QiType, bool)> = captures
             .iter()
             .enumerate()
-            .filter(|(_, (nm, t))| super::ownership::is_rc_type(*t) && !weak_set.contains(nm))
-            .map(|(i, (_, t))| (i, *t))
+            .filter(|(_, (_, t))| super::ownership::is_rc_type(*t))
+            .map(|(i, (nm, t))| (i, *t, weak_set.contains(nm)))
             .collect();
         if rc_captures.is_empty() {
             return Ok(());
@@ -395,7 +407,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                 self.builder.position_at_end(entry);
                 let env = f.get_nth_param(0).unwrap().into_pointer_value();
                 let getp = self.module.get_function("qi_closure_get_ptr").unwrap();
-                for (i, t) in &rc_captures {
+                for (i, t, is_weak) in &rc_captures {
                     let idxv = i64t.const_int(*i as u64, false);
                     let v = self
                         .builder
@@ -404,7 +416,14 @@ impl<'ctx> CodegenBackend<'ctx> {
                         .try_as_basic_value()
                         .basic()
                         .ok_or_else(|| "get_ptr 未返回".to_string())?;
-                    self.arc_release_any(v, *t);
+                    if *is_weak {
+                        let wrel = self.weak_runtime_fn("qi_weak_release");
+                        self.builder
+                            .build_call(wrel, &[v.into()], "")
+                            .map_err(|e| e.to_string())?;
+                    } else {
+                        self.arc_release_any(v, *t);
+                    }
                 }
                 self.builder.build_return(None).map_err(|e| e.to_string())?;
                 if let Some(bb) = saved {
@@ -760,19 +779,29 @@ impl<'ctx> CodegenBackend<'ctx> {
         // 从 env 读捕获 → alloca 同名局部
         for (i, (nm, t)) in cl.captures.iter().enumerate() {
             let is_weak = cl.weak_set.contains(nm);
-            let v = self.closure_load_slot(env, i as u64, *t)?;
+            let mut v = self.closure_load_slot(env, i as u64, *t)?;
             let llvmt = self
                 .llvm_basic_type(*t)
                 .unwrap_or_else(|| self.ctx.i64_type().into());
+            // Weak RC capture: upgrade WeakCell into an owned (+1) strong local ref
+            // (throws cleanly if target was already freed). Normal closure exit releases it.
+            let upgraded_weak_rc = is_weak
+                && super::ownership::is_rc_type(*t)
+                && self.arc_enabled()
+                && v.is_pointer_value();
+            if upgraded_weak_rc {
+                v = self
+                    .emit_weak_upgrade_checked(v.into_pointer_value())?
+                    .into();
+            }
             let a = self
                 .builder
                 .build_alloca(llvmt, nm)
                 .map_err(|e| e.to_string())?;
             self.builder.build_store(a, v).map_err(|e| e.to_string())?;
-            // ARC：RC 捕获（env 里的借用）落地进局部槽 → retain，与出口释放平衡。
-            // 弱捕获（unowned）：不 retain，且记入 弱局部 让出口 弧释放局部 跳过它
-            // —— 借裸指针用，不参与计数，对象存活由环结构（持有者活着闭包才被调）保证。
-            if is_weak {
+            if upgraded_weak_rc {
+                // Already holds +1 strong ref from qi_weak_upgrade; let closure exit release it.
+            } else if is_weak {
                 self.weak_locals.insert(nm.clone());
             } else {
                 self.arc_retain_any(v, *t);

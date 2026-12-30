@@ -4,12 +4,12 @@
 import { runQiWasm } from './wasi-shim.js';
 
 self.onmessage = async (ev) => {
-  const { wasmBytes, env, args } = ev.data || {};
+  const { wasmBytes, env, args, files } = ev.data || {};
   try {
     const code = await runQiWasm(
       wasmBytes,
       (text, fd) => self.postMessage({ type: 'write', text, fd }),
-      { env, args },
+      { env, args, files },
     );
     self.postMessage({ type: 'done', code });
   } catch (err) {

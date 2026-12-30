@@ -1,28 +1,25 @@
 # Qi → WebAssembly
 
 ```bash
-qi --target wasm run 程序.qi                    # 编译并运行（wasmtime 或 Node 18+）
-
-qi --target wasm compile 程序.qi -o 程序.wasm   # 只编译
+qi --target wasm run 程序.qi                           # 编译并运行（wasmtime 或 Node 22+）
+qi --target wasm test 测试目录                          # 在 Wasm 中运行纯 Qi 测试套件
+qi --target wasm compile 程序.qi -o 程序.wasm           # 编译为独立 WASI Command 模块
+qi --target wasm compile --lib dynamic 库.qi -o 库.wasm  # 编译为 WASI Reactor 库 + .d.ts 类型声明
 wasmtime run 程序.wasm
 ```
 
-一步到位：编译器出 wasm32 目标文件，再自己调 wasm-ld 链上 wasi libc 和 wasm 版运行时。
-产物是标准的 **wasm32-wasip1** 模块，wasmtime / wasmer / 浏览器（配一个 WASI shim）都能跑。
+一步到位：编译器启用现代 WebAssembly 3.0 特性（`SIMD128`、`bulk-memory`、`multivalue`、`reference-types`、标准 `exception-handling` `try_table`/`exnref`），出 wasm32 目标文件后直接调 `wasm-ld` 链接 `wasi-libc` 与 `libqi_runtime_wasm.a`（带 `--gc-sections`）。产物可在 Wasmtime、Node 22+、Deno、Cloudflare Workers 与现代浏览器中直接运行。
 
 ## 要装什么
 
 | 东西 | 从哪来 | 用途 |
 |---|---|---|
 | wasm-ld | `rustup target add wasm32-wasip1`（自带 rust-lld）；或 `brew install lld` / `apt install lld` | 链接 |
-| wasi sysroot | 同上 rustup 目标（crt1-command.o + libc.a）；或 `apt install wasi-libc` | libc |
-| wasm 运行时归档 | **发布包自带**（`lib/qi/libqi_runtime_wasm.a`，2026.09.06-1 起）；源码构建：`cd qi-runtime/wasm && cargo build --release --target wasm32-wasip1` | qi 运行时 |
-| wasmtime | `brew install wasmtime` | 命令行里跑 |
+| wasi sysroot | 同上 rustup 目标（`crt1-command.o` / `crt1-reactor.o` + `libc.a`）；或 `apt install wasi-libc` | libc |
+| wasm 运行时归档 | **发布包与本地构建自带**（`lib/qi/libqi_runtime_wasm.a`，`scripts/同步本地构建.sh` 自动同步） | qi 运行时 |
+| wasmtime / Node 22+ | `brew install wasmtime` 或 `node` | 命令行运行与测试 |
 
-编译器按上面的顺序自己找，找不到就报中文提示。也能用环境变量钉死：
-`QI_WASM_LD` / `QI_WASM_SYSROOT` / `QI_WASM_RUNTIME_LIB`。
-
-`-o 程序.o`（或不给 `-o`）只出目标文件、不链接，给想自己链的人用。
+可通过环境变量覆写路径：`QI_WASM_LD` / `QI_WASM_SYSROOT` / `QI_WASM_RUNTIME_LIB` / `QI_WASM_RUNNER`。
 
 ## 本目录
 
@@ -30,74 +27,53 @@ wasmtime run 程序.wasm
 构建.sh        重建 wasm 运行时 → 编译 → wasmtime 跑 → 提示浏览器版
 试炼.qi 你好.qi 两个演示程序
 index.html    浏览器里跑同一个 .wasm（支持主线程与 Web Worker 两种模式）
-wasi-shim.js  浏览器最小 WASI + qi_host HTTP 桥接（含 env / args / fd_write / 时钟 / 随机 / runQiWasmInWorker）
-qi-worker.js  浏览器 Web Worker 运行器（供 HTTP / 大模型 同步请求使用，不卡主线程）
+wasi-shim.js  浏览器 WASI Preview 1 + MemFS 虚拟文件系统 + 非阻塞睡眠 + qi_host HTTP 桥接 + loadQiWasmLib
+qi-worker.js  浏览器 Web Worker 运行器（供 HTTP / 大模型 同步请求与 Atomics.wait 睡眠使用）
 试_http.mjs   Node 端到端 HTTP + HTTP流 原生/WASM 对拍脚本
 试_llm.mjs    Node 端到端 大模型（对话/工具/SSE流/可靠流V2/嵌入）原生/WASM 对拍脚本
 ```
 
-```bash
-./构建.sh                              # 试炼.qi → 试炼.wasm，wasmtime 跑
-python3 -m http.server 43510           # 然后开 http://localhost:43510/index.html
-```
-
-浏览器侧只要这一句（纯计算用 `runQiWasm`，涉及 HTTP / 大模型用 `runQiWasmInWorker`）：
+浏览器侧用法：
 
 ```js
-import { runQiWasm, runQiWasmInWorker } from './wasi-shim.js';
-const code = await runQiWasm(await (await fetch('程序.wasm')).arrayBuffer(), text => out.textContent += text);
+import { runQiWasm, runQiWasmInWorker, loadQiWasmLib } from './wasi-shim.js';
 
-// 带环境变量在 Worker 中运行 HTTP / 大模型程序
+// 1) 运行独立程序（可预置 MemFS 虚拟文件）
+const code = await runQiWasm(wasmBytes, text => out.textContent += text, {
+  files: { '/config.toml': 'name = "qi"\n' },
+});
+
+// 2) 在 Worker 中运行 HTTP / 大模型程序
 const llmCode = await runQiWasmInWorker('智能体.wasm', text => out.textContent += text, {
   env: { QI_LLM_ENDPOINT: 'https://api.openai.com/v1', QI_LLM_KEY: 'sk-...' },
 });
+
+// 3) 加载 `qi --target wasm compile --lib` 导出的库模块（WASI Reactor）
+const lib = await loadQiWasmLib(libWasmBytes);
+const sum = lib.exports.qi_add(10n, 32n);
+const greeting = lib.callStringFn('qi_greet', '奇语');
 ```
 
-## 运行时是怎么来的
+## 支持能力边界
 
-`qi-runtime/wasm` 这个 crate 自己几乎没有代码：字符串 / JSON / 列表 / 哈希表 / 字节切片 /
-数学 / 时间 / 闭包 / 反射 / 正则 / 加密 / 压缩 / 向量 / 词法索引，全部用 `#[path]` 把主运行时
-`qi-runtime/src/stdlib/*.rs` **原样编进来**。在 wasm 里跑的就是原生那份代码，行为逐字节一致，
-改一处两边都改。只有跟宿主强相关的几件是手写的：打印、分配、goroutine、Future、异常。
+**完整支持**：
+- **完整语言核心**：三语语法、结构体、枚举、泛型、模式匹配、闭包、方法链、ARC、活检安全弱引用（`弱` 字段 / `闭包 [弱 x]`）、可增长数组、字符串插值、**完整 `尝试 / 捕获 / 最终 / 抛出`（含嵌套尝试、数组越界、除零、悬垂弱引用异常捕获）**
+- **53 个原生复用标准库模块**：字符串、JSON、CSV、YAML、TOML/INI 配置（`标准库.配置`）、Protobuf 动态编解码（`标准库.Protobuf`）、Web 路由与 HTTP 编解码（`标准库.Web运行时`）、命令行参数解析（`标准库.命令行`）、裸内存原语（`标准库.内存`）、进程内存统计（`标准库.进程统计`，报告实时 Wasm 线性内存字节数）、JWT、定时（Cron）、日志、测试断言、环境变量、列表、哈希表/字典、字节切片、数学、时间、正则、加密（含 Argon2id 口令哈希与恒定时间比对）、随机、压缩、向量、向量索引、张量、词法索引、反射、multipart、取消令牌、邮箱、路径、WASI 文件与目录读写（`wasmtime`/`Node` 挂载 `.` 与 `/tmp`，浏览器由 `wasi-shim.js` MemFS 提供）
+- **HTTP 与大模型**：`标准库.HTTP`、`标准库.HTTP流`、`标准库.大模型` 经 `qi_host` 桥接在 Worker / Node 中与原生逐字节一致
+- **库导出与测试**：`qi --target wasm compile --lib` 输出 WASI Reactor `.wasm` + `.d.ts`；`qi --target wasm test` 直接在 Wasm 中跑测试套件
 
-为什么不直接给 qi-runtime 加个 feature：它的非可选依赖里有 rusqlite（bundled sqlite）和
-reqwest → rustls → aws-lc-sys 两棵原生 C 库树，build script 在 wasm32 上直接失败，跟
-feature 开关无关。
+**语义退化**：
+- `启动`（goroutine）在单线程 `wasm32-wasip1` 上就地同步执行；`未来<T>` 一创建即完成。
+- 浏览器主线程若禁用 `SharedArrayBuffer`，`poll_oneoff` 睡眠退化为忙等（Worker 中自动走 `Atomics.wait` 非阻塞睡眠）。
 
-## wasm 里能用什么、不能用什么
-
-**能**：
-- **完整语言核心**：简体/繁体/纯英文三语语法、结构体、枚举、闭包、方法链、泛型、匹配、ARC、可增长数组、字符串插值
-- **纯计算与生态标准库**：字符串、JSON、CSV、YAML、JWT、定时（Cron）、日志、测试断言、环境变量、列表、哈希表/字典、字节切片、数学、时间、正则、加密、随机、压缩、向量、向量索引、张量、词法索引、反射、multipart、取消令牌、邮箱、路径、WASI 文件读写（wasmtime 需 `--dir .` 授权；浏览器 shim 无真实文件系统）
-- **HTTP 与流式 HTTP**：`标准库.HTTP`（`获取`/`发送`/`请求`/`获取状态码`/`请求头`/`打开流`/`读取流` 等）通过 `qi_host` 宿主桥接在浏览器 Worker 或 Node 中与原生逐字节一致
-- **大模型原语（`标准库.大模型`）**：OpenAI / Anthropic / Gemini 对话、多轮历史、工具调用、SSE 流式对话、可靠流 V2、文本嵌入（`嵌入` / `相似度`）、预算与提示缓存计数，同样通过 `qi_host` HTTP 桥接在 Worker / Node 中与原生行为一致
-
-**不能**（链接期报 `undefined symbol: qi_xxx`，编译器会附提示）：TCP/WebSocket/TLS 服务端监听、SQLite/Postgres/MySQL、Redis、MCP stdio 子进程、gRPC、图形化（GUI）、子进程、操作系统信号。
-
-**语义上退化的**：
-
-- `启动`（goroutine）**就地同步执行**。wasm32-wasip1 没有第二根线程。「启动几个任务再
-  等待组.等待」结果一样只是不并行；「启动一个死循环的后台任务」会先把主线程占住。
-- `未来<T>` / `等待`：Future 一出生就已完成，`等待` 立刻返回。
-- `尝试 / 捕获`：**做不出来**。wasi libc 没有 setjmp/longjmp（要 wasm 异常处理提案 +
-  `-mllvm -wasm-enable-sjlj` + libsetjmp，rustup 的 sysroot 里没有）。用到 `尝试` 的程序
-  链接期报 `setjmp` 未定义；单独的 `抛出` 是打印消息然后退出码 1。
-- 没有 fsync、`进程统计` 那组读到的都是 0（浏览器 shim 现已支持 `env`/`args` 透传给 `标准库.环境`）。
+**不支持**（链接期报 `undefined symbol`）：
+- 原生服务端监听（TCP / WebSocket / TLS 服务端、gRPC 监听）、SQLite/Postgres/MySQL、Redis、原生桌面 GUI、子进程、POSIX 信号。
+- 编译器自身未编译到 Wasm（浏览器在线编译仍需服务端）。
 
 ## 验证方式
 
-- `qi/tests/wasm/断言.sh`（12 组核心与生态标准库用例）：支持 `wasmtime` 或 Node 内置 `node:wasi`，原生与 WASM stdout 逐字节一致。
-- `qi/tests/wasm/http断言.sh`：本地真实 HTTP 服务器，对拍 `标准库.HTTP` 与流式读取（`打开流`/`读取流`）。
-- `qi/tests/wasm/llm断言.sh`：本地模拟 OpenAI 服务器，对拍 `标准库.大模型`（对话/多轮/工具调用/SSE流/可靠流V2/嵌入与相似度/环境变量）。
-- `make wasm` 一次性运行以上全部三套回归。
-
-2026-09-05 第一次拿全部示例语料（410 个能编到 wasm 的程序）做原生 vs wasm 差分，抓到两个
-真 bug：数组槽位按元素类型做 GEP（x86_64 上指针和 i64 都是 8 字节所以从没暴露，wasm32 上
-`数组<字符串>` 第 1 个元素压在长度头的高 32 位上），以及浮点打印少 `.0`。都修了。
-
-## 已知边界
-
-- 单线程；数据集受 wasm 线性内存约束（默认 4GB 上限，wasmtime 可配）
-- `尝试/捕获` 不可用（见上）
-- 浏览器 shim 的 `poll_oneoff`（睡眠）是忙等，主线程会卡；要长时间跑放 Worker 里
-- 编译器本身没有编到 wasm：浏览器里编译任意用户代码仍要服务端（见 qi-playground）
+- `qi/tests/wasm/断言.sh`：核心语法、异常处理、弱引用与生态标准库原生/Wasm 逐字节对拍
+- `qi/tests/wasm/http断言.sh` & `qi/tests/wasm/llm断言.sh`：HTTP + 流式 + 大模型端到端对拍
+- `qi/tests/wasm/运行断言.sh`：`qi --target wasm run` 双运行器（`wasmtime` + `Node`）回归
+- `qi/tests/wasm/库导出断言.sh`：`qi --target wasm compile --lib` Reactor 导出 + `.d.ts` + Node 调用验证
+- `qi/tests/wasm/浏览器MemFS断言.sh`：`wasi-shim.js` 内存虚拟文件系统端到端验证

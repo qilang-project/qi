@@ -320,11 +320,16 @@ impl<'ctx> CodegenBackend<'ctx> {
             None => {
                 // 函数值字段以方法语法调用：`命令值.持久前置执行函数(ctx)` ——
                 // 结构体没有这个方法、但有同名 函数(..) 类型字段 → load 字段 + fat 调用。
-                if let Some((_, QiType::FnValue(fidx))) = self
+                if let Some((fi, QiType::FnValue(fidx))) = self
                     .symbol
                     .struct_info(idx)
                     .and_then(|s| s.lookup_field(method))
                 {
+                    let is_weak_field = self
+                        .symbol
+                        .struct_info(idx)
+                        .and_then(|s| s.field_weak.get(fi as usize).copied())
+                        .unwrap_or(false);
                     let fsig = self
                         .symbol
                         .fn_value_sig(fidx)
@@ -334,7 +339,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                     let r = self.emit_fat_call(fv.into_pointer_value(), &fsig, arguments)?;
                     if self.arc_enabled()
                         && fv.is_pointer_value()
-                        && self.field_base_is_temp(object)
+                        && (self.field_base_is_temp(object) || is_weak_field)
                     {
                         self.arc_release_any(fv, ft);
                     }

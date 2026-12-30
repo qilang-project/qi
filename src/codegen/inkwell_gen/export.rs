@@ -211,6 +211,12 @@ impl<'ctx> CodegenBackend<'ctx> {
         let wrapper = self
             .module
             .add_function(&r.c_sym, fn_type, Some(Linkage::External));
+        if self.is_wasm_target() {
+            let attr = self
+                .ctx
+                .create_string_attribute("wasm-export-name", &r.c_sym);
+            wrapper.add_attribute(inkwell::attributes::AttributeLoc::Function, attr);
+        }
         let bb = self.ctx.append_basic_block(wrapper, "entry");
         self.builder.position_at_end(bb);
 

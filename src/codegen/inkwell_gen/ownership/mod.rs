@@ -93,6 +93,40 @@ impl<'ctx> CodegenBackend<'ctx> {
         }
     }
 
+    /// Declares or retrieves weak-reference runtime helpers (`qi_weak_*`).
+    pub(super) fn weak_runtime_fn(&mut self, name: &str) -> FunctionValue<'ctx> {
+        if let Some(f) = self.module.get_function(name) {
+            return f;
+        }
+        let ptrt = self.ctx.ptr_type(inkwell::AddressSpace::default());
+        let ty = match name {
+            "qi_weak_create" | "qi_weak_upgrade" => ptrt.fn_type(&[ptrt.into()], false),
+            _ => self.ctx.void_type().fn_type(&[ptrt.into()], false),
+        };
+        self.module.add_function(name, ty, None)
+    }
+
+    /// True if `fa` accesses a `弱` RC field on a struct (whose read upgrades the
+    /// `WeakCell` into an owned +1 strong reference).
+    pub(super) fn field_access_is_weak_rc(
+        &self,
+        fa: &crate::parser::ast::FieldAccessExpression,
+    ) -> bool {
+        if !self.arc_val {
+            return false;
+        }
+        let bt = infer_expr_type(&fa.object, &self.symbol);
+        if let Some(idx) = bt.struct_index() {
+            if let Some(s) = self.symbol.struct_info(idx) {
+                if let Some((fi, ft)) = s.lookup_field(&fa.field) {
+                    return s.field_weak.get(fi as usize).copied().unwrap_or(false)
+                        && is_rc_type(ft);
+                }
+            }
+        }
+        false
+    }
+
     /// 合成或复用内联友好的字符串 retain 辅助函数 `qi.arc.str_retain(ptr)`：
     /// null / immortal 字面量零 FFI 直接返回；普通 RC 串原地 monotonic atomicrmw +1；
     /// 非 STR magic（跨 magic 对象/闭包/字典/外部指针）走冷路径 `qi_string_retain`。
@@ -304,9 +338,13 @@ impl<'ctx> CodegenBackend<'ctx> {
                 AtomicOrdering::AcquireRelease,
             )
             .unwrap();
+        let old_cnt = self
+            .builder
+            .build_and(old, i64t.const_int((1u64 << 60) - 1, false), "oldcnt")
+            .unwrap();
         let was_last = self
             .builder
-            .build_int_compare(IntPredicate::EQ, old, i64t.const_int(1, false), "last")
+            .build_int_compare(IntPredicate::EQ, old_cnt, i64t.const_int(1, false), "last")
             .unwrap();
         let _ = self
             .builder
@@ -607,6 +645,27 @@ impl<'ctx> CodegenBackend<'ctx> {
                 AtomicOrdering::AcquireRelease,
             )
             .unwrap();
+        let weak_last = self
+            .builder
+            .build_int_compare(
+                IntPredicate::EQ,
+                old,
+                i64t.const_int((1u64 << 60) | 1, false),
+                "wlast",
+            )
+            .unwrap();
+        let weak_inv_bb = self.ctx.append_basic_block(f, "weakinv");
+        let ret_old_bb = self.ctx.append_basic_block(f, "retold");
+        let _ = self
+            .builder
+            .build_conditional_branch(weak_last, weak_inv_bb, ret_old_bb);
+
+        self.builder.position_at_end(weak_inv_bb);
+        let inv = self.weak_runtime_fn("qi_weak_invalidate");
+        let _ = self.builder.build_call(inv, &[p.into()], "");
+        let _ = self.builder.build_return(Some(&i64t.const_int(1, false)));
+
+        self.builder.position_at_end(ret_old_bb);
         let _ = self.builder.build_return(Some(&old));
 
         self.builder.position_at_end(slow_bb);
@@ -990,9 +1049,23 @@ impl<'ctx> CodegenBackend<'ctx> {
                 false
             }
 
-            // 临时基的字段访问（`新名片(i).姓名`）：生成字段访问 会 retain 字段
-            // 再释放基本体 → 这份字段串是 OWNED（判定与插桩条件同源，见 字段基是临时）
-            AstNode::FieldAccessExpr(fa) => self.field_base_is_temp(&fa.object),
+            // 临时基的字段访问（`新名片(i).姓名`）或弱引用字符串字段读取（`x.弱名`）均返回 OWNED(+1)
+            AstNode::FieldAccessExpr(fa) => {
+                self.field_base_is_temp(&fa.object) || self.field_access_is_weak_rc(fa)
+            }
+            // 中文属格成员访问（`客人的弱名`）镜像 expr/mod.rs 重写
+            AstNode::IdentExpr(id) => {
+                if !self.var_table.contains_key(&id.name)
+                    && !self.global_vars.contains_key(&id.name)
+                {
+                    if let Some((rewritten, _)) =
+                        self.symbol.resolve_possessive_chain(&id.name, id.span)
+                    {
+                        return self.expr_owns_str(&rewritten);
+                    }
+                }
+                false
+            }
 
             // 等待：Round E3 起 qi_future_await_ptr 是 take/新分配语义 → OWNED
             // （Pointer payload +1 移交；String payload 每次 rc_cstr 新分配）。
@@ -1180,11 +1253,22 @@ impl<'ctx> CodegenBackend<'ctx> {
             AstNode::MatchExpr(_) | AstNode::IfStmt(_) => true,
             AstNode::TupleLiteralExpr(_) | AstNode::SliceExpr(_) => true,
             // 顶层函数名当值：镜像 生成表达式 的标识符分发 —— 变量/全局优先
-            // （load → BORROWED），都不是且确是已登记函数 → 每次新建 fat obj（OWNED）
+            // （load → BORROWED），都不是且确是已登记函数 → 每次新建 fat obj（OWNED）；
+            // 中文属格成员访问（`孩子的父节点`）递归复用重写后的表达式判定。
             AstNode::IdentExpr(id) => {
-                !self.var_table.contains_key(&id.name)
+                if !self.var_table.contains_key(&id.name)
                     && !self.global_vars.contains_key(&id.name)
-                    && self.symbol.fn_as_value(&id.name).is_some()
+                {
+                    if self.symbol.fn_as_value(&id.name).is_some() {
+                        return true;
+                    }
+                    if let Some((rewritten, _)) =
+                        self.symbol.resolve_possessive_chain(&id.name, id.span)
+                    {
+                        return self.expr_owns_obj(&rewritten);
+                    }
+                }
+                false
             }
 
             AstNode::CallExpr(call) => {
@@ -1217,10 +1301,11 @@ impl<'ctx> CodegenBackend<'ctx> {
             AstNode::TryPropagateExpr(_) | AstNode::NullCoalesceExpr(_) => true,
 
             // 装箱枚举字段式构造 `形状.点`（无载荷变体仍是装箱指针）→ OWNED；
-            // 临时基的字段访问（`新盒(i).内层`）同理 —— 字段已 retain、基已放
+            // 临时基的字段访问（`新盒(i).内层`）与弱引用字段升级读取（`子.父`）同理 → OWNED(+1)
             AstNode::FieldAccessExpr(fa) => {
                 self.enum_construct_is_boxed(&fa.object, &fa.field)
                     || self.field_base_is_temp(&fa.object)
+                    || self.field_access_is_weak_rc(fa)
             }
 
             AstNode::MethodCallExpr(mc) => {
@@ -1501,7 +1586,7 @@ impl<'ctx> CodegenBackend<'ctx> {
         let field_types = self.symbol.struct_def[idx as usize].field_types.clone();
         let field_weak = self.symbol.struct_def[idx as usize].field_weak.clone();
         for (fi, ft) in field_types.iter().enumerate() {
-            if !is_rc_type(*ft) || field_weak.get(fi).copied().unwrap_or(false) {
+            if !is_rc_type(*ft) {
                 continue;
             }
             let fptr = self
@@ -1512,7 +1597,14 @@ impl<'ctx> CodegenBackend<'ctx> {
                 .builder
                 .build_load(ptrt, fptr, "fv")
                 .map_err(|e| e.to_string())?;
-            self.arc_release_any(fv, *ft);
+            if field_weak.get(fi).copied().unwrap_or(false) {
+                let wrel = self.weak_runtime_fn("qi_weak_release");
+                self.builder
+                    .build_call(wrel, &[fv.into()], "")
+                    .map_err(|e| e.to_string())?;
+            } else {
+                self.arc_release_any(fv, *ft);
+            }
         }
         let free = self
             .module

@@ -18,6 +18,16 @@ thread_local! {
     static NEXT_HANDLE: RefCell<i64> = const { RefCell::new(1) };
 }
 
+/// Live goroutine count for `process_stats_ffi` (single-threaded Wasm runs inline).
+pub(crate) fn live_goroutine_count() -> i64 {
+    0
+}
+
+/// Active goroutines dump JSON for `process_stats_ffi`.
+pub(crate) fn goroutines_dump_json() -> String {
+    "[]".to_string()
+}
+
 /// 无参 goroutine：就地调用
 #[no_mangle]
 pub extern "C" fn qi_runtime_spawn_goroutine(function_ptr: *const c_void) {

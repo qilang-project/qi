@@ -1,26 +1,97 @@
-//! 异常（wasm 版）—— 只有「抛出」，没有「捕获」
+//! Exception runtime for WebAssembly (`尝试 / 捕获 / 最终 / 抛出`).
 //!
-//! 主运行时用 setjmp/longjmp 实现 `尝试 / 捕获 / 最终 / 抛出`。wasi libc **没有**
-//! setjmp（要 wasm 异常处理提案 + `-mllvm -wasm-enable-sjlj` + libsetjmp，rustup 自带的
-//! sysroot 里没有），所以控制转移这一步在 wasm 上目前做不出来。
-//!
-//! 这里保留的语义：`抛出` = 把消息打到 stderr，然后以退出码 1 结束进程。
-//! 对「没写 尝试、只靠抛出报错退出」的程序这是等价的；写了 `尝试` 的程序会在链接期
-//! 报 `setjmp` 未定义 —— 宁可链不过，不要静默地把 `捕获` 当成没写。
-//!
-//! 同时提供 goroutine 相关的几个内部接口，供 `async_runtime::ffi` 与 `future` 复用
-//! 主运行时源码时调用（wasm 里 goroutine 就地跑，这些大多是空转）。
+//! Backed by finalized W3C WebAssembly Exception Handling (`try_table` + `exnref`) via
+//! LLVM's `-wasm-enable-sjlj -wasm-use-legacy-eh=false`. The compiled Qi `.o` provides
+//! the `__c_longjmp` tag and `__wasm_longjmp`, while this module provides the frame stack,
+//! `__wasm_setjmp`, `__wasm_setjmp_test`, and `qi_exc_*` runtime entry points on stable Rust.
 
+#![allow(non_snake_case)]
+
+use std::alloc::{alloc_zeroed, dealloc, handle_alloc_error, Layout};
 use std::cell::RefCell;
 use std::ffi::CStr;
 use std::os::raw::c_char;
 
+/// Size of the Wasm SjLj frame buffer (stores `[func_invocation_id: u32, label: u32]` + spare).
+const WASM_JMP_BUF_SIZE: usize = 32;
+
+#[repr(C)]
+struct WasmJmpBuf {
+    func_invocation_id: usize,
+    label: u32,
+}
+
+extern "C" {
+    /// Emitted in module inline assembly by `qi-compiler` for Wasm targets.
+    fn __wasm_longjmp(env: *mut u8, val: i32) -> !;
+    /// Emitted by `qi-compiler` for Wasm targets so `coro.rs` can catch Qi throws via Wasm EH.
+    fn qi_wasm_try_call(
+        f: extern "C" fn(*mut std::os::raw::c_void),
+        arg: *mut std::os::raw::c_void,
+        buf: *mut u8,
+    ) -> i32;
+}
+
 thread_local! {
+    /// Active `尝试` frame stack: `(jmp_buf_ptr, task_local_ramp_depth)`.
+    static EXC_STACK: RefCell<Vec<(*mut u8, usize)>> = const { RefCell::new(Vec::new()) };
     static LAST_ERROR: RefCell<String> = const { RefCell::new(String::new()) };
     static GOROUTINE_ERRORS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
-/// 登记消息（与主运行时同名同义）
+#[inline]
+fn frame_layout() -> Layout {
+    Layout::from_size_align(WASM_JMP_BUF_SIZE, 8).expect("wasm jmp_buf layout")
+}
+
+/// Called by LLVM's Wasm SjLj pass at `setjmp` sites.
+#[no_mangle]
+pub unsafe extern "C" fn __wasm_setjmp(env: *mut u8, label: u32, func_invocation_id: *const u32) {
+    if env.is_null() {
+        return;
+    }
+    let buf = env as *mut WasmJmpBuf;
+    (*buf).func_invocation_id = func_invocation_id as usize;
+    (*buf).label = label;
+}
+
+/// Called by LLVM's Wasm SjLj catchpad to test whether a caught `__c_longjmp` targets this frame.
+#[no_mangle]
+pub unsafe extern "C" fn __wasm_setjmp_test(env: *const u8, func_invocation_id: *const u32) -> u32 {
+    if env.is_null() {
+        return 0;
+    }
+    let buf = env as *const WasmJmpBuf;
+    if (*buf).func_invocation_id == func_invocation_id as usize {
+        (*buf).label
+    } else {
+        0
+    }
+}
+
+/// Allocates a Wasm SjLj buffer and pushes it onto the active exception frame stack.
+#[no_mangle]
+pub extern "C" fn qi_exc_alloc_frame() -> *mut u8 {
+    let layout = frame_layout();
+    let ptr = unsafe { alloc_zeroed(layout) };
+    if ptr.is_null() {
+        handle_alloc_error(layout);
+    }
+    let depth = crate::stdlib::task_local_ffi::ramp_depth();
+    EXC_STACK.with(|s| s.borrow_mut().push((ptr, depth)));
+    ptr
+}
+
+/// Pops and frees the top exception frame on normal `try` exit or upon entering `catch`.
+#[no_mangle]
+pub extern "C" fn qi_exc_pop() {
+    let popped = EXC_STACK.with(|s| s.borrow_mut().pop().map(|(ptr, _)| ptr));
+    if let Some(ptr) = popped {
+        unsafe { dealloc(ptr, frame_layout()) };
+    }
+}
+
+/// Stages the error message into thread-local storage without unwinding yet.
 #[no_mangle]
 pub extern "C" fn qi_exc_stage(msg: *const c_char) {
     let s = if msg.is_null() {
@@ -33,25 +104,30 @@ pub extern "C" fn qi_exc_stage(msg: *const c_char) {
     LAST_ERROR.with(|e| *e.borrow_mut() = s);
 }
 
-fn die() -> ! {
+fn throw_with() -> ! {
+    // Peek top frame without allocating any heap locals before `__wasm_longjmp`.
+    let top = EXC_STACK.with(|s| s.borrow().last().copied());
+    if let Some((ptr, ramp_depth)) = top {
+        crate::stdlib::task_local_ffi::unwind_ramps_to(ramp_depth);
+        unsafe { __wasm_longjmp(ptr, 1) }
+    }
     let msg = LAST_ERROR.with(|e| e.borrow().clone());
     eprintln!("未捕获的异常: {}", msg);
-    eprintln!("（wasm 目标暂不支持 尝试/捕获，抛出即退出）");
     std::process::exit(1)
 }
 
 #[no_mangle]
 pub extern "C-unwind" fn qi_exc_throw_staged() -> ! {
-    die()
+    throw_with()
 }
 
 #[no_mangle]
 pub extern "C-unwind" fn qi_exc_throw(msg: *const c_char) -> ! {
     qi_exc_stage(msg);
-    die()
+    throw_with()
 }
 
-/// 当前消息（RC 串）—— 供不经 longjmp 的路径读消息
+/// Returns the staged exception message as an owned RC string.
 #[no_mangle]
 pub extern "C" fn qi_exc_message() -> *mut c_char {
     let s = LAST_ERROR.with(|e| e.borrow().clone());
@@ -63,13 +139,56 @@ pub extern "C" fn qi_exc_clear() {
     LAST_ERROR.with(|e| e.borrow_mut().clear());
 }
 
-// ── goroutine 侧的内部接口（主运行时 ffi/mod.rs 与 future.rs 的复用点）──────
+#[no_mangle]
+pub extern "C" fn qi_exc_free_message(s: *mut c_char) {
+    crate::stdlib::qi_str::rc_cstr_release(s);
+}
 
-/// 主运行时里它安装一个 panic hook 把 qi 抛出与 Rust panic 区分开；
-/// wasm 上 panic = abort（Cargo profile），没有可 unwind 的 panic，无事可做。
+/// Runs `f(arg)` under an isolated Wasm EH frame (for `coro.rs` coroutine resume).
+pub(crate) fn run_catching_qi_exception(
+    f: extern "C" fn(*mut std::os::raw::c_void),
+    arg: *mut std::os::raw::c_void,
+) -> Option<String> {
+    let saved_stack = EXC_STACK.with(|s| std::mem::take(&mut *s.borrow_mut()));
+    let saved_err = LAST_ERROR.with(|e| std::mem::take(&mut *e.borrow_mut()));
+
+    let mut stack_buf = [0u8; WASM_JMP_BUF_SIZE];
+    let ptr = stack_buf.as_mut_ptr();
+    let depth = crate::stdlib::task_local_ffi::ramp_depth();
+    EXC_STACK.with(|s| s.borrow_mut().push((ptr, depth)));
+
+    let threw = unsafe { qi_wasm_try_call(f, arg, ptr) } != 0;
+
+    EXC_STACK.with(|s| {
+        let mut stack = s.borrow_mut();
+        if let Some(pos) = stack.iter().rposition(|&(p, _)| p == ptr) {
+            stack.remove(pos);
+        }
+        for (leaked_ptr, _) in stack.drain(..) {
+            unsafe { dealloc(leaked_ptr, frame_layout()) };
+        }
+        *stack = saved_stack;
+    });
+
+    let err = if threw {
+        Some(LAST_ERROR.with(|e| std::mem::take(&mut *e.borrow_mut())))
+    } else {
+        None
+    };
+    LAST_ERROR.with(|e| *e.borrow_mut() = saved_err);
+    err
+}
+
+/// Stages an owned Rust `String` without leaking on `__wasm_longjmp`.
+pub(crate) fn throw_string_no_leak(err: String) -> ! {
+    LAST_ERROR.with(|e| *e.borrow_mut() = err);
+    throw_with()
+}
+
+// ── Goroutine compatibility hooks ────────────────────────────────────────
+
 pub fn install_qi_panic_hook() {}
 
-/// 主运行时里标记「当前线程在 goroutine 体内」；wasm 单线程，只做占位。
 pub struct GoroutineGuard;
 impl GoroutineGuard {
     pub fn new() -> Self {
@@ -82,8 +201,6 @@ impl Default for GoroutineGuard {
     }
 }
 
-/// 把 panic payload 变成消息，并说明是不是 qi 层的抛出。wasm 上 panic 直接 abort，
-/// 到不了这里；保留签名让复用的源码编译通过。
 pub fn goroutine_panic_message(payload: Box<dyn std::any::Any + Send>) -> (String, bool) {
     if let Some(s) = payload.downcast_ref::<String>() {
         (s.clone(), false)
@@ -117,19 +234,4 @@ pub extern "C" fn qi_exc_goroutine_take() -> *mut c_char {
         Some(s) => crate::stdlib::qi_str::rc_cstr_from_string(s),
         None => crate::stdlib::qi_str::rc_cstr_from_str(""),
     }
-}
-
-/// wasm 上无 setjmp/longjmp；直接执行 `f(arg)`（抛出会走 `die()`）。
-pub(crate) fn run_catching_qi_exception(
-    f: extern "C" fn(*mut std::os::raw::c_void),
-    arg: *mut std::os::raw::c_void,
-) -> Option<String> {
-    f(arg);
-    None
-}
-
-/// 以零泄漏方式抛出 Rust `String` 异常（wasm 上直接 stage 后退出）。
-pub(crate) fn throw_string_no_leak(err: String) -> ! {
-    LAST_ERROR.with(|e| *e.borrow_mut() = err);
-    die()
 }

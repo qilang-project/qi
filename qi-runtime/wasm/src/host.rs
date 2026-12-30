@@ -238,6 +238,25 @@ pub extern "C" fn qi_runtime_dealloc(ptr: *mut u8, size: i64) -> c_int {
     0
 }
 
+/// Host/JS interop allocator for Wasm Reactor library exports (`导出 函数`).
+/// Matches libc `malloc`/`free` so JS can allocate UTF-8 input buffers and free
+/// `strdup`-allocated `char*` return values from exported Qi functions.
+#[no_mangle]
+pub extern "C" fn qi_wasm_alloc(size: usize) -> *mut u8 {
+    if size == 0 {
+        return std::ptr::null_mut();
+    }
+    unsafe { libc::malloc(size) as *mut u8 }
+}
+
+/// Frees buffers returned by `qi_wasm_alloc` or `strdup`-based exported Qi string functions.
+#[no_mangle]
+pub extern "C" fn qi_wasm_free(ptr: *mut u8) {
+    if !ptr.is_null() {
+        unsafe { libc::free(ptr as *mut libc::c_void) };
+    }
+}
+
 #[no_mangle]
 pub extern "C" fn qi_runtime_gc_should_collect() -> i64 {
     0

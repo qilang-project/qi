@@ -1095,7 +1095,7 @@ pub(crate) fn dechunk_request(req: &[u8]) -> Option<Vec<u8>> {
         let start = line_end + 2;
         let end = start.checked_add(size)?;
         body.extend_from_slice(req.get(start..end)?);
-        pos = end + 2;
+        pos = end.checked_add(2)?;
         if req.get(end..pos)? != b"\r\n" {
             return None;
         }
@@ -1261,8 +1261,11 @@ pub(crate) fn parse_http_frame_info(bytes: &[u8]) -> Option<HttpFrame> {
     }
 
     let body_start = header_end + 4;
-    // RFC 9112 §6.3：同时带 Transfer-Encoding: chunked 和 Content-Length 时以 chunked 为准，
-    // 与 dechunk_request 保持同一口径。
+    // RFC 9112 §6.3: reject messages containing both Transfer-Encoding and Content-Length
+    // to prevent CL.TE / TE.CL HTTP request smuggling behind reverse proxies.
+    if is_chunked && content_length.is_some() {
+        return bad();
+    }
     if is_chunked {
         // 扫描 chunked body 直到 `0\r\n\r\n`
         let mut pos = body_start;
@@ -1681,13 +1684,12 @@ mod tests {
     }
 
     #[test]
-    fn parse_http_frame_prefers_chunked_over_content_length() {
+    fn parse_http_frame_rejects_conflicting_cl_and_chunked() {
         let req = b"POST /a HTTP/1.1\r\nContent-Length: 2\r\nTransfer-Encoding: chunked\r\n\r\n\
                     5\r\nhello\r\n0\r\n\r\n";
-        // 不完整分块（虽已超过 CL=2）不能提前切帧
-        assert!(super::parse_http_frame(&req[..req.len() - 4]).is_none());
-        // 完整分块按 chunked 结束边界切，与 dechunk_request 口径一致
-        assert_eq!(super::parse_http_frame(req), Some((req.len(), true)));
+        let info = super::parse_http_frame_info(req).expect("conflicting CL+TE yields bad frame");
+        assert!(info.bad_request);
+        assert!(!info.keep_alive);
     }
 
     #[test]

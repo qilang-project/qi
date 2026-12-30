@@ -324,9 +324,12 @@ fn read_file_range(path: &str, start: u64, len: u64) -> std::io::Result<Vec<u8>>
     Ok(buf)
 }
 
-/// sendfile 路径安全：必须绝对路径（Unix `/…` 或 Windows `X:\` / `X:/`）且不含 `..`。
+/// sendfile 路径安全：必须绝对路径（Unix `/…` 或 Windows `X:\` / `X:/`），不含 `..`、NUL、CR/LF。
 fn sendfile_path_ok(path: &[u8]) -> bool {
-    if path.is_empty() || find_subslice(path, b"..").is_some() {
+    if path.is_empty()
+        || find_subslice(path, b"..").is_some()
+        || path.iter().any(|&b| b == 0 || b == b'\r' || b == b'\n')
+    {
         return false;
     }
     if path.first() == Some(&b'/') {
@@ -336,6 +339,60 @@ fn sendfile_path_ok(path: &[u8]) -> bool {
         && path[0].is_ascii_alphabetic()
         && path[1] == b':'
         && (path[2] == b'/' || path[2] == b'\\')
+}
+
+/// Write a sanitized HTTP header block, dropping blank lines (prevents HTTP Response Splitting)
+/// and malformed header lines without a valid RFC 9110 token name before `:`.
+fn write_sanitized_headers(out: &mut Vec<u8>, headers: &[u8]) {
+    let mut i = 0;
+    while i < headers.len() {
+        let mut line_end = i;
+        while line_end < headers.len() && headers[line_end] != b'\r' && headers[line_end] != b'\n' {
+            line_end += 1;
+        }
+        let line = &headers[i..line_end];
+        // Advance past \r\n, \n, or \r
+        i = line_end;
+        if i < headers.len() && headers[i] == b'\r' {
+            i += 1;
+        }
+        if i < headers.len() && headers[i] == b'\n' {
+            i += 1;
+        }
+        if line.is_empty() || line.contains(&0) {
+            continue;
+        }
+        let Some(colon) = line.iter().position(|&b| b == b':') else {
+            continue;
+        };
+        let name = &line[..colon];
+        if name.is_empty()
+            || !name.iter().all(|&b| {
+                b.is_ascii_alphanumeric()
+                    || matches!(
+                        b,
+                        b'-' | b'_'
+                            | b'.'
+                            | b'!'
+                            | b'#'
+                            | b'$'
+                            | b'%'
+                            | b'&'
+                            | b'\''
+                            | b'*'
+                            | b'+'
+                            | b'^'
+                            | b'`'
+                            | b'|'
+                            | b'~'
+                    )
+            })
+        {
+            continue;
+        }
+        out.extend_from_slice(line);
+        out.extend_from_slice(b"\r\n");
+    }
 }
 
 /// 组装一条 HTTP/1.1 响应到调用方缓冲：状态行 + headers + [Connection] + Content-Length + body。
@@ -362,12 +419,15 @@ fn build_http_response_into(
             &mut num_buf,
         ));
         out.push(b' ');
-        out.extend_from_slice(status_text);
+        for &b in status_text {
+            if b != b'\r' && b != b'\n' && b != 0 {
+                out.push(b);
+            }
+        }
         out.extend_from_slice(b"\r\n");
     }
     if !headers.is_empty() {
-        out.extend_from_slice(headers);
-        out.extend_from_slice(b"\r\n");
+        write_sanitized_headers(out, headers);
     }
     if let Some(conn) = conn_header {
         out.extend_from_slice(conn);
@@ -835,12 +895,19 @@ fn parse_http_request(bytes: &[u8]) -> RequestParts {
         line_end
     };
     let rest = &bytes[after_line_start..];
-    let (headers, body) = match find_crlf2(rest) {
-        Some(boundary) => (&rest[..boundary], &rest[boundary + 4..]),
-        None => match find_subslice(rest, b"\n\n") {
-            Some(boundary) => (&rest[..boundary], &rest[boundary + 2..]),
-            None => (rest, &b""[..]),
-        },
+    let (headers, body) = if let Some(after) = rest.strip_prefix(b"\r\n") {
+        // Headerless request (e.g. `GET / HTTP/1.1\r\n\r\n[body]`).
+        (&b""[..], after)
+    } else if let Some(after) = rest.strip_prefix(b"\n") {
+        (&b""[..], after)
+    } else {
+        match find_crlf2(rest) {
+            Some(boundary) => (&rest[..boundary], &rest[boundary + 4..]),
+            None => match find_subslice(rest, b"\n\n") {
+                Some(boundary) => (&rest[..boundary], &rest[boundary + 2..]),
+                None => (rest, &b""[..]),
+            },
+        }
     };
 
     // 推导 keep-alive：HTTP/1.1 默认保持，除非 Connection: close。

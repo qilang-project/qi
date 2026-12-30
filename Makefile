@@ -147,7 +147,7 @@ test:
 # 同样串行跑：env_ffi/os_ffi/system 会改进程环境变量，且 macOS 默认 ulimit -n=256
 # 在高并发 socket 测试并行时容易撞 TooManyOpenFiles。
 test-runtime:
-	cd qi-runtime && cargo test --release --lib -- --test-threads=1
+	cd qi-runtime && cargo test --release --lib -- --test-threads=1 && cargo test --release --test ffi_boundary_fuzz
 
 # tests/*.rs 全部集成测试。`make test` 只跑 --lib，这些以前没有任何门禁跑过。
 # diff_fuzz 是 #[ignore]，仍归 make fuzz。
@@ -243,6 +243,8 @@ wasm: build $(RUNTIME_LIB)
 	QI_RUNTIME_LIB=$(RUNTIME_LIB) QI_WASM_RUNTIME_LIB=$(WASM_RUNTIME_LIB) bash tests/wasm/http断言.sh $(QI)
 	QI_RUNTIME_LIB=$(RUNTIME_LIB) QI_WASM_RUNTIME_LIB=$(WASM_RUNTIME_LIB) bash tests/wasm/llm断言.sh $(QI)
 	QI_RUNTIME_LIB=$(RUNTIME_LIB) QI_WASM_RUNTIME_LIB=$(WASM_RUNTIME_LIB) bash tests/wasm/运行断言.sh $(QI)
+	QI_RUNTIME_LIB=$(RUNTIME_LIB) QI_WASM_RUNTIME_LIB=$(WASM_RUNTIME_LIB) bash tests/wasm/库导出断言.sh $(QI)
+	QI_RUNTIME_LIB=$(RUNTIME_LIB) QI_WASM_RUNTIME_LIB=$(WASM_RUNTIME_LIB) bash tests/wasm/浏览器MemFS断言.sh $(QI)
 
 GRPC_DIR ?= $(firstword $(wildcard $(CURDIR)/../packages/qi-grpc $(CURDIR)/../qi-grpc) $(CURDIR)/../qi-grpc)
 grpc: build $(RUNTIME_LIB)

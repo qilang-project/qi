@@ -100,8 +100,8 @@ cargo clippy --workspace
 ```bash
 qi --target wasm compile 程序.qi -o 程序.wasm
 ```
-- `qi-runtime/wasm` reuses `qi-runtime/src/stdlib/*.rs` via `#[path]` so pure compute & stdlib match native byte-for-byte.
-- Unavailable on Wasm: native sockets/DB/Redis/gRPC/GUI/subprocess/`尝试-捕获` (WASI libc lacks `setjmp`).
+- `qi-runtime/wasm` reuses `qi-runtime/src/stdlib/*.rs` via `#[path]` so pure compute & stdlib match native byte-for-byte; supports Wasm 3.0 Exception Handling (`尝试-捕获`, `try_table`/`exnref`, needs Wasmtime 47+ / Node 22+ / Chrome 137+ / Firefox 131+ / Safari 18.4+), WASI Reactor library export (`--lib dynamic` + `.d.ts`), and `qi --target wasm test`.
+- Unavailable on Wasm: native sockets/DB/Redis/gRPC/GUI/subprocess/OS threads.
 - Watch 32-bit pointer & `i32` vs `i64` FFI return widths; `wasm-ld` strictly enforces function signatures.
 
 ### C FFI 32-bit Integers (`C整数` / `C无符号整数`)

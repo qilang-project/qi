@@ -1298,9 +1298,11 @@ fn tool_examples(args: &Value) -> Result<Value, String> {
         ),
         (
             "wasm",
-            "Compile any pure Qi program to standalone WebAssembly (wasm32-wasip1)",
-            r#"// Compile and run: qi --target wasm run hello.qi   (needs wasmtime or Node 18+)
+            "Compile any pure Qi program to standalone WebAssembly (wasm32-wasip1, Wasm 3.0 EH + Reactor --lib dynamic + qi --target wasm test)",
+            r#"// Compile and run: qi --target wasm run hello.qi              (needs wasmtime 47+ or Node 22+)
 // Compile only:    qi --target wasm compile hello.qi -o hello.wasm
+// Reactor library: qi --target wasm compile --lib dynamic lib.qi -o lib.wasm  (also emits lib.d.ts)
+// Run Wasm tests:  qi --target wasm test tests/
 包 主程序
 
 函数 入口() {

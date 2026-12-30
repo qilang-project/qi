@@ -1057,6 +1057,71 @@ pub fn compile_to_object(
 /// `arch`：交叉编译目标架构（x86_64 / aarch64 / loongarch64），None 时默认 x86_64。
 /// `opt`：优化级别（None/Basic/Standard/Maximum → O0/O1/O2/O3 管线 + 同级目标机 opt）。
 ///
+/// Enables LLVM WebAssembly native exception handling (`try_table` / `exnref`) for
+/// lowering `setjmp` / `longjmp` without needing C `libsetjmp` in `wasi-libc`.
+fn ensure_wasm_llvm_eh_options() {
+    extern "C" {
+        fn LLVMParseCommandLineOptions(
+            argc: std::ffi::c_int,
+            argv: *const *const std::ffi::c_char,
+            overview: *const std::ffi::c_char,
+        );
+    }
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let args = [
+            std::ffi::CString::new("qi").unwrap(),
+            std::ffi::CString::new("-wasm-enable-sjlj").unwrap(),
+            std::ffi::CString::new("-wasm-use-legacy-eh=false").unwrap(),
+        ];
+        let ptrs: Vec<*const std::ffi::c_char> = args.iter().map(|s| s.as_ptr()).collect();
+        let overview = std::ffi::CString::new("qi wasm exception handling").unwrap();
+        unsafe {
+            LLVMParseCommandLineOptions(
+                ptrs.len() as std::ffi::c_int,
+                ptrs.as_ptr(),
+                overview.as_ptr(),
+            );
+        }
+    });
+}
+
+/// Default WebAssembly 3.0 target features (supported by Wasmtime, Node 22+, Chrome, Firefox, Safari).
+const WASM_DEFAULT_FEATURES: &str = "+bulk-memory,+mutable-globals,+nontrapping-fptoint,+sign-ext,+multivalue,+reference-types,+simd128,+exception-handling";
+
+/// Module-level Wasm assembly defining the `__c_longjmp` EH tag and `__wasm_longjmp`.
+/// Emitted in module inline assembly (not LLVM IR) so LLVM's SjLj lowering pass emits
+/// direct calls to `__wasm_longjmp` without renaming collisions, while `qi-runtime-wasm`
+/// compiles on 100% stable Rust without unstable target features.
+const WASM_SJLJ_MODULE_ASM: &str = "\
+.section .bss.__qi_wasm_lj_buf,\"\",@
+.p2align 2
+__qi_wasm_lj_buf:
+.skip 8
+.size __qi_wasm_lj_buf, 8
+.globl __c_longjmp
+.tagtype __c_longjmp i32
+__c_longjmp:
+.section .text.__wasm_longjmp,\"\",@
+.globl __wasm_longjmp
+.type __wasm_longjmp,@function
+__wasm_longjmp:
+.functype __wasm_longjmp (i32, i32) -> ()
+  i32.const __qi_wasm_lj_buf
+  local.get 0
+  i32.store 0
+  i32.const __qi_wasm_lj_buf
+  local.get 1
+  local.get 1
+  i32.eqz
+  i32.add
+  i32.store 4
+  i32.const __qi_wasm_lj_buf
+  throw __c_longjmp
+  unreachable
+  end_function
+";
+
 /// `库模式`：true 时不生成 @main（不要求 入口()），改为生成所有 `导出 函数` 的 C ABI
 /// 包装 + 库加载构造器；返回导出函数的头文件信息（供 .h 生成）。
 ///
@@ -1069,6 +1134,9 @@ fn create_target_machine(
     arch: Option<&str>,
     opt: crate::config::OptimizationLevel,
 ) -> Result<(inkwell::targets::TargetTriple, TargetMachine), String> {
+    if target == CompilationTarget::Wasm {
+        ensure_wasm_llvm_eh_options();
+    }
     let host_is_target = is_host_target(target, arch);
     let triple = if host_is_target {
         Target::initialize_native(&InitializationConfig::default())
@@ -1087,11 +1155,15 @@ fn create_target_machine(
     };
     let tm_opt = llvm_opt_level(opt);
     let t = Target::from_triple(&triple).map_err(|e| e.to_string())?;
-    // 原生编译默认启用宿主 CPU 与指令集特性（FMA/NEON/AVX2 等）；交叉编译、
-    // 显式设 QI_CPU_GENERIC=1 或指定 QI_CPU=<名称> 时按指定目标生成。
+    // 原生编译默认启用宿主 CPU 与指令集特性（FMA/NEON/AVX2 等）；Wasm 默认启用
+    // SIMD128 / bulk-memory / native exception-handling；交叉编译或 QI_CPU_GENERIC=1 回退 generic。
     let (cpu, features) = if let Ok(explicit) = std::env::var("QI_CPU") {
         let feat = std::env::var("QI_CPU_FEATURES").unwrap_or_default();
         (explicit, feat)
+    } else if target == CompilationTarget::Wasm {
+        let feat =
+            std::env::var("QI_CPU_FEATURES").unwrap_or_else(|_| WASM_DEFAULT_FEATURES.to_string());
+        ("generic".to_string(), feat)
     } else if host_is_target && std::env::var_os("QI_CPU_GENERIC").is_none() {
         (
             TargetMachine::get_host_cpu_name()
@@ -1231,6 +1303,10 @@ fn compile_to_objects_inner(
         .module
         .set_data_layout(&tm.get_target_data().get_data_layout());
     backend_val.target_data = Some(tm.get_target_data());
+    if target == CompilationTarget::Wasm {
+        backend_val.module.set_inline_assembly(WASM_SJLJ_MODULE_ASM);
+        backend_val.emit_wasm_try_call_helper()?;
+    }
 
     // 编译单元要最先建：模块标志（Debug Info Version）得在任何元数据之前落位。
     backend_val.dbg_init_unit(programs[0].source_path.as_deref());
@@ -1372,7 +1448,7 @@ fn compile_to_objects_inner(
     // 筛选从入口/全局/导出可达的函数与方法，跳过大包（如 qi-web/qi-harness）里八成不可达
     // 函数的 IR 构造与 LLVM verify 开销；入口文件（programs[0]）始终全量生成。
     let reachable_names: Option<std::collections::HashSet<String>> =
-        if !lib_mode && target != CompilationTarget::Wasm && programs.len() > 1 {
+        if !lib_mode && programs.len() > 1 {
             Some(collect_reachable_ast_names(programs))
         } else {
             None
@@ -1459,6 +1535,20 @@ fn compile_to_objects_inner(
         backend_val.emit_export_wrappers()?;
     }
 
+    // LLVM's WebAssembly SjLj/EH pass checks the per-function `"target-features"` attribute
+    // (not just TargetMachine's feature string). Attach Wasm 3.0 features to every defined
+    // function before verify/opt/emit so `+exception-handling` & `+simd128` apply uniformly.
+    if target == CompilationTarget::Wasm {
+        let feat =
+            std::env::var("QI_CPU_FEATURES").unwrap_or_else(|_| WASM_DEFAULT_FEATURES.to_string());
+        let attr = ctx.create_string_attribute("target-features", &feat);
+        for f in backend_val.module.get_functions() {
+            if f.get_first_basic_block().is_some() {
+                f.add_attribute(inkwell::attributes::AttributeLoc::Function, attr);
+            }
+        }
+    }
+
     // 调试元数据落实必须在 verify 之前：verifier 看半成品会报「invalid
     // debug info」，而那时元数据还只是占位节点，报错信息完全指不到真问题。
     backend_val.dbg_finalize();
@@ -1479,11 +1569,9 @@ fn compile_to_objects_inner(
         .map_err(|e| format!("LLVM 模块校验失败: {}", e.to_string()))?;
     let t = crate::phase_timer::mark("校验IR", t);
 
-    // 可执行模式：只留从 main 可达的函数（见 emit.rs 模块文档）。
-    // 放在优化管线**之前** —— 死函数不必先被优化一遍再删。
-    // wasm 不裁：入口叫 __main_argc_argv，产物还要交给 wasm-ld 和宿主，对外
-    // 可见的符号不止一个。
-    if !lib_mode && target != CompilationTarget::Wasm {
+    // 可执行模式：只留从入口（原生 main / Wasm __main_argc_argv + qi_wasm_try_call）可达的函数，
+    // 删掉外部包里未被用到的原生限定辅助函数（如测试框架的网络端口工具），同时显著缩小 .wasm 体积。
+    if !lib_mode {
         emit::prune_unreachable(&backend_val.module, &tm)?;
     }
     let t = crate::phase_timer::mark("裁剪死代码", t);
@@ -1519,7 +1607,7 @@ fn compile_to_objects_inner(
     // 大模块按函数切片、多线程生成机器码（见 parallel_emit.rs）；不适合切就串行。
     // 上一次并行编译可能在 .o 旁边留下分片文件，先清掉，免得跟这次的混在一起。
     parallel_emit::remove_stale_parts(out);
-    let parallel = if lib_mode {
+    let parallel = if lib_mode || target == CompilationTarget::Wasm {
         Ok(None)
     } else {
         parallel_emit::try_emit_parallel(
