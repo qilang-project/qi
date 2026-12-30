@@ -91,7 +91,7 @@ passed=0
 failed=0
 
 # ── 正向用例：运行输出与 .期望 逐字节一致 ──
-for f in "$HERE"/0[1-68]_*.qi "$HERE"/11_*.qi "$HERE"/22_*.qi "$HERE"/27_*.qi "$HERE"/28_*.qi "$HERE"/30_*.qi "$HERE"/31_*.qi "$HERE"/32_*.qi "$HERE"/33_*.qi "$HERE"/34_*.qi "$HERE"/35_*.qi "$HERE"/36_*.qi "$HERE"/37_*.qi "$HERE"/38_*.qi "$HERE"/41_*.qi "$HERE"/4[2-5]_*.qi "$HERE"/49_*.qi "$HERE"/50_*.qi "$HERE"/6[0-2]_*.qi "$HERE"/8[35689]_*.qi "$HERE"/9[0-9]_*.qi "$HERE"/10[0-9]_*.qi "$HERE"/11[0-9]_*.qi "$HERE"/12[3-9]_*.qi; do
+for f in "$HERE"/0[1-68]_*.qi "$HERE"/11_*.qi "$HERE"/22_*.qi "$HERE"/27_*.qi "$HERE"/28_*.qi "$HERE"/30_*.qi "$HERE"/31_*.qi "$HERE"/32_*.qi "$HERE"/33_*.qi "$HERE"/34_*.qi "$HERE"/35_*.qi "$HERE"/36_*.qi "$HERE"/37_*.qi "$HERE"/38_*.qi "$HERE"/41_*.qi "$HERE"/4[2-5]_*.qi "$HERE"/49_*.qi "$HERE"/50_*.qi "$HERE"/6[0-2]_*.qi "$HERE"/8[35689]_*.qi "$HERE"/9[0-9]_*.qi "$HERE"/10[0-9]_*.qi "$HERE"/11[0-9]_*.qi "$HERE"/12[3-9]_*.qi "$HERE"/13[0-9]_*.qi; do
     name=$(basename "$f")
     expect="${f%.qi}.期望"
     total=$((total+1))
@@ -134,7 +134,7 @@ for f in "$HERE"/0[1-68]_*.qi "$HERE"/11_*.qi "$HERE"/22_*.qi "$HERE"/27_*.qi "$
         || [ "$name" = "123_容器类型实参各用各的.qi" ] || [ "$name" = "124_JSON布尔认数字.qi" ] \
         || [ "$name" = "125_泛型调用直接运算.qi" ] || [ "$name" = "126_匹配临时值提前离开.qi" ] \
         || [ "$name" = "127_字符串原地追加.qi" ] || [ "$name" = "128_数组高阶在长循环里.qi" ] \
-        || [ "$name" = "129_字面量内联追加.qi" ]; then
+        || [ "$name" = "129_字面量内联追加.qi" ] || [ "$name" = "130_布尔拼进字符串.qi" ]; then
         rc_line=$(QI_RC_REPORT=1 run_limited "$QI" run "$f" 2>&1 | grep '\[qi-rc\]')
         if ! echo "$rc_line" | grep -q '活跃对象=0 活跃字符串=0 活跃闭包=0'; then
             echo "FAIL $name (RC 泄漏: $rc_line)"

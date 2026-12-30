@@ -842,7 +842,7 @@ fn tool_keywords() -> Result<Value, String> {
             "stream_usage_and_errors": "After `关闭流`, `大模型.用量(会话)` holds the stream's token counts (0 if the server did not report them; config `stream_usage`=\"0\" stops asking). When a stream fails to open or is cut off, `大模型.流错误(会话)` returns the reason.",
             "web_startup": "qi-web apps declare port, config file, options, and subcommands once with `Web.命令行` (`创建启动器`); see qi_examples topic `webcli`. `/metrics` needs no code: set `QI_METRICS_TOKEN`, or `QI_METRICS=off` to disable it.",
             "logical_ops": "`且` (`&&`), `或` (`||`), `非` (`!`).",
-            "string_interpolation": "`\"你好，${名字}！\"` (arbitrary expression inside `${...}`)."
+            "string_interpolation": "`\"你好，${名字}！\"` (arbitrary expression inside `${...}`). 布尔 becomes `真`/`假`; use `${值 作为 整数}` for 1/0."
         }
     }))
 }

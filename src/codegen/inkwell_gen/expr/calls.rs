@@ -787,13 +787,8 @@ impl<'ctx> CodegenBackend<'ctx> {
             }
             // 布尔 → 字符串（"真"/"假" immortal 字面量，select 选择）
             (QiType::Bool, QiType::String) => {
-                let true_val = self.emit_immortal_string("真", "qi.true")?;
-                let false_val = self.emit_immortal_string("假", "qi.false")?;
-                let s = self
-                    .builder
-                    .build_select(v.into_int_value(), true_val, false_val, "b2s")
-                    .map_err(|e| e.to_string())?;
-                Ok((s, QiType::String))
+                let s = self.bool_to_string(v.into_int_value())?;
+                Ok((s.into(), QiType::String))
             }
             _ => Err(format!(
                 "不支持的类型转换：{:?} 作为 {:?}（支持 整数/浮点数/布尔/字符串 间的标量转换）",
