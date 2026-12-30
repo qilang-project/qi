@@ -1,0 +1,1 @@
+public class Append { public static void main(String[] a){ StringBuilder b=new StringBuilder(); for(int i=0;i<10000000;i++){ if(i%3==0) b.append("ab"); else b.append("cde"); } String s=b.toString(); System.out.println(s.length()+" "+(int)s.charAt(s.length()-1)); } }

@@ -3,7 +3,7 @@
 //! Lowered to `qi_string_append(old, add)`, which consumes the slot's reference to `old`.
 //! The runtime extends the buffer when that reference is the only one and falls back to
 //! concat + release otherwise, so sharing is never observable. Building a string in a loop
-//! goes from quadratic to linear.
+//! goes from quadratic to linear. Literals are appended without a call when they fit.
 //!
 //! The left operand is read after the appended operands are evaluated, so operands that
 //! could reassign the target are rejected here and take the ordinary path.
@@ -11,8 +11,18 @@
 use super::type_check::infer_expr_type;
 use super::types::QiType;
 use super::CodegenBackend;
-use crate::parser::ast::{AstNode, BinaryOperator, FormatStringExpression, FormatStringPart};
-use inkwell::values::{BasicValueEnum, PointerValue};
+use crate::parser::ast::{
+    AstNode, BinaryOperator, FormatStringExpression, FormatStringPart, LiteralValue,
+};
+use inkwell::values::{BasicValue, BasicValueEnum, IntValue, PointerValue};
+use inkwell::{AtomicOrdering, IntPredicate};
+
+/// Size of the header before the content of a runtime string: magic, reference count, length.
+const HEADER_SIZE: u64 = 24;
+/// Longest string kept in a pooled slot (`POOL_MED_MAX_CAP` in the runtime's `qi_str.rs`).
+const POOLED_MAX_LEN: u64 = 231;
+/// Longer literals gain nothing from skipping the call.
+const INLINE_MAX_LEN: usize = 64;
 
 /// Splits `target + a + b` into `[a, b]`, or `"${target}…"` into its remaining parts.
 /// Returns `None` when the value does not start with the target.
@@ -180,7 +190,17 @@ impl<'ctx> CodegenBackend<'ctx> {
             .build_load(ptrt, slot, "app.old")
             .map_err(|e| e.to_string())?
             .into_pointer_value();
-        let new = self.call_returning_ptr("qi_string_append", &[old.into(), add.into()])?;
+        let literal_len = match operands {
+            [AstNode::LiteralExpr(l)] => match &l.value {
+                LiteralValue::String(s) if s.len() <= INLINE_MAX_LEN => Some(s.len()),
+                _ => None,
+            },
+            _ => None,
+        };
+        let new = match literal_len {
+            Some(len) => self.emit_append_literal(old, add, len as u64)?,
+            None => self.call_returning_ptr("qi_string_append", &[old.into(), add.into()])?,
+        };
         self.builder
             .build_store(slot, new)
             .map_err(|e| e.to_string())?;
@@ -188,5 +208,151 @@ impl<'ctx> CodegenBackend<'ctx> {
             self.arc_release_str(add.into());
         }
         Ok((new.into(), QiType::String))
+    }
+
+    /// Appends a literal of `add_len` bytes: inline when `old` is a string owned only by us with
+    /// room left in its size class (see `spare_room` in the runtime), otherwise by the runtime.
+    fn emit_append_literal(
+        &mut self,
+        old: PointerValue<'ctx>,
+        add: PointerValue<'ctx>,
+        add_len: u64,
+    ) -> Result<PointerValue<'ctx>, String> {
+        let err = |e: inkwell::builder::BuilderError| e.to_string();
+        let i64t = self.ctx.i64_type();
+        let int = |n: u64| i64t.const_int(n, false);
+        let function = self
+            .builder
+            .get_insert_block()
+            .and_then(|b| b.get_parent())
+            .ok_or("字符串追加不在函数体内")?;
+        let block = |name| self.ctx.append_basic_block(function, name);
+        let (header, owned, fits) = (block("app.header"), block("app.owned"), block("app.fits"));
+        let (call, done) = (block("app.call"), block("app.done"));
+        let offset = |base: PointerValue<'ctx>, by: IntValue<'ctx>, name: &str| unsafe {
+            self.builder
+                .build_gep(self.ctx.i8_type(), base, &[by], name)
+                .map_err(err)
+        };
+
+        let is_null = self.builder.build_is_null(old, "app.null").map_err(err)?;
+        self.builder
+            .build_conditional_branch(is_null, call, header)
+            .map_err(err)?;
+
+        self.builder.position_at_end(header);
+        let magic_ptr = offset(old, i64t.const_int(-24i64 as u64, true), "app.magic.p")?;
+        let magic = self.builder.build_load(i64t, magic_ptr, "app.magic");
+        let is_string = self
+            .builder
+            .build_int_compare(
+                IntPredicate::EQ,
+                magic.map_err(err)?.into_int_value(),
+                int(super::expr::QI_STR_MAGIC),
+                "app.isstr",
+            )
+            .map_err(err)?;
+        self.builder
+            .build_conditional_branch(is_string, owned, call)
+            .map_err(err)?;
+
+        self.builder.position_at_end(owned);
+        let rc_ptr = offset(old, i64t.const_int(-16i64 as u64, true), "app.rc.p")?;
+        let rc = self
+            .builder
+            .build_load(i64t, rc_ptr, "app.rc")
+            .map_err(err)?;
+        if let Some(load) = rc.as_instruction_value() {
+            load.set_atomic_ordering(AtomicOrdering::Acquire)
+                .map_err(|e| e.to_string())?;
+            load.set_alignment(8).map_err(|e| e.to_string())?;
+        }
+        // Exactly 1: also rules out literals and strings with a weak reference
+        let unique = self
+            .builder
+            .build_int_compare(IntPredicate::EQ, rc.into_int_value(), int(1), "app.uniq")
+            .map_err(err)?;
+        let len_ptr = offset(old, i64t.const_int(-8i64 as u64, true), "app.len.p")?;
+        let len = self
+            .builder
+            .build_load(i64t, len_ptr, "app.len")
+            .map_err(err)?
+            .into_int_value();
+        let unpooled = self
+            .builder
+            .build_int_compare(IntPredicate::UGT, len, int(POOLED_MAX_LEN), "app.big")
+            .map_err(err)?;
+        // size = header + len + NUL; classes are 2^(top bit of size-1, minus 3) apart
+        let below = self
+            .builder
+            .build_int_add(len, int(HEADER_SIZE), "app.below")
+            .map_err(err)?;
+        let ctlz = inkwell::intrinsics::Intrinsic::find("llvm.ctlz")
+            .and_then(|i| i.get_declaration(&self.module, &[i64t.into()]))
+            .ok_or("找不到 llvm.ctlz")?;
+        let not_zero = self.ctx.bool_type().const_int(1, false);
+        let zeros = self
+            .builder
+            .build_call(ctlz, &[below.into(), not_zero.into()], "app.lz")
+            .map_err(err)?
+            .try_as_basic_value()
+            .basic()
+            .ok_or("llvm.ctlz 无返回值")?
+            .into_int_value();
+        // step - 1 = 2^(60 - zeros) - 1, written as a shift that is never out of range
+        let mask = self
+            .builder
+            .build_right_shift(int((1 << 60) - 1), zeros, false, "app.mask")
+            .map_err(err)?;
+        // -(below + 1) == !below
+        let inverted = self.builder.build_not(below, "app.inv").map_err(err)?;
+        let room = self
+            .builder
+            .build_and(inverted, mask, "app.room")
+            .map_err(err)?;
+        let has_room = self
+            .builder
+            .build_int_compare(IntPredicate::UGE, room, int(add_len), "app.hasroom")
+            .map_err(err)?;
+        let ok = self
+            .builder
+            .build_and(unique, unpooled, "app.ok")
+            .map_err(err)?;
+        let ok = self
+            .builder
+            .build_and(ok, has_room, "app.ok")
+            .map_err(err)?;
+        self.builder
+            .build_conditional_branch(ok, fits, call)
+            .map_err(err)?;
+
+        self.builder.position_at_end(fits);
+        let end = offset(old, len, "app.end")?;
+        // With its trailing NUL
+        self.builder
+            .build_memcpy(end, 1, add, 1, int(add_len + 1))
+            .map_err(|e| e.to_string())?;
+        let new_len = self
+            .builder
+            .build_int_add(len, int(add_len), "app.newlen")
+            .map_err(err)?;
+        self.builder.build_store(len_ptr, new_len).map_err(err)?;
+        self.builder.build_unconditional_branch(done).map_err(err)?;
+
+        self.builder.position_at_end(call);
+        let rebuilt = self.call_returning_ptr("qi_string_append", &[old.into(), add.into()])?;
+        let call_end = self.builder.get_insert_block().ok_or("缺少当前基本块")?;
+        self.builder.build_unconditional_branch(done).map_err(err)?;
+
+        self.builder.position_at_end(done);
+        let result = self
+            .builder
+            .build_phi(
+                self.ctx.ptr_type(inkwell::AddressSpace::default()),
+                "app.new",
+            )
+            .map_err(err)?;
+        result.add_incoming(&[(&old, fits), (&rebuilt, call_end)]);
+        Ok(result.as_basic_value().into_pointer_value())
     }
 }
