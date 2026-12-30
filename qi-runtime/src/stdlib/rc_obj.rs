@@ -425,7 +425,7 @@ fn current_rss_bytes() -> i64 {
 #[cfg(target_arch = "wasm32")]
 #[inline]
 fn current_rss_bytes() -> i64 {
-    0
+    (core::arch::wasm32::memory_size(0) as i64) * 65536
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -529,8 +529,17 @@ pub(crate) fn mem_diff_json() -> String {
     .to_string()
 }
 
-/// RC 对象 buffer 识别 magic —— "QIOBJC1" 变体 + 版本号（≠ QI_STR_MAGIC）。
+/// RC object buffer identification magic ("QIOBJC1" variant + version, distinct from QI_STR_MAGIC).
 pub const QI_OBJ_MAGIC: u64 = 0x5149_4F42_4A43_0001;
+
+/// Flag bit stored in `refcount` once at least one live weak handle has been created
+/// for an RC allocation. Keeps normal retain/release fast-paths zero-overhead while
+/// guaranteeing destruction synchronizes with `qi_weak_upgrade` before freeing.
+pub(crate) const HAS_WEAK_BIT: i64 = 1 << 60;
+/// Bitmask for the strong reference count inside `refcount` (excluding `HAS_WEAK_BIT`).
+pub(crate) const RC_COUNT_MASK: i64 = HAS_WEAK_BIT - 1;
+
+const _: () = assert!(HAS_WEAK_BIT < IMMORTAL_RC);
 
 /// 对象 header（位于 data-24 处；与 qi_str::BufHeader 同形）。
 #[repr(C)]
@@ -543,8 +552,242 @@ struct ObjHeader {
 
 const HEADER_SIZE: usize = std::mem::size_of::<ObjHeader>(); // 24
 
-// 布局铁闸：header 必须正好 24 字节（与字符串 header 同形，跨 magic 委托的前提）
+// Layout invariants shared across ObjHeader, BufHeader, CloHeader, and DictHeader.
 const _: () = assert!(std::mem::size_of::<ObjHeader>() == 24);
+const _: () = assert!(std::mem::offset_of!(ObjHeader, refcount) == 8);
+
+/// Side-table weak control block for live-checked weak references (`弱` fields and
+/// `闭包 [弱 x]` captures). Stored in weak slots instead of raw target pointers so
+/// reading a dead weak reference cleanly fails instead of causing UAF or pool ABA.
+struct WeakCell {
+    weak_rc: AtomicI64,
+    target: *mut u8,
+    immortal: bool,
+}
+
+static LIVE_WEAK_CELLS: AtomicI64 = AtomicI64::new(0);
+
+fn weak_table() -> &'static Mutex<HashMap<usize, usize>> {
+    static TABLE: OnceLock<Mutex<HashMap<usize, usize>>> = OnceLock::new();
+    TABLE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+#[cfg(test)]
+pub(crate) fn live_weak_cell_count() -> i64 {
+    LIVE_WEAK_CELLS.load(Ordering::Relaxed)
+}
+
+#[cfg(test)]
+pub(crate) fn weak_table_len() -> usize {
+    weak_table().lock().unwrap_or_else(|e| e.into_inner()).len()
+}
+
+/// Decrements `refcount` and returns `true` iff this call claimed final destruction.
+/// If `HAS_WEAK_BIT` was set on the target, invalidates its `WeakCell` under `WEAK_TABLE`
+/// before returning `true` so no concurrent `qi_weak_upgrade` can resurrect or alias it.
+#[inline]
+pub(crate) fn weak_try_begin_destroy(data: *const u8, refcount: &AtomicI64) -> bool {
+    let cur = refcount.load(Ordering::Acquire);
+    if cur >= IMMORTAL_RC {
+        return false;
+    }
+    if cur == 1 {
+        return true;
+    }
+    let old = refcount.fetch_sub(1, Ordering::AcqRel);
+    if old == 1 {
+        return true;
+    }
+    if old == (HAS_WEAK_BIT | 1) {
+        qi_weak_invalidate(data);
+        return true;
+    }
+    false
+}
+
+/// Invalidates the weak control block for `target` (if any) before deallocation.
+/// Safe to call from both Rust drop paths and inline LLVM `qi.arc.obj_dec`.
+#[no_mangle]
+pub extern "C" fn qi_weak_invalidate(target: *const u8) {
+    if target.is_null() {
+        return;
+    }
+    let mut table = weak_table().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(cell_addr) = table.remove(&(target as usize)) {
+        unsafe {
+            let cell = cell_addr as *mut WeakCell;
+            (*cell).target = std::ptr::null_mut();
+        }
+    }
+}
+
+/// Creates (or reuses and retains) a live-checked `WeakCell` handle for `target`.
+/// Returns null if `target` is null. Never mutates immortal/rodata headers.
+#[no_mangle]
+pub extern "C" fn qi_weak_create(target: *const u8) -> *mut u8 {
+    if target.is_null() {
+        return std::ptr::null_mut();
+    }
+    unsafe {
+        let magic = *(target.sub(HEADER_SIZE) as *const u64);
+        let is_rc = magic == QI_OBJ_MAGIC
+            || magic == QI_STR_MAGIC
+            || magic == QI_CLO_MAGIC
+            || magic == QI_DICT_MAGIC;
+        if !is_rc {
+            let cell = Box::into_raw(Box::new(WeakCell {
+                weak_rc: AtomicI64::new(1),
+                target: target as *mut u8,
+                immortal: true,
+            }));
+            LIVE_WEAK_CELLS.fetch_add(1, Ordering::Relaxed);
+            return cell as *mut u8;
+        }
+        let rc_ptr = target.sub(16) as *const AtomicI64;
+        if (*rc_ptr).load(Ordering::Acquire) >= IMMORTAL_RC {
+            let cell = Box::into_raw(Box::new(WeakCell {
+                weak_rc: AtomicI64::new(1),
+                target: target as *mut u8,
+                immortal: true,
+            }));
+            LIVE_WEAK_CELLS.fetch_add(1, Ordering::Relaxed);
+            return cell as *mut u8;
+        }
+        let mut table = weak_table().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(&cell_addr) = table.get(&(target as usize)) {
+            let cell = cell_addr as *mut WeakCell;
+            (*cell).weak_rc.fetch_add(1, Ordering::Relaxed);
+            return cell as *mut u8;
+        }
+        (*rc_ptr).fetch_or(HAS_WEAK_BIT, Ordering::AcqRel);
+        let cell = Box::into_raw(Box::new(WeakCell {
+            weak_rc: AtomicI64::new(1),
+            target: target as *mut u8,
+            immortal: false,
+        }));
+        LIVE_WEAK_CELLS.fetch_add(1, Ordering::Relaxed);
+        table.insert(target as usize, cell as usize);
+        cell as *mut u8
+    }
+}
+
+/// Retains an existing `WeakCell` handle (used when copying a weak field via struct spread).
+#[no_mangle]
+pub extern "C" fn qi_weak_retain(cell: *const u8) {
+    if cell.is_null() {
+        return;
+    }
+    unsafe {
+        (*(cell as *const WeakCell))
+            .weak_rc
+            .fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// Releases a `WeakCell` handle and frees it when its weak refcount hits zero.
+#[no_mangle]
+pub extern "C" fn qi_weak_release(cell: *mut u8) {
+    if cell.is_null() {
+        return;
+    }
+    unsafe {
+        let c = cell as *mut WeakCell;
+        if (*c).immortal {
+            if (*c).weak_rc.fetch_sub(1, Ordering::AcqRel) == 1 {
+                drop(Box::from_raw(c));
+                LIVE_WEAK_CELLS.fetch_sub(1, Ordering::Relaxed);
+            }
+            return;
+        }
+        // Lock-free decrement while weak_rc > 1.
+        let mut cur = (*c).weak_rc.load(Ordering::Acquire);
+        while cur > 1 {
+            match (*c).weak_rc.compare_exchange_weak(
+                cur,
+                cur - 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return,
+                Err(next) => cur = next,
+            }
+        }
+        // Final weak_rc drop synchronizes under WEAK_TABLE with qi_weak_create and qi_weak_invalidate.
+        let should_free = {
+            let mut table = weak_table().lock().unwrap_or_else(|e| e.into_inner());
+            if (*c).weak_rc.fetch_sub(1, Ordering::AcqRel) == 1 {
+                let tgt = (*c).target;
+                if !tgt.is_null() && table.get(&(tgt as usize)) == Some(&(c as usize)) {
+                    table.remove(&(tgt as usize));
+                }
+                true
+            } else {
+                false
+            }
+        };
+        if should_free {
+            drop(Box::from_raw(c));
+            LIVE_WEAK_CELLS.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Attempts to upgrade a `WeakCell` into an owned (+1) strong RC reference.
+/// Returns null if the weak handle is null or its target has been destroyed.
+#[no_mangle]
+pub extern "C" fn qi_weak_upgrade(cell: *const u8) -> *mut u8 {
+    if cell.is_null() {
+        return std::ptr::null_mut();
+    }
+    unsafe {
+        let c = cell as *const WeakCell;
+        if (*c).immortal {
+            return (*c).target;
+        }
+        let _table = weak_table().lock().unwrap_or_else(|e| e.into_inner());
+        let tgt = (*c).target;
+        if tgt.is_null() {
+            return std::ptr::null_mut();
+        }
+        let rc_ptr = tgt.sub(16) as *const AtomicI64;
+        let mut cur = (*rc_ptr).load(Ordering::Acquire);
+        loop {
+            if cur >= IMMORTAL_RC {
+                return tgt;
+            }
+            if (cur & RC_COUNT_MASK) == 0 {
+                return std::ptr::null_mut();
+            }
+            match (*rc_ptr).compare_exchange_weak(cur, cur + 1, Ordering::AcqRel, Ordering::Acquire)
+            {
+                Ok(_) => return tgt,
+                Err(next) => cur = next,
+            }
+        }
+    }
+}
+
+/// Returns 1 if the `WeakCell` still points to a live target, else 0.
+#[no_mangle]
+pub extern "C" fn qi_weak_is_alive(cell: *const u8) -> i64 {
+    if cell.is_null() {
+        return 0;
+    }
+    unsafe {
+        let c = cell as *const WeakCell;
+        if (*c).immortal {
+            return i64::from(!(*c).target.is_null());
+        }
+        let _table = weak_table().lock().unwrap_or_else(|e| e.into_inner());
+        let tgt = (*c).target;
+        if tgt.is_null() {
+            return 0;
+        }
+        let rc_ptr = tgt.sub(16) as *const AtomicI64;
+        let cur = (*rc_ptr).load(Ordering::Acquire);
+        i64::from(cur >= IMMORTAL_RC || (cur & RC_COUNT_MASK) > 0)
+    }
+}
 
 /// 小/中 RC 对象两级线程本地池（覆盖绝大多数结构体、元组、装箱枚举、小数组）：
 /// - Tier 1 (64B 槽): 24B header + ≤40B 数据（1~5 字段结构体/元组/选项/结果，每线程缓存 256 槽）
@@ -801,11 +1044,7 @@ pub(crate) unsafe fn obj_retain_raw(data: *const u8) {
 /// 同 [`obj_retain_raw`]。
 pub(crate) unsafe fn obj_release_shallow(data: *const u8) {
     let h = header_of(data);
-    let rc = (*h).refcount.load(Ordering::Acquire);
-    if rc >= IMMORTAL_RC {
-        return;
-    }
-    if rc == 1 || (*h).refcount.fetch_sub(1, Ordering::AcqRel) == 1 {
+    if weak_try_begin_destroy(data, &(*h).refcount) {
         let size = (*h).size as usize;
         if mem_prof_enabled() {
             record_typed_free(data as usize, "对象(未标注)", (HEADER_SIZE + size) as i64);
@@ -874,9 +1113,14 @@ pub extern "C" fn qi_obj_dec(p: *const u8) -> i64 {
             let h = header_of(p);
             let cur = (*h).refcount.load(Ordering::Acquire);
             if cur >= IMMORTAL_RC || cur == 1 {
-                return cur; // immortal ≠1 不释放；cur==1 唯一持有者免原子 RMW，直接交由调用方释放
+                return cur; // immortal != 1 never frees; cur == 1 unique non-weak fast-path
             }
-            (*h).refcount.fetch_sub(1, Ordering::AcqRel)
+            let old = (*h).refcount.fetch_sub(1, Ordering::AcqRel);
+            if old == (HAS_WEAK_BIT | 1) {
+                qi_weak_invalidate(p);
+                return 1;
+            }
+            old & RC_COUNT_MASK
         } else if magic == QI_STR_MAGIC {
             super::qi_str::rc_cstr_release(p as *mut std::os::raw::c_char);
             0
@@ -1435,5 +1679,127 @@ mod tests {
             assert_eq!(rc_of(p), IMMORTAL_RC, "计数不变");
         }
         // 故意泄漏（immortal 语义）
+    }
+
+    fn weak_test_guard() -> std::sync::MutexGuard<'static, ()> {
+        static GUARD: OnceLock<Mutex<()>> = OnceLock::new();
+        GUARD
+            .get_or_init(|| Mutex::new(()))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    #[test]
+    fn weak_ref_upgrades_live_and_blocks_dangling_and_pool_aba() {
+        let _g = weak_test_guard();
+        let before_cells = live_weak_cell_count();
+        let before_table = weak_table_len();
+        let p = qi_obj_alloc(24);
+        let w1 = qi_weak_create(p);
+        let w2 = qi_weak_create(p);
+        assert_eq!(w1, w2, "same target shares WeakCell");
+        assert_eq!(qi_weak_is_alive(w1), 1);
+
+        let upgraded = qi_weak_upgrade(w1);
+        assert_eq!(upgraded, p);
+        assert_eq!(qi_obj_dec(upgraded), 2); // strong count drops 2 -> 1
+
+        // Destroy target: strong count drops 1 -> 0 and invalidates WeakCell.
+        assert_eq!(qi_obj_dec(p), 1);
+        qi_obj_free(p);
+        assert_eq!(qi_weak_is_alive(w1), 0);
+        assert!(qi_weak_upgrade(w1).is_null(), "dead weak must return null");
+
+        // Reallocate same size from TLS OBJ_POOL (triggers same-address ABA reuse).
+        let p2 = qi_obj_alloc(24);
+        assert!(
+            qi_weak_upgrade(w1).is_null(),
+            "old weak ref must stay null even when pool reuses target address"
+        );
+        assert_eq!(qi_obj_dec(p2), 1);
+        qi_obj_free(p2);
+
+        qi_weak_release(w1);
+        qi_weak_release(w2);
+        assert_eq!(live_weak_cell_count(), before_cells);
+        assert_eq!(weak_table_len(), before_table);
+    }
+
+    #[test]
+    fn weak_ref_works_on_strings_closures_and_immortals() {
+        let _g = weak_test_guard();
+        let before_cells = live_weak_cell_count();
+        let before_table = weak_table_len();
+
+        // Mutable RC string
+        let s = rc_cstr_from_bytes(b"weak-string-target");
+        let ws = qi_weak_create(s as *const u8);
+        let up = qi_weak_upgrade(ws);
+        assert_eq!(up, s as *mut u8);
+        crate::stdlib::qi_str::rc_cstr_release(up as *mut c_char);
+        crate::stdlib::qi_str::rc_cstr_release(s);
+        assert!(qi_weak_upgrade(ws).is_null());
+        qi_weak_release(ws);
+
+        // Immortal string literal (must never write to rodata header)
+        let imm = rc_cstr_from_bytes(b"") as *const u8;
+        let wimm = qi_weak_create(imm);
+        assert_eq!(qi_weak_upgrade(wimm), imm as *mut u8);
+        assert_eq!(qi_weak_is_alive(wimm), 1);
+        qi_weak_release(wimm);
+
+        // Null target
+        assert!(qi_weak_create(std::ptr::null()).is_null());
+        assert!(qi_weak_upgrade(std::ptr::null()).is_null());
+        assert_eq!(qi_weak_is_alive(std::ptr::null()), 0);
+        qi_weak_retain(std::ptr::null());
+        qi_weak_release(std::ptr::null_mut());
+
+        assert_eq!(live_weak_cell_count(), before_cells);
+        assert_eq!(weak_table_len(), before_table);
+    }
+
+    #[test]
+    fn weak_ref_concurrent_upgrade_vs_drop_stress() {
+        let _g = weak_test_guard();
+        let before_cells = live_weak_cell_count();
+        let before_table = weak_table_len();
+        use std::sync::{Arc, Barrier};
+
+        for _round in 0..100 {
+            let p = qi_obj_alloc(32) as usize;
+            let w = qi_weak_create(p as *const u8) as usize;
+            let barrier = Arc::new(Barrier::new(5));
+            let mut handles = Vec::new();
+
+            for _ in 0..4 {
+                let b = barrier.clone();
+                qi_weak_retain(w as *const u8);
+                handles.push(std::thread::spawn(move || {
+                    b.wait();
+                    for _ in 0..64 {
+                        let up = qi_weak_upgrade(w as *const u8);
+                        if !up.is_null() {
+                            if qi_obj_dec(up) == 1 {
+                                qi_obj_free(up);
+                            }
+                        }
+                    }
+                    qi_weak_release(w as *mut u8);
+                }));
+            }
+
+            barrier.wait();
+            if qi_obj_dec(p as *const u8) == 1 {
+                qi_obj_free(p as *mut u8);
+            }
+            for h in handles {
+                h.join().unwrap();
+            }
+            assert!(qi_weak_upgrade(w as *const u8).is_null());
+            qi_weak_release(w as *mut u8);
+        }
+        assert_eq!(live_weak_cell_count(), before_cells);
+        assert_eq!(weak_table_len(), before_table);
     }
 }

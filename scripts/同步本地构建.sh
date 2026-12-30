@@ -65,6 +65,8 @@ SRC_LLDB="$ROOT/qi-vscode/debugger/qi_lldb.py"
 # 编译器只在程序导入 标准库.图形化 时才链它，见 qi/src/runtime_archive.rs。
 SRC_GUI_LIB="$ROOT/qi-runtime/target/gui/release/libqi_runtime.a"
 DST_GUI_LIB="$DST_LIBDIR/libqi_runtime_gui.a"
+SRC_WASM_LIB="$ROOT/qi-runtime/wasm/target/wasm32-wasip1/release/libqi_runtime_wasm.a"
+DST_WASM_LIB="$DST_LIBDIR/libqi_runtime_wasm.a"
 
 echo "仓库：  $ROOT"
 echo "安装到：$PREFIX"
@@ -74,6 +76,10 @@ echo ""
 if [ "$CHECK_ONLY" = 0 ] && [ "$NO_BUILD" = 0 ]; then
     step "构建 qi-runtime（独立 cargo 项目，不在 workspace 里，容易漏）"
     ( cd "$ROOT/qi-runtime" && cargo build --release ) || die "qi-runtime 构建失败"
+    if rustup target list --installed 2>/dev/null | grep -q '^wasm32-wasip1$'; then
+        step "构建 qi-runtime-wasm（wasm32-wasip1）"
+        ( cd "$ROOT/qi-runtime/wasm" && cargo build --release --target wasm32-wasip1 ) || die "qi-runtime-wasm 构建失败"
+    fi
     step "构建 qi 编译器"
     ( cd "$ROOT" && cargo build --release -p qi-compiler ) || die "编译器构建失败"
     echo ""
@@ -110,6 +116,16 @@ if [ -f "$SRC_GUI_LIB" ]; then
     fi
 fi
 
+WASM_STALE=0
+if [ -f "$SRC_WASM_LIB" ]; then
+    if [ ! -f "$DST_WASM_LIB" ] || [ "$SRC_WASM_LIB" -nt "$DST_WASM_LIB" ]; then
+        warn "已安装的 Wasm 运行时归档缺失或比本地构建旧"
+        WASM_STALE=1
+    else
+        ok "Wasm 运行时归档已是最新"
+    fi
+fi
+
 BIN_STALE=0
 if [ -f "$SRC_BIN" ]; then
     if [ ! -f "$DST_BIN" ] || [ "$SRC_BIN" -nt "$DST_BIN" ]; then
@@ -129,7 +145,7 @@ else
 fi
 
 if [ "$CHECK_ONLY" = 1 ]; then
-    if [ "$LIB_STALE" = 1 ] || [ "$BIN_STALE" = 1 ] || [ "$GUI_STALE" = 1 ] || [ "$ALIAS_STALE" = 1 ]; then
+    if [ "$LIB_STALE" = 1 ] || [ "$BIN_STALE" = 1 ] || [ "$GUI_STALE" = 1 ] || [ "$WASM_STALE" = 1 ] || [ "$ALIAS_STALE" = 1 ]; then
         echo ""
         echo "跑 ${B}scripts/同步本地构建.sh${N} 同步。"
         exit 1
@@ -137,7 +153,7 @@ if [ "$CHECK_ONLY" = 1 ]; then
     exit 0
 fi
 
-if [ "$LIB_STALE" = 0 ] && [ "$BIN_STALE" = 0 ] && [ "$GUI_STALE" = 0 ] && [ "$ALIAS_STALE" = 0 ]; then
+if [ "$LIB_STALE" = 0 ] && [ "$BIN_STALE" = 0 ] && [ "$GUI_STALE" = 0 ] && [ "$WASM_STALE" = 0 ] && [ "$ALIAS_STALE" = 0 ]; then
     echo ""
     ok "无需同步"
     exit 0
@@ -183,6 +199,13 @@ if [ "$GUI_STALE" = 1 ] && [ -d "$DST_LIBDIR" ]; then
     step "安装 GUI 版运行时归档 → $DST_GUI_LIB"
     if copy_to "$SRC_GUI_LIB" "$DST_GUI_LIB"; then
         ok "GUI 版归档已更新"
+    fi
+fi
+
+if [ "$WASM_STALE" = 1 ] && [ -d "$DST_LIBDIR" ]; then
+    step "安装 Wasm 运行时归档 → $DST_WASM_LIB"
+    if copy_to "$SRC_WASM_LIB" "$DST_WASM_LIB"; then
+        ok "Wasm 归档已更新"
     fi
 fi
 

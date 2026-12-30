@@ -47,16 +47,7 @@ fn sign_bytes(alg: &str, secret: &[u8], signing_input: &[u8]) -> Option<Vec<u8>>
     }
 }
 
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (&x, &y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
-}
+const MAX_JWT_TOKEN_BYTES: usize = 1024 * 1024;
 
 pub fn jwt_sign_impl(payload_json: &str, secret: &str, alg: &str, ttl_secs: i64) -> String {
     let alg = match alg.to_ascii_uppercase().as_str() {
@@ -74,7 +65,7 @@ pub fn jwt_sign_impl(payload_json: &str, secret: &str, alg: &str, ttl_secs: i64)
         .entry("iat".to_string())
         .or_insert_with(|| now.into());
     if ttl_secs > 0 && !claims.contains_key("exp") {
-        claims.insert("exp".to_string(), (now + ttl_secs).into());
+        claims.insert("exp".to_string(), now.saturating_add(ttl_secs).into());
     }
     let header_json = serde_json::json!({ "alg": alg, "typ": "JWT" }).to_string();
     let payload_str = serde_json::Value::Object(claims).to_string();
@@ -96,7 +87,11 @@ pub fn jwt_verify_impl(token: &str, secret: &str) -> serde_json::Value {
             "错误": msg,
         })
     };
-    let parts: Vec<&str> = token.trim().split('.').collect();
+    let trimmed = token.trim();
+    if trimmed.len() > MAX_JWT_TOKEN_BYTES {
+        return fail("JWT 长度超过上限");
+    }
+    let parts: Vec<&str> = trimmed.split('.').collect();
     if parts.len() != 3 {
         return fail("JWT 格式无效（应为三段式）");
     }
@@ -114,7 +109,7 @@ pub fn jwt_verify_impl(token: &str, secret: &str) -> serde_json::Value {
     let Some(expected) = sign_bytes(alg, secret.as_bytes(), signing_input.as_bytes()) else {
         return fail(&format!("不支持的签名算法: {}", alg));
     };
-    if !constant_time_eq(&sig_bytes, &expected) {
+    if !super::crypto_ffi::constant_time_bytes_eq(&sig_bytes, &expected) {
         return fail("JWT 签名校验失败");
     }
     let Ok(payload_bytes) = URL_SAFE_NO_PAD.decode(parts[1]) else {
@@ -124,12 +119,18 @@ pub fn jwt_verify_impl(token: &str, secret: &str) -> serde_json::Value {
         return fail("JWT 载荷不是合法 JSON");
     };
     let now = now_epoch_secs();
-    if let Some(exp) = payload.get("exp").and_then(|v| v.as_i64()) {
+    if let Some(exp_val) = payload.get("exp") {
+        let Some(exp) = exp_val.as_i64() else {
+            return fail("JWT exp 字段类型无效");
+        };
         if now >= exp {
             return fail("JWT 已过期");
         }
     }
-    if let Some(nbf) = payload.get("nbf").and_then(|v| v.as_i64()) {
+    if let Some(nbf_val) = payload.get("nbf") {
+        let Some(nbf) = nbf_val.as_i64() else {
+            return fail("JWT nbf 字段类型无效");
+        };
         if now < nbf {
             return fail("JWT 尚未生效");
         }
@@ -181,7 +182,11 @@ pub extern "C" fn qi_jwt_verify(token: *const c_char, secret: *const c_char) -> 
 /// 不验签仅解码 JWT 头部与载荷，返回 `{"头部":{...},"载荷":{...}}`。
 #[no_mangle]
 pub extern "C" fn qi_jwt_decode_unverified(token: *const c_char) -> *mut c_char {
-    let parts: Vec<&str> = cstr_to_str(token).trim().split('.').collect();
+    let trimmed = cstr_to_str(token).trim();
+    if trimmed.len() > MAX_JWT_TOKEN_BYTES {
+        return rc_cstr_from_string(r#"{"头部":null,"载荷":null}"#.to_string());
+    }
+    let parts: Vec<&str> = trimmed.split('.').collect();
     if parts.len() < 2 {
         return rc_cstr_from_string(r#"{"头部":null,"载荷":null}"#.to_string());
     }

@@ -39,6 +39,8 @@ use inkwell::IntPredicate;
 const INDEX_OOB_HELPER: &str = "qi.rt.index_oob";
 /// 除零辅助函数：`void qi.rt.div_zero()`，不返回。
 const DIV_ZERO_HELPER: &str = "qi.rt.div_zero";
+/// Dangling weak reference helper: `void qi.rt.weak_dangling()`, noreturn.
+const WEAK_DANGLING_HELPER: &str = "qi.rt.weak_dangling";
 
 impl<'ctx> CodegenBackend<'ctx> {
     /// 给辅助函数挂 noreturn / cold / noinline。
@@ -103,19 +105,23 @@ impl<'ctx> CodegenBackend<'ctx> {
                 self.builder
                     .build_call(stage, &[message.into()], "")
                     .map_err(|e| e.to_string())?;
-                // wasm 运行时没有 qi_rc_release_any
-                if !self.is_wasm_target() {
-                    if let Some(rel) = self.module.get_function("qi_rc_release_any") {
-                        for s in [index_str, len_str, part1, part2, message] {
-                            self.builder
-                                .build_call(rel, &[s.into()], "")
-                                .map_err(|e| e.to_string())?;
-                        }
+                if let Some(rel) = self.module.get_function("qi_rc_release_any") {
+                    for s in [index_str, len_str, part1, part2, message] {
+                        self.builder
+                            .build_call(rel, &[s.into()], "")
+                            .map_err(|e| e.to_string())?;
                     }
                 }
                 let throw = self.get_exc_runtime("qi_exc_throw_staged")?;
                 self.builder
                     .build_call(throw, &[], "")
+                    .map_err(|e| e.to_string())?;
+            } else if name == WEAK_DANGLING_HELPER {
+                let message =
+                    self.emit_immortal_string("弱引用目标已释放（禁止悬垂访问）", "weak.dead.msg")?;
+                let throw = self.get_exc_runtime("qi_exc_throw")?;
+                self.builder
+                    .build_call(throw, &[message.into()], "")
                     .map_err(|e| e.to_string())?;
             } else {
                 let message = self.emit_immortal_string("整数除以零", "divzero.msg")?;
@@ -178,6 +184,65 @@ impl<'ctx> CodegenBackend<'ctx> {
             .map_err(|e| e.to_string())?;
         self.builder.position_at_end(ok_bb);
         Ok(())
+    }
+
+    /// Upgrades a weak control block pointer into an owned (+1) strong RC reference.
+    /// A null weak slot (e.g. an uninitialized weak struct field) stays null; a non-null
+    /// weak slot whose target was destroyed throws `"弱引用目标已释放（禁止悬垂访问）"`.
+    pub(super) fn emit_weak_upgrade_checked(
+        &mut self,
+        cell: PointerValue<'ctx>,
+    ) -> Result<PointerValue<'ctx>, String> {
+        let ptrt = self.ctx.ptr_type(inkwell::AddressSpace::default());
+        let null_ptr = ptrt.const_null();
+        let start_bb = self
+            .builder
+            .get_insert_block()
+            .ok_or_else(|| "weak_upgrade：不在函数体内".to_string())?;
+        let func = start_bb
+            .get_parent()
+            .ok_or_else(|| "weak_upgrade：不在函数体内".to_string())?;
+        let upg_bb = self.ctx.append_basic_block(func, "weak.upg");
+        let done_bb = self.ctx.append_basic_block(func, "weak.done");
+
+        let is_null = self
+            .builder
+            .build_is_null(cell, "weak.isnull")
+            .map_err(|e| e.to_string())?;
+        self.builder
+            .build_conditional_branch(is_null, done_bb, upg_bb)
+            .map_err(|e| e.to_string())?;
+
+        self.builder.position_at_end(upg_bb);
+        let upg_fn = self.weak_runtime_fn("qi_weak_upgrade");
+        let upgraded = self
+            .builder
+            .build_call(upg_fn, &[cell.into()], "weak.strong")
+            .map_err(|e| e.to_string())?
+            .try_as_basic_value()
+            .basic()
+            .ok_or_else(|| "qi_weak_upgrade 未返回值".to_string())?
+            .into_pointer_value();
+        let alive = self
+            .builder
+            .build_is_not_null(upgraded, "weak.alive")
+            .map_err(|e| e.to_string())?;
+        self.emit_guard(alive, WEAK_DANGLING_HELPER, &[], "weak")?;
+        let ok_bb = self
+            .builder
+            .get_insert_block()
+            .ok_or_else(|| "weak_upgrade：缺少 ok 块".to_string())?;
+        self.builder
+            .build_unconditional_branch(done_bb)
+            .map_err(|e| e.to_string())?;
+
+        self.builder.position_at_end(done_bb);
+        let phi = self
+            .builder
+            .build_phi(ptrt, "weak.val")
+            .map_err(|e| e.to_string())?;
+        phi.add_incoming(&[(&null_ptr, start_bb), (&upgraded, ok_bb)]);
+        Ok(phi.as_basic_value().into_pointer_value())
     }
 
     /// 数组下标检查：`0 <= 下标 < 长度`，否则抛「下标越界：下标 i，长度 n」。

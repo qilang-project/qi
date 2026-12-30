@@ -340,13 +340,28 @@ impl<'ctx> CodegenBackend<'ctx> {
                 v = self.int_to_float_val(v)?;
             }
             // ARC：RC 值（字符串/结构体/数组）存进强字段 —— BORROWED retain /
-            // OWNED 转移（字段持有一份）。弱字段不增引用计数，打破循环引用。
-            if !is_weak && self.arc_enabled() && v.is_pointer_value() {
-                self.arc_store_rc_slot(v, &fv.value, ftype);
+            // OWNED 转移（字段持有一份）。弱 RC 字段包装为受活检的 WeakCell 句柄，
+            // 并释放可能 OWNED 的临时初值，既打破循环引用又杜绝悬垂 UAF。
+            let mut stored_v = v;
+            if self.arc_enabled() && v.is_pointer_value() {
+                if is_weak && super::ownership::is_rc_type(ftype) {
+                    let wcreate = self.weak_runtime_fn("qi_weak_create");
+                    let cell = self
+                        .builder
+                        .build_call(wcreate, &[v.into()], "wcell")
+                        .map_err(|e| e.to_string())?
+                        .try_as_basic_value()
+                        .basic()
+                        .ok_or_else(|| "qi_weak_create 未返回值".to_string())?;
+                    self.arc_release_if_owned(v, ftype, &fv.value);
+                    stored_v = cell;
+                } else if !is_weak {
+                    self.arc_store_rc_slot(v, &fv.value, ftype);
+                }
             }
             let fptr = self.field_ptr(base, st, fidx, &fv.name)?;
             self.builder
-                .build_store(fptr, v)
+                .build_store(fptr, stored_v)
                 .map_err(|e| e.to_string())?;
         }
 
@@ -394,9 +409,16 @@ impl<'ctx> CodegenBackend<'ctx> {
                     .build_load(llvmt, src, nm)
                     .map_err(|e| e.to_string())?;
                 // ARC 关键：从基值 load 出的强 RC 字段是 BORROWED，新对象多持一份引用
-                // → 必须 retain；弱字段不增引用计数。
-                if !is_weak && self.arc_enabled() {
-                    self.arc_retain_any(v, *ft);
+                // → 必须 retain；弱 RC 字段拷贝的是 WeakCell 句柄，需 qi_weak_retain。
+                if self.arc_enabled() {
+                    if is_weak && super::ownership::is_rc_type(*ft) && v.is_pointer_value() {
+                        let wret = self.weak_runtime_fn("qi_weak_retain");
+                        self.builder
+                            .build_call(wret, &[v.into()], "")
+                            .map_err(|e| e.to_string())?;
+                    } else if !is_weak {
+                        self.arc_retain_any(v, *ft);
+                    }
                 }
                 let dst = self.field_ptr(base, st, fi as u32, nm)?;
                 self.builder
@@ -411,7 +433,7 @@ impl<'ctx> CodegenBackend<'ctx> {
         } else {
             // 无 spread：用字段默认值填「未显式提供且声明了默认值」的字段；
             // 未提供且无默认 → 保持零/空初值（沿用既有语义，不报错）。
-            let (field_name, field_types, field_defaults) = self
+            let (field_name, field_types, field_defaults, field_weak) = self
                 .symbol
                 .struct_info(idx)
                 .map(|s| {
@@ -419,6 +441,7 @@ impl<'ctx> CodegenBackend<'ctx> {
                         s.field_name.clone(),
                         s.field_types.clone(),
                         s.field_defaults.clone(),
+                        s.field_weak.clone(),
                     )
                 })
                 .ok_or_else(|| format!("结构体 {} 信息缺失", lit.struct_name))?;
@@ -431,20 +454,33 @@ impl<'ctx> CodegenBackend<'ctx> {
                     None => continue,
                 };
                 let ft = field_types[fi];
+                let is_weak = field_weak.get(fi).copied().unwrap_or(false);
                 let (mut v, vt) = self
                     .emit_expr(&def_node)?
                     .ok_or_else(|| format!("字段 {} 默认值无值", nm))?;
                 if ft.is_float() && !vt.is_float() {
                     v = self.int_to_float_val(v)?;
                 }
-                // 默认值是常量字面量：字符串字面量 immortal，retain/release no-op，
-                // 与显式字符串字面量字段走同一 弧存入槽2 判定，语义一致。
+                let mut stored_v = v;
                 if self.arc_enabled() && v.is_pointer_value() {
-                    self.arc_store_rc_slot(v, &def_node, ft);
+                    if is_weak && super::ownership::is_rc_type(ft) {
+                        let wcreate = self.weak_runtime_fn("qi_weak_create");
+                        let cell = self
+                            .builder
+                            .build_call(wcreate, &[v.into()], "wcell")
+                            .map_err(|e| e.to_string())?
+                            .try_as_basic_value()
+                            .basic()
+                            .ok_or_else(|| "qi_weak_create 未返回值".to_string())?;
+                        self.arc_release_if_owned(v, ft, &def_node);
+                        stored_v = cell;
+                    } else if !is_weak {
+                        self.arc_store_rc_slot(v, &def_node, ft);
+                    }
                 }
                 let dst = self.field_ptr(base, st, fi as u32, nm)?;
                 self.builder
-                    .build_store(dst, v)
+                    .build_store(dst, stored_v)
                     .map_err(|e| e.to_string())?;
             }
         }
@@ -460,19 +496,37 @@ impl<'ctx> CodegenBackend<'ctx> {
     ) -> Result<(BasicValueEnum<'ctx>, QiType), String> {
         let (base, idx) = self.eval_struct_ptr(object)?;
         let st = self.get_struct_llvm(idx)?;
-        let (fidx, ftype) = self
+        let (fidx, ftype, is_weak) = self
             .symbol
             .struct_info(idx)
-            .and_then(|s| s.lookup_field(field))
+            .and_then(|s| {
+                let (fi, ft) = s.lookup_field(field)?;
+                let weak = s.field_weak.get(fi as usize).copied().unwrap_or(false);
+                Some((fi, ft, weak))
+            })
             .ok_or_else(|| format!("结构体无字段 {}", field))?;
         let fptr = self.field_ptr(base, st, fidx, field)?;
         let llvmt = self
             .llvm_basic_type(ftype)
             .ok_or_else(|| format!("字段 {} 类型无效", field))?;
-        let v = self
+        let mut v = self
             .builder
             .build_load(llvmt, fptr, field)
             .map_err(|e| e.to_string())?;
+        // Weak RC field read: upgrade WeakCell into an owned (+1) strong reference
+        // (throws if target was already freed). Never double-retain when base is temp.
+        if is_weak
+            && super::ownership::is_rc_type(ftype)
+            && self.arc_enabled()
+            && v.is_pointer_value()
+        {
+            let upgraded = self.emit_weak_upgrade_checked(v.into_pointer_value())?;
+            v = upgraded.into();
+            if self.field_base_is_temp(object) {
+                self.arc_release_any(base.into(), QiType::Struct(idx));
+            }
+            return Ok((v, ftype));
+        }
         // ARC：基是一次性临时（`新建 点{…}.横` / `新点(i).纵` / `c.加一().值`）——
         // 谁也不持有它，不放就是每次求值漏一个本体（度量：100 轮漏 100 个）。
         // 顺序是命根子：**先 retain 字段再放基**。反过来的话基归零 → 释放函数
@@ -511,7 +565,38 @@ impl<'ctx> CodegenBackend<'ctx> {
             v = self.int_to_float_val(v)?;
         }
         let fptr = self.field_ptr(base, st, fidx, field)?;
-        // ARC：强 RC 字段覆写 —— 先 retain 新值，再释放旧值。弱字段不增不减引用计数。
+        if is_weak
+            && super::ownership::is_rc_type(ftype)
+            && self.arc_enabled()
+            && v.is_pointer_value()
+        {
+            let ptrt = self.ctx.ptr_type(AddressSpace::default());
+            let old_cell = self
+                .builder
+                .build_load(ptrt, fptr, "old.wcell")
+                .map_err(|e| e.to_string())?;
+            let wcreate = self.weak_runtime_fn("qi_weak_create");
+            let new_cell = self
+                .builder
+                .build_call(wcreate, &[v.into()], "new.wcell")
+                .map_err(|e| e.to_string())?
+                .try_as_basic_value()
+                .basic()
+                .ok_or_else(|| "qi_weak_create 未返回值".to_string())?;
+            self.builder
+                .build_store(fptr, new_cell)
+                .map_err(|e| e.to_string())?;
+            let wrel = self.weak_runtime_fn("qi_weak_release");
+            self.builder
+                .build_call(wrel, &[old_cell.into()], "")
+                .map_err(|e| e.to_string())?;
+            self.arc_release_if_owned(v, ftype, value);
+            if self.expr_owns_rc(object, QiType::Struct(idx)) {
+                self.arc_release_any(base.into(), QiType::Struct(idx));
+            }
+            return Ok((v, ftype));
+        }
+        // ARC：强 RC 字段覆写 —— 先 retain 新值，再释放旧值。
         if !is_weak && self.arc_enabled() && v.is_pointer_value() {
             self.arc_store_rc_slot(v, value, ftype);
             self.arc_release_old_rc_slot(fptr, ftype)?;
@@ -519,6 +604,9 @@ impl<'ctx> CodegenBackend<'ctx> {
         self.builder
             .build_store(fptr, v)
             .map_err(|e| e.to_string())?;
+        if self.arc_enabled() && self.expr_owns_rc(object, QiType::Struct(idx)) {
+            self.arc_release_any(base.into(), QiType::Struct(idx));
+        }
         Ok((v, ftype))
     }
 

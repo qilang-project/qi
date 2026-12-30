@@ -38,10 +38,19 @@ uuid = { version = "1.29.3", features = ["v4", "serde"] }
 flate2 = "1.1.11"
 once_cell = "1.21.4"
 hmac = "0.13.0"
+argon2 = { version = "0.5.3", default-features = false, features = ["alloc", "password-hash", "zeroize"] }
 thiserror = "2.0.21"
 num_cpus = "1.17.0"
 # 标准库.张量 的矩阵乘。wasm 没有线程，不开 threading（与主运行时同版本）
 matrixmultiply = "0.3.11"
+# 配置 / 命令行 / Protobuf：纯 Rust 依赖，与主运行时逐版本对齐
+toml = "1.2.3"
+configparser = { version = "3.3.0", features = ["indexmap"] }
+clap = { version = "4.6.10", features = ["derive"] }
+protox = "0.10.0"
+prost-reflect = { version = "0.16.5", features = ["serde"] }
+prost = "0.14.6"
+prost-types = "0.14.6"
 
 [profile.release]
 opt-level = "z"

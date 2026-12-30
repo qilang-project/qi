@@ -631,11 +631,21 @@ impl<'ctx> CodegenBackend<'ctx> {
                 }
                 let (base, idx) = self.eval_struct_ptr(&fa.object)?;
                 let st = self.get_struct_llvm(idx)?;
-                let (fidx, _) = self
+                let (fidx, is_weak) = self
                     .symbol
                     .struct_info(idx)
-                    .and_then(|s| s.lookup_field(&fa.field))
+                    .and_then(|s| {
+                        let (fi, _) = s.lookup_field(&fa.field)?;
+                        let weak = s.field_weak.get(fi as usize).copied().unwrap_or(false);
+                        Some((fi, weak))
+                    })
                     .ok_or_else(|| format!("结构体无字段 {}", fa.field))?;
+                if is_weak {
+                    return Err(format!(
+                        "不能对弱引用数组字段 `{}` 直接调 添加/弹出；请先取出到局部变量或改为强引用字段",
+                        fa.field
+                    ));
+                }
                 self.field_ptr(base, st, fidx, &fa.field)
             }
             _ => Err(

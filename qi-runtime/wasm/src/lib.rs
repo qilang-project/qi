@@ -61,10 +61,14 @@ pub mod stdlib {
     pub mod bytes_ffi;
     #[path = "../../../src/stdlib/cancel_ffi.rs"]
     pub mod cancel_ffi;
+    #[path = "../../../src/stdlib/cli_ffi.rs"]
+    pub mod cli_ffi;
     #[path = "../../../src/stdlib/closure_ffi.rs"]
     pub mod closure_ffi;
     #[path = "../../../src/stdlib/compress_ffi.rs"]
     pub mod compress_ffi;
+    #[path = "../../../src/stdlib/config_ffi.rs"]
+    pub mod config_ffi;
     #[path = "../../../src/stdlib/conversion.rs"]
     pub mod conversion;
     #[path = "../../../src/stdlib/cron_ffi.rs"]
@@ -103,6 +107,8 @@ pub mod stdlib {
     pub mod math;
     #[path = "../../../src/stdlib/math_ffi.rs"]
     pub mod math_ffi;
+    #[path = "../../../src/stdlib/mem_ffi.rs"]
+    pub mod mem_ffi;
     #[path = "../../../src/stdlib/multipart_ffi.rs"]
     pub mod multipart_ffi;
     #[path = "../../../src/stdlib/os_ffi.rs"]
@@ -111,6 +117,10 @@ pub mod stdlib {
     pub mod path_ffi;
     #[path = "../../../src/stdlib/process_args_ffi.rs"]
     pub mod process_args_ffi;
+    #[path = "../../../src/stdlib/process_stats_ffi.rs"]
+    pub mod process_stats_ffi;
+    #[path = "../../../src/stdlib/protobuf_ffi.rs"]
+    pub mod protobuf_ffi;
     #[path = "../../../src/stdlib/random_ffi.rs"]
     pub mod random_ffi;
     #[path = "../../../src/stdlib/reflect_ffi.rs"]
@@ -141,6 +151,8 @@ pub mod stdlib {
     pub mod vector_ffi;
     #[path = "../../../src/stdlib/vindex_ffi.rs"]
     pub mod vindex_ffi;
+    #[path = "../../../src/stdlib/web_ffi.rs"]
+    pub mod web_ffi;
     #[path = "../../../src/stdlib/yaml_ffi.rs"]
     pub mod yaml_ffi;
 

@@ -30,6 +30,66 @@ use inkwell::values::FunctionValue;
 use inkwell::AddressSpace;
 
 impl<'ctx> CodegenBackend<'ctx> {
+    /// Emits `i32 qi_wasm_try_call(ptr f, ptr arg, ptr buf)` for Wasm targets so
+    /// `qi-runtime-wasm`'s coroutine executor can catch Qi throws via LLVM's Wasm SjLj pass.
+    pub(super) fn emit_wasm_try_call_helper(&mut self) -> Result<(), String> {
+        if self.module.get_function("qi_wasm_try_call").is_some() {
+            return Ok(());
+        }
+        let i32t = self.ctx.i32_type();
+        let ptrt = self.ctx.ptr_type(AddressSpace::default());
+        let voidt = self.ctx.void_type();
+        let fn_ty = i32t.fn_type(&[ptrt.into(), ptrt.into(), ptrt.into()], false);
+        let f = self.module.add_function("qi_wasm_try_call", fn_ty, None);
+        let saved_bb = self.builder.get_insert_block();
+        let saved_loc = self.dbg_suspend_loc();
+
+        let entry = self.ctx.append_basic_block(f, "entry");
+        let ok_bb = self.ctx.append_basic_block(f, "ok");
+        let catch_bb = self.ctx.append_basic_block(f, "catch");
+        self.builder.position_at_end(entry);
+
+        let cb = f.get_nth_param(0).unwrap().into_pointer_value();
+        let arg = f.get_nth_param(1).unwrap().into_pointer_value();
+        let buf = f.get_nth_param(2).unwrap().into_pointer_value();
+        let setjmp_fn = self.get_setjmp_fn();
+        let rc = self
+            .builder
+            .build_call(setjmp_fn, &[buf.into()], "rc")
+            .map_err(|e| e.to_string())?
+            .try_as_basic_value()
+            .basic()
+            .ok_or_else(|| "setjmp 未返回值".to_string())?
+            .into_int_value();
+        let is_zero = self
+            .builder
+            .build_int_compare(inkwell::IntPredicate::EQ, rc, i32t.const_zero(), "is0")
+            .map_err(|e| e.to_string())?;
+        self.builder
+            .build_conditional_branch(is_zero, ok_bb, catch_bb)
+            .map_err(|e| e.to_string())?;
+
+        self.builder.position_at_end(ok_bb);
+        let cb_ty = voidt.fn_type(&[ptrt.into()], false);
+        self.builder
+            .build_indirect_call(cb_ty, cb, &[arg.into()], "")
+            .map_err(|e| e.to_string())?;
+        self.builder
+            .build_return(Some(&i32t.const_zero()))
+            .map_err(|e| e.to_string())?;
+
+        self.builder.position_at_end(catch_bb);
+        self.builder
+            .build_return(Some(&i32t.const_int(1, false)))
+            .map_err(|e| e.to_string())?;
+
+        if let Some(bb) = saved_bb {
+            self.builder.position_at_end(bb);
+        }
+        self.dbg_restore_loc(saved_loc);
+        Ok(())
+    }
+
     /// 幂等声明一个异常运行时函数。
     pub(super) fn get_exc_runtime(&mut self, name: &str) -> Result<FunctionValue<'ctx>, String> {
         if let Some(f) = self.module.get_function(name) {

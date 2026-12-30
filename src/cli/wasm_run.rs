@@ -6,11 +6,13 @@ use std::process::Command;
 
 /// Runs a WASI module in Node: `node -e <this> -- <module> [args…]`.
 const NODE_HOST: &str = r#"
-const { readFileSync } = require("node:fs");
+const { readFileSync, existsSync } = require("node:fs");
 const { WASI } = require("node:wasi");
 const [file, ...args] = process.argv.slice(1);
+const preopens = { ".": "." };
+if (existsSync("/tmp")) preopens["/tmp"] = "/tmp";
 const wasi = new WASI({
-  version: "preview1", args: [file, ...args], env: process.env, preopens: { ".": "." }, returnOnExit: true,
+  version: "preview1", args: [file, ...args], env: process.env, preopens, returnOnExit: true,
 });
 const instance = new WebAssembly.Instance(new WebAssembly.Module(readFileSync(file)), {
   wasi_snapshot_preview1: wasi.wasiImport,
@@ -88,7 +90,27 @@ impl WasmRunner {
         result
     }
 
-    fn run(&self, module: &Path, args: &[String], verbose: bool) -> Result<(), CliError> {
+    /// Links `object`, runs the module capturing stdout/stderr (for `qi --target wasm test`),
+    /// and removes temporary artifacts.
+    pub(super) fn link_and_run_capture(
+        &self,
+        object: &Path,
+        verbose: bool,
+    ) -> Result<std::process::Output, CliError> {
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("qi-wasm-test-{}-{seq}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let name = object.file_stem().unwrap_or_default();
+        let module = dir.join(name).with_extension("wasm");
+        let result =
+            link_wasm(object, &module, verbose).and_then(|()| self.run_capture(&module, verbose));
+        let _ = std::fs::remove_file(object);
+        let _ = std::fs::remove_dir_all(&dir);
+        result
+    }
+
+    fn build_command(&self, module: &Path, args: &[String]) -> Result<Command, CliError> {
         if imports_module(&std::fs::read(module)?, BROWSER_HOST_MODULE) {
             return Err(failure(
                 "这个程序用了 标准库.HTTP 或 标准库.大模型，在 wasm 里要由浏览器 Worker 提供网络，\
@@ -101,12 +123,20 @@ impl WasmRunner {
         match self.kind {
             RunnerKind::Wasmtime => {
                 command.args(["run", "-S", "inherit-env=y", "--dir", "."]);
+                if Path::new("/tmp").exists() {
+                    command.args(["--dir", "/tmp"]);
+                }
             }
             RunnerKind::Node => {
                 command.args(["--no-warnings", "-e", NODE_HOST, "--"]);
             }
         }
         command.arg(module).args(args);
+        Ok(command)
+    }
+
+    fn run(&self, module: &Path, args: &[String], verbose: bool) -> Result<(), CliError> {
+        let mut command = self.build_command(module, args)?;
         if verbose {
             eprintln!(
                 "  wasm 运行: {} {}",
@@ -120,6 +150,18 @@ impl WasmRunner {
         } else {
             Err(program_failure(status))
         }
+    }
+
+    fn run_capture(&self, module: &Path, verbose: bool) -> Result<std::process::Output, CliError> {
+        let mut command = self.build_command(module, &[])?;
+        if verbose {
+            eprintln!(
+                "  wasm 测试运行: {} {}",
+                self.program.display(),
+                module.display()
+            );
+        }
+        command.output().map_err(CliError::Io)
     }
 }
 

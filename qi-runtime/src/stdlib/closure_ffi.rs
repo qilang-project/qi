@@ -231,11 +231,7 @@ pub(crate) unsafe fn clo_retain_raw(data: *const u8) {
 /// 同 [`clo_retain_raw`]。
 pub(crate) unsafe fn clo_release_raw(data: *const u8) {
     let h = header_of(data);
-    if (*h).refcount.load(Ordering::Relaxed) >= IMMORTAL_RC {
-        return;
-    }
-    let prev = (*h).refcount.fetch_sub(1, Ordering::AcqRel);
-    if prev == 1 {
+    if super::rc_obj::weak_try_begin_destroy(data, &(*h).refcount) {
         let size = (*h).size as usize;
         let slots = size / SLOT_SIZE;
         if slots >= 2 {

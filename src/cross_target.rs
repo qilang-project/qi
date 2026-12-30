@@ -41,7 +41,7 @@ pub fn ensure_runnable(config: &CompilerConfig) -> Result<(), String> {
     ))
 }
 
-/// Fails if the target cannot execute natively on this machine (used by `qi test` / `qi debug`).
+/// Fails if the target cannot execute natively on this machine (used by `qi debug`).
 pub fn ensure_host_runnable(config: &CompilerConfig) -> Result<(), String> {
     ensure_buildable(config)?;
     let (target, arch) = (config.target_platform, config.target_arch.as_deref());
@@ -50,7 +50,7 @@ pub fn ensure_host_runnable(config: &CompilerConfig) -> Result<(), String> {
     }
     if target == CompilationTarget::Wasm {
         return Err(
-            "WebAssembly 目标暂不支持 test / debug；请使用 `qi --target wasm run` 或去掉 --target wasm。"
+            "WebAssembly 目标暂不支持 debug；请使用 `qi --target wasm run` / `qi --target wasm test` 或去掉 --target wasm。"
                 .to_string(),
         );
     }
@@ -67,9 +67,9 @@ fn check_build(
         return Ok(());
     }
     let wanted = target_label(target, arch, host);
-    if library {
+    if library && target != CompilationTarget::Wasm {
         return Err(format!(
-            "--库 只能给本机（{}）构建，还不支持 {wanted}。\n  请在目标系统上构建这个库。",
+            "--库 只能给本机（{}）或 WebAssembly（--target wasm）构建，还不支持 {wanted}。\n  请在目标系统上构建这个库。",
             host_label(host)
         ));
     }
@@ -193,11 +193,10 @@ mod tests {
     }
 
     #[test]
-    fn libraries_are_native_only() {
+    fn libraries_allow_native_and_wasm() {
         assert_eq!(check_build(MAC, MacOS, None, true), Ok(()));
-        for target in [Linux, Wasm] {
-            let message = check_build(MAC, target, None, true).unwrap_err();
-            assert!(message.contains("--库 只能给本机"), "{message}");
-        }
+        assert_eq!(check_build(MAC, Wasm, None, true), Ok(()));
+        let message = check_build(MAC, Linux, None, true).unwrap_err();
+        assert!(message.contains("--库 只能给本机"), "{message}");
     }
 }

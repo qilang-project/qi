@@ -1119,10 +1119,20 @@ pub extern "C" fn qi_json_enum_tag(names: *const c_char, value: *const c_char) -
 /// n<0 按 0（空数组，绝不 null）。
 #[no_mangle]
 pub extern "C" fn qi_json_alloc_obj_array(n: i64) -> *mut std::os::raw::c_void {
-    let n = if n < 0 { 0 } else { n as usize };
-    let p = super::rc_obj::qi_obj_alloc(((n + 1) * 8) as i64);
+    // Guard against negative or overflowing lengths (cap at 64M elements = 512 MiB).
+    const MAX_JSON_OBJ_ARRAY_LEN: usize = 64 * 1024 * 1024;
+    let n = if n <= 0 || (n as usize) > MAX_JSON_OBJ_ARRAY_LEN {
+        0
+    } else {
+        n as usize
+    };
+    let bytes = n
+        .checked_add(1)
+        .and_then(|slots| slots.checked_mul(8))
+        .unwrap_or(8);
+    let p = super::rc_obj::qi_obj_alloc(bytes as i64);
     unsafe {
-        *(p as *mut i64) = n as i64;
+        *(p as *mut i64) = if bytes == 8 { 0 } else { n as i64 };
     }
     p as *mut std::os::raw::c_void
 }
@@ -1162,7 +1172,7 @@ pub extern "C" fn qi_json_get_display(obj_id: i64, key: *const c_char) -> *mut c
             Err(_) => return empty(),
         }
     };
-    let storage = JSON_VALUES.lock().unwrap();
+    let storage = JSON_VALUES.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(ref map) = *storage {
         if let Some(Value::Object(ref obj)) = map.get(&(obj_id as u64)) {
             if let Some(v) = obj.get(key_str) {
@@ -1187,7 +1197,7 @@ pub extern "C" fn qi_json_get_display(obj_id: i64, key: *const c_char) -> *mut c
 #[no_mangle]
 pub extern "C" fn qi_json_object_keys(obj_id: i64) -> *mut std::os::raw::c_void {
     let key: Vec<String> = {
-        let storage = JSON_VALUES.lock().unwrap();
+        let storage = JSON_VALUES.lock().unwrap_or_else(|e| e.into_inner());
         match *storage {
             Some(ref map) => match map.get(&(obj_id as u64)) {
                 Some(Value::Object(obj)) => obj.keys().cloned().collect(),
@@ -1208,7 +1218,7 @@ fn get_field_array(obj_id: i64, key: *const c_char) -> Option<Vec<Value>> {
         return None;
     }
     let key_str = unsafe { CStr::from_ptr(key) }.to_str().ok()?.to_string();
-    let storage = JSON_VALUES.lock().unwrap();
+    let storage = JSON_VALUES.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(ref map) = *storage {
         if let Some(Value::Object(ref obj)) = map.get(&(obj_id as u64)) {
             if let Some(Value::Array(ref a)) = obj.get(&key_str) {

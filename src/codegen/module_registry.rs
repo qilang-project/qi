@@ -466,6 +466,12 @@ impl ModuleRegistry {
                 ("Base64编码", "base64_encode"),
                 ("Base64解码", "base64_decode"),
                 ("HMAC_SHA256", "hmac_sha256"),
+                ("口令哈希", "password_hash"),
+                ("口令哈希", "口令雜湊"),
+                ("校验口令", "password_verify"),
+                ("校验口令", "校驗口令"),
+                ("恒定时间相等", "constant_time_eq"),
+                ("恒定时间相等", "恆定時間相等"),
             ],
         );
 
@@ -1272,6 +1278,26 @@ impl ModuleRegistry {
             "qi_crypto_hmac_sha512",
             vec!["字符串".to_string(), "字符串".to_string()],
             "字符串",
+        ));
+
+        // Argon2id password hashing and constant-time verification
+        crypto_module.add_function(ModuleFunction::new(
+            "口令哈希",
+            "qi_crypto_password_hash",
+            vec!["字符串".to_string()],
+            "字符串",
+        ));
+        crypto_module.add_function(ModuleFunction::new(
+            "校验口令",
+            "qi_crypto_password_verify",
+            vec!["字符串".to_string(), "字符串".to_string()],
+            "整数",
+        ));
+        crypto_module.add_function(ModuleFunction::new(
+            "恒定时间相等",
+            "qi_crypto_constant_time_eq",
+            vec!["字符串".to_string(), "字符串".to_string()],
+            "整数",
         ));
 
         // Register module with both Chinese and path formats
@@ -2804,8 +2830,8 @@ impl ModuleRegistry {
         os_module.add_function(ModuleFunction::new(
             "退出程序",
             "qi_os_exit",
-            vec!["整数".to_string()], // 退出码
-            "void",                   // 无返回值
+            vec!["i32".to_string()], // 退出码（与 os_ffi.rs qi_os_exit(code: i32) 对齐，避免 wasm32 签名不匹配）
+            "void",                  // 无返回值
         ));
 
         // 环境变量文件加载

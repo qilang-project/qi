@@ -862,6 +862,30 @@ impl Cli {
                 crate::config::CompilationTarget::Wasm
             ) {
                 let obj = &result.executable_path;
+                if config.library_kind.is_some() {
+                    if files.len() > 1 && output.is_some() {
+                        return Err(CliError::Compilation(crate::CompilerError::Codegen(
+                            "无法将多个输入文件编译到单个输出文件".to_string(),
+                        )));
+                    }
+                    let wasm_out = output
+                        .clone()
+                        .unwrap_or_else(|| file.with_extension("wasm"));
+                    if let Some(parent) = wasm_out.parent() {
+                        if !parent.as_os_str().is_empty() {
+                            let _ = std::fs::create_dir_all(parent);
+                        }
+                    }
+                    link_wasm_reactor(obj, &wasm_out, config.verbose)?;
+                    let _ = std::fs::remove_file(obj);
+                    let dts_out = config
+                        .header_output
+                        .clone()
+                        .unwrap_or_else(|| wasm_out.with_extension("d.ts"));
+                    println!("生成 WebAssembly 库模块 (Reactor): {:?}", wasm_out);
+                    println!("生成 TypeScript 类型声明: {:?}", dts_out);
+                    continue;
+                }
                 let obj = if let Some(output_path) = &output {
                     if files.len() > 1 {
                         return Err(CliError::Compilation(crate::CompilerError::Codegen(
@@ -1361,9 +1385,14 @@ impl Cli {
             println!("正在运行测试可执行文件...");
         }
 
-        let output = Command::new(executable_path)
-            .output()
-            .map_err(CliError::Io)?;
+        let output = if config.target_platform == crate::config::CompilationTarget::Wasm {
+            let runner = super::wasm_run::WasmRunner::find()?;
+            runner.link_and_run_capture(executable_path, config.verbose)?
+        } else {
+            Command::new(executable_path)
+                .output()
+                .map_err(CliError::Io)?
+        };
 
         let stdout_str = String::from_utf8_lossy(&output.stdout);
         if !stdout_str.is_empty() {
@@ -1399,7 +1428,10 @@ impl Cli {
         verbose: bool,
         config: crate::config::CompilerConfig,
     ) -> Result<(), CliError> {
-        ensure_host_runnable(&config)?;
+        ensure_runnable(&config)?;
+        if config.target_platform == crate::config::CompilationTarget::Wasm {
+            let _ = find_wasm_runner(&config)?;
+        }
         // 过滤 / 详细 通过环境变量传给测试进程（测试框架读 QI_TEST_FILTER / QI_TEST_VERBOSE）
         if let Some(ref f) = filter {
             std::env::set_var("QI_TEST_FILTER", f);
@@ -1467,8 +1499,12 @@ impl Cli {
 
             match run_fn {
                 Ok(()) => println!("  ✓ 套件通过\n"),
-                Err(_) => {
-                    println!("  ✗ 套件失败\n");
+                Err(e) => {
+                    if !matches!(e, CliError::ProgramExit { .. }) {
+                        println!("  ✗ 套件失败: {}\n", e);
+                    } else {
+                        println!("  ✗ 套件失败\n");
+                    }
                     fail_count += 1;
                 }
             }
@@ -2585,18 +2621,53 @@ pub(super) fn link_wasm(
     out: &std::path::Path,
     verbose: bool,
 ) -> Result<(), CliError> {
+    link_wasm_inner(obj, out, verbose, false)
+}
+
+/// Links a Wasm Reactor library module (`--target wasm compile --lib`) exporting
+/// `_initialize`, `qi_wasm_alloc`, `qi_wasm_free`, and all `导出 函数` symbols.
+pub(super) fn link_wasm_reactor(
+    obj: &std::path::Path,
+    out: &std::path::Path,
+    verbose: bool,
+) -> Result<(), CliError> {
+    link_wasm_inner(obj, out, verbose, true)
+}
+
+fn link_wasm_inner(
+    obj: &std::path::Path,
+    out: &std::path::Path,
+    verbose: bool,
+    reactor: bool,
+) -> Result<(), CliError> {
     let sysroot = find_wasm_sysroot()?;
     let ld = find_wasm_ld()?;
     let rt = find_wasm_runtime()?;
     let mut cmd = std::process::Command::new(&ld);
-    cmd.arg(sysroot.join("crt1-command.o"))
-        .arg(obj)
-        .arg(&rt)
-        .arg(format!("-L{}", sysroot.display()))
-        .arg("-lc")
-        .arg("--strip-debug")
-        .arg("-o")
-        .arg(out);
+    if reactor {
+        cmd.arg(sysroot.join("crt1-reactor.o"))
+            .arg(obj)
+            .arg(&rt)
+            .arg(format!("-L{}", sysroot.display()))
+            .arg("-lc")
+            .arg("--entry=_initialize")
+            .arg("--export=qi_wasm_alloc")
+            .arg("--export=qi_wasm_free")
+            .arg("--gc-sections")
+            .arg("--strip-debug")
+            .arg("-o")
+            .arg(out);
+    } else {
+        cmd.arg(sysroot.join("crt1-command.o"))
+            .arg(obj)
+            .arg(&rt)
+            .arg(format!("-L{}", sysroot.display()))
+            .arg("-lc")
+            .arg("--gc-sections")
+            .arg("--strip-debug")
+            .arg("-o")
+            .arg(out);
+    }
     if verbose {
         eprintln!("  wasm 链接: {:?}", cmd);
     }
@@ -2620,12 +2691,7 @@ pub(super) fn link_wasm(
         return Ok(());
     }
     let mut msg = format!("wasm 链接失败:\n{}", stderr.trim_end());
-    if stderr.contains("undefined symbol: setjmp") {
-        msg.push_str(
-            "\n\n提示：wasm 目标暂不支持 尝试/捕获（wasi libc 没有 setjmp）。\
-             去掉 尝试 块，或改在原生目标上跑。",
-        );
-    } else if stderr.contains("undefined symbol: qi_") {
+    if stderr.contains("undefined symbol: qi_") {
         // 链接器只会吐符号名。反查它属于哪个标准库模块，直接把模块名说出来 ——
         // 让用户从 `qi_http_get` 自己猜到「哦是 标准库.HTTP」是没必要的一步。
         let registry_map = crate::codegen::module_registry::ModuleRegistry::new();

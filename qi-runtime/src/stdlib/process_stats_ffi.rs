@@ -518,15 +518,27 @@ fn platform_uptime_ms() -> Option<i64> {
 
 // ─────────────────────────── 既不是 unix 也不是 windows（wasm 等）───────────────────────────
 
-#[cfg(not(any(unix, windows)))]
+#[cfg(target_arch = "wasm32")]
+fn platform_rss_bytes() -> i64 {
+    (core::arch::wasm32::memory_size(0) as i64) * 65536
+}
+#[cfg(target_arch = "wasm32")]
+fn platform_peak_rss_bytes() -> i64 {
+    platform_rss_bytes()
+}
+#[cfg(target_arch = "wasm32")]
+fn platform_thread_count() -> i64 {
+    1
+}
+#[cfg(all(not(any(unix, windows)), not(target_arch = "wasm32")))]
 fn platform_rss_bytes() -> i64 {
     0
 }
-#[cfg(not(any(unix, windows)))]
+#[cfg(all(not(any(unix, windows)), not(target_arch = "wasm32")))]
 fn platform_peak_rss_bytes() -> i64 {
     0
 }
-#[cfg(not(any(unix, windows)))]
+#[cfg(all(not(any(unix, windows)), not(target_arch = "wasm32")))]
 fn platform_thread_count() -> i64 {
     0
 }

@@ -377,11 +377,7 @@ pub(crate) unsafe fn dict_retain_raw(data: *const u8) {
 pub(crate) unsafe fn dict_release_raw(data: *const u8) {
     let raw = alloc_of_mut(data as *mut u8);
     let h = &(*raw).header;
-    let rc = h.refcount.load(Ordering::Acquire);
-    if rc >= IMMORTAL_RC {
-        return;
-    }
-    if rc == 1 || h.refcount.fetch_sub(1, Ordering::AcqRel) == 1 {
+    if super::rc_obj::weak_try_begin_destroy(data, &h.refcount) {
         drop(Box::from_raw(raw));
         diag_obj_free();
     }

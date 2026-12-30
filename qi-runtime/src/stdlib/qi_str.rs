@@ -373,16 +373,17 @@ fn warn_non_rc_pointer_once() {
 #[inline]
 unsafe fn retain_base(base: *const u8) {
     let header = header_of(base);
-    if (*header).magic != QI_STR_MAGIC {
-        if (*header).magic == super::rc_obj::QI_OBJ_MAGIC {
+    let magic = (*header).magic;
+    if magic != QI_STR_MAGIC {
+        if magic == super::rc_obj::QI_OBJ_MAGIC {
             super::rc_obj::obj_retain_raw(base);
             return;
         }
-        if (*header).magic == super::closure_ffi::QI_CLO_MAGIC {
+        if magic == super::closure_ffi::QI_CLO_MAGIC {
             super::closure_ffi::clo_retain_raw(base);
             return;
         }
-        if (*header).magic == super::dict_ffi::QI_DICT_MAGIC {
+        if magic == super::dict_ffi::QI_DICT_MAGIC {
             super::dict_ffi::dict_retain_raw(base);
             return;
         }
@@ -404,29 +405,24 @@ unsafe fn retain_base(base: *const u8) {
 #[inline]
 unsafe fn release_base(base: *const u8) {
     let header = header_of_mut(base);
-    if (*header).magic != QI_STR_MAGIC {
-        if (*header).magic == super::rc_obj::QI_OBJ_MAGIC {
+    let magic = (*header).magic;
+    if magic != QI_STR_MAGIC {
+        if magic == super::rc_obj::QI_OBJ_MAGIC {
             super::rc_obj::obj_release_shallow(base);
             return;
         }
-        if (*header).magic == super::closure_ffi::QI_CLO_MAGIC {
+        if magic == super::closure_ffi::QI_CLO_MAGIC {
             super::closure_ffi::clo_release_raw(base);
             return;
         }
-        if (*header).magic == super::dict_ffi::QI_DICT_MAGIC {
+        if magic == super::dict_ffi::QI_DICT_MAGIC {
             super::dict_ffi::dict_release_raw(base);
             return;
         }
         warn_non_rc_pointer_once();
         return;
     }
-    let rc = (*header).refcount.load(Ordering::Acquire);
-    if rc >= IMMORTAL_RC {
-        return;
-    }
-    // 唯一持有者快路径：若 Acquire 读到 rc == 1，说明本线程已是最后且唯一的强引用持有者
-    // （不存在弱引用），直接回收缓冲，彻底省掉一次原子 RMW（fetch_sub）。
-    if rc == 1 || (*header).refcount.fetch_sub(1, Ordering::AcqRel) == 1 {
+    if super::rc_obj::weak_try_begin_destroy(base, &(*header).refcount) {
         let cap = (*header).capacity as usize;
         dealloc_str_raw(header as *mut u8, cap);
         super::rc_obj::diag_str_free();
@@ -441,6 +437,9 @@ unsafe fn release_base(base: *const u8) {
 #[no_mangle]
 pub unsafe extern "C" fn qi_string_free_unique(s: *mut c_char) {
     let header = header_of_mut(s as *const u8);
+    if ((*header).refcount.load(Ordering::Relaxed) & super::rc_obj::HAS_WEAK_BIT) != 0 {
+        super::rc_obj::qi_weak_invalidate(s as *const u8);
+    }
     let cap = (*header).capacity as usize;
     dealloc_str_raw(header as *mut u8, cap);
     super::rc_obj::diag_str_free();
