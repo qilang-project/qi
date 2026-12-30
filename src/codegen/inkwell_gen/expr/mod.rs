@@ -1547,9 +1547,10 @@ impl<'ctx> CodegenBackend<'ctx> {
             QiType::Int | QiType::Unknown if is_char && v.is_int_value() => {
                 Ok((self.char_to_string(v.into_int_value())?, true))
             }
-            QiType::Int | QiType::Bool | QiType::Unknown => {
+            QiType::Bool => Ok((self.bool_to_string(v.into_int_value())?, false)),
+            QiType::Int | QiType::Unknown => {
                 let iv = v.into_int_value();
-                // 布尔/未知先扩展到 i64
+                // 未知先扩展到 i64
                 let iv = if iv.get_type().get_bit_width() != 64 {
                     self.builder
                         .build_int_z_extend(iv, self.ctx.i64_type(), "zext")

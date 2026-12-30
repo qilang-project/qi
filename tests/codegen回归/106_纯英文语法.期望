@@ -4,7 +4,7 @@ str=HELLO WORLD, parts=3
 json=Alice:25
 csv=[{"name":"Bob","city":"Tokyo"}]
 yaml={"host":"localhost","port":43910}
-jwt_ok=1
+jwt_ok=真
 cron_valid=1
 [defer] done
 div=5

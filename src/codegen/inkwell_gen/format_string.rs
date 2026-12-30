@@ -8,7 +8,7 @@
 //!   - 段数组在函数 entry 块 alloca（`[2N x i64]`，与运行时的 `[N x {kind, value}]`
 //!     同布局），循环里不吃栈；
 //!   - 字面段 → kind 0 + 不朽常量指针；字符串洞 → kind 0 + 指针；
-//!     整数/布尔/未知 → kind 1 + i64（零扩展）；浮点 → kind 2 + f64 位模式。
+//!     布尔 → kind 4 + 「真」/「假」常量指针；整数/未知 → kind 1 + i64（零扩展）；浮点 → kind 2 + f64 位模式。
 //!     数值洞不再先转串，运行时直接格式化进结果缓冲；
 //!   - 结果是 rc=1 的新串（总长 0 时是不朽空串，free 为 no-op）—— 与 所有权.rs
 //!     「含洞的格式字符串 → OWNED」的判定一致；
@@ -164,7 +164,11 @@ impl<'ctx> CodegenBackend<'ctx> {
                 let p = v.into_pointer_value();
                 Ok((PART_STR, self.ptr_as_i64(p)?, owned.then_some(p)))
             }
-            QiType::Int | QiType::Bool | QiType::Unknown => {
+            QiType::Bool => {
+                let p = self.bool_to_string(v.into_int_value())?;
+                Ok((PART_RC_STR, self.ptr_as_i64(p)?, None))
+            }
+            QiType::Int | QiType::Unknown => {
                 if !v.is_int_value() {
                     return Err("字符串插值：洞的值类型无法确定，无法转成字符串".to_string());
                 }
@@ -185,6 +189,29 @@ impl<'ctx> CodegenBackend<'ctx> {
                 Err("字符串插值：不支持的洞类型".to_string())
             }
         }
+    }
+
+    /// `真` / `假` as an immortal string: nothing to release.
+    pub(super) fn bool_to_string(
+        &mut self,
+        value: IntValue<'ctx>,
+    ) -> Result<PointerValue<'ctx>, String> {
+        let yes = self.emit_immortal_string("真", "qi.true")?;
+        let no = self.emit_immortal_string("假", "qi.false")?;
+        let is_true = self
+            .builder
+            .build_int_compare(
+                inkwell::IntPredicate::NE,
+                value,
+                value.get_type().const_zero(),
+                "b2s.cond",
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(self
+            .builder
+            .build_select(is_true, yes, no, "b2s")
+            .map_err(|e| e.to_string())?
+            .into_pointer_value())
     }
 
     /// 码点 → 新建的单字符串（rc=1，调用方负责释放）。打印 / `+` 拼接字符时用。
