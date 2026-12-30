@@ -174,6 +174,46 @@ fn size_class(size: usize) -> usize {
     size.saturating_add(step - 1) & !(step - 1)
 }
 
+/// How many bytes a string of `len` > [`POOL_MED_MAX_CAP`] bytes can still grow by without
+/// leaving its size class. Compiled programs do the same sum inline before appending a
+/// literal: keep `emit_append_literal` in `string_append.rs` in step.
+#[inline(always)]
+fn spare_room(len: usize) -> usize {
+    let size = HEADER_SIZE + len + 1;
+    let step = 1usize << (usize::BITS - 1 - (size - 1).leading_zeros() - 3);
+    size.wrapping_neg() & (step - 1)
+}
+
+/// Bytes a string of `len` bytes takes from the allocator.
+pub(crate) fn allocated_bytes(len: usize) -> usize {
+    buffer_layout(len).size()
+}
+
+/// `copy_nonoverlapping` for pieces that are usually a few bytes, without the call.
+#[inline(always)]
+unsafe fn copy_short(src: *const u8, dst: *mut u8, n: usize) {
+    // The two halves overlap when `n` is not a power of two
+    macro_rules! halves {
+        ($t:ty) => {{
+            let last = n - std::mem::size_of::<$t>();
+            let (a, b) = (
+                (src as *const $t).read_unaligned(),
+                (src.add(last) as *const $t).read_unaligned(),
+            );
+            (dst as *mut $t).write_unaligned(a);
+            (dst.add(last) as *mut $t).write_unaligned(b);
+        }};
+    }
+    match n {
+        0 => {}
+        1 => *dst = *src,
+        2..=3 => halves!(u16),
+        4..=7 => halves!(u32),
+        8..=16 => halves!(u64),
+        _ => std::ptr::copy_nonoverlapping(src, dst, n),
+    }
+}
+
 #[inline(always)]
 unsafe fn alloc_str_raw(capacity: usize) -> *mut u8 {
     if capacity <= POOL_MAX_CAP {
@@ -490,6 +530,13 @@ unsafe fn append_in_place(old: *mut c_char, add: *const c_char) -> Option<*mut c
         return None;
     }
     let new_len = len + add.len();
+    if len > POOL_MED_MAX_CAP && add.len() <= spare_room(len) {
+        let end = (old as *mut u8).add(len);
+        copy_short(add.as_ptr(), end, add.len());
+        *end.add(add.len()) = 0;
+        (*header).capacity = new_len as i64;
+        return Some(old);
+    }
     let layout = buffer_layout(len);
     let new_size = buffer_layout(new_len).size();
     let mut raw = header as *mut u8;
@@ -820,6 +867,29 @@ mod tests {
             assert!(c >= size && c <= size + size / 8, "{size} -> {c}");
             assert_eq!(size_class(c), c);
             assert!(size_class(size + 1) >= c);
+        }
+    }
+
+    #[test]
+    fn spare_room_ends_exactly_at_the_size_class() {
+        for len in POOL_MED_MAX_CAP + 1..70_000 {
+            let room = spare_room(len);
+            assert_eq!(allocated_bytes(len + room), allocated_bytes(len), "{len}");
+            assert!(
+                allocated_bytes(len + room + 1) > allocated_bytes(len),
+                "{len}"
+            );
+        }
+    }
+
+    #[test]
+    fn short_copies_are_exact() {
+        let src: Vec<u8> = (1..=40).collect();
+        for n in 0..=src.len() {
+            let mut dst = [0u8; 48];
+            unsafe { copy_short(src.as_ptr(), dst.as_mut_ptr(), n) };
+            assert_eq!(dst[..n], src[..n]);
+            assert!(dst[n..].iter().all(|b| *b == 0), "{n}");
         }
     }
 

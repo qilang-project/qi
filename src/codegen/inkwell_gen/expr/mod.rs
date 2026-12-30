@@ -11,7 +11,7 @@ use inkwell::values::{BasicMetadataValueEnum, BasicValueEnum};
 use inkwell::{FloatPredicate, IntPredicate};
 
 /// qi-runtime RC buffer 识别 magic（qi_str.rs::QI_STR_MAGIC，位于 data-24 的 header 首 8 字节）。
-const QI_STR_MAGIC: u64 = 0x5149_5352_4331_0001;
+pub(super) const QI_STR_MAGIC: u64 = 0x5149_5352_4331_0001;
 
 mod calls;
 mod error_ops;

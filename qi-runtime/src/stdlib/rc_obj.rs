@@ -315,9 +315,10 @@ pub(crate) fn diag_obj_free() {
         LIVE_OBJS.fetch_sub(1, Ordering::Relaxed);
     }
 }
-/// Bytes held by a string of `len` bytes: header, content and the trailing NUL.
+/// Bytes held by a string of `len` bytes. Counted by size class, so that appending within
+/// one, which compiled programs do without calling the runtime, changes nothing here.
 fn str_bytes(len: usize) -> i64 {
-    (HEADER_SIZE + len + 1) as i64
+    super::qi_str::allocated_bytes(len) as i64
 }
 #[inline(always)]
 pub(crate) fn diag_str_alloc(len: usize) {
@@ -343,7 +344,7 @@ pub(crate) fn diag_str_grow(old_len: usize, new_len: usize) {
     if mem_prof_enabled() {
         if let Ok(mut t) = mem_tracker().lock() {
             if let Some(e) = t.types.get_mut("字符串") {
-                e.resize((new_len - old_len) as i64);
+                e.resize(str_bytes(new_len) - str_bytes(old_len));
             }
         }
     }

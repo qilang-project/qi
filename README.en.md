@@ -131,9 +131,9 @@ Median wall-clock time in milliseconds (including process startup; lower is bett
 | Recursive Fibonacci `fib(35)` | **31** | 30 | 31 | 34 | 66 | 122 | 833 |
 | Prime Sieve (20M) | **191** | 201 | 190 | 186 | 228 | 239 | 3988 |
 | Mandelbrot 1000×1000 | **57** | 51 | 61 | 62 | 103 | 97 | 6144 |
-| String Interpolation (3M ops) | **47** | 189 | 150 | 91 | 91 | 70 | 534 |
-| String Append (10M ops) | **80** | 12 | 13 | 42 | 92 | 375 | 750 |
-| Map/Filter/Reduce (1,000 items × 20k rounds) | **23** | — | 12 | 67 | 84 | 165 | 1872 |
+| String Interpolation (3M ops) | **47** | 195 | 150 | 91 | 91 | 71 | 526 |
+| String Append (10M ops) | **21** | 13 | 13 | 41 | 91 | 380 | 753 |
+| Map/Filter/Reduce (1,000 items × 20k rounds) | **24** | — | 11 | 67 | 84 | 163 | 1848 |
 | HashMap (1M keys) | **194** | — | 394 | 337 | 242 | 650 | 679 |
 | Matrix Multiply 512² × 4 | **89** | 88 | — | — | — | — | — |
 
@@ -146,7 +146,7 @@ Concurrency and HTTP comparison against Go:
 | Minimal HTTP server (`qi-web` async mode, non-blocking handlers) | **70k req/s** (P99 2.8 ms) | — |
 | Multi-core CPU coroutines (1 → 8 worker threads) | **104 ms → 31 ms** (3.4×) | — |
 
-> **Test Environment**: Apple M1 (8-core / 16 GB); microbenchmarks 2026-12-30, Qi `3bb7c60` default optimization; concurrency and HTTP 2026-12-23, Qi v2026.12.22-2, Clang 23.1.7, rustc 1.100.1, Go 1.26.1, Node 24.23.0, Python 3.15.2. Microbenchmarks are reproducible from [`benchmarks/`](benchmarks/); note that string/map differences partly reflect library implementations (e.g. Rust's SipHash DoS protection; map/filter are lazy in Rust, Java and Python) and co-located `hey` load generation.
+> **Test Environment**: Apple M1 (8-core / 16 GB); microbenchmarks 2026-12-30, Qi `main` default optimization; concurrency and HTTP 2026-12-23, Qi v2026.12.22-2, Clang 23.1.7, rustc 1.100.1, Go 1.26.1, Node 24.23.0, Python 3.15.2. Microbenchmarks are reproducible from [`benchmarks/`](benchmarks/); note that string/map differences partly reflect library implementations (e.g. Rust's SipHash DoS protection; map/filter are lazy in Rust, Java and Python) and co-located `hey` load generation.
 
 ## Repository Layout
 
